@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import type { ResolveContext } from "@oh-my-pi/pi-coding-agent/internal-urls/types";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { resolveReadPathAsync } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
+import { resolveReadPath } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { parseCommandArgs } from "@oh-my-pi/pi-coding-agent/utils/command-args";
 import { astMatch } from "@oh-my-pi/pi-natives";
 import { callerSession } from "../_shared/caller-session.ts";
@@ -289,7 +289,7 @@ async function scriptPath(target: LoadTarget, ctx: ExtensionContext): Promise<st
 			const router = InternalUrlRouter.instance();
 			if (router.canHandle(target.file)) return router.requireLocal(target.file, "load", resolveContext(ctx));
 			if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target.file) && !target.file.startsWith("file://")) return null;
-			return resolveReadPathAsync(target.file, ctx.cwd);
+			return resolveReadPath(target.file, ctx.cwd);
 		}
 		case "line":
 			return path.resolve(ctx.cwd, target.file.replace(/^~(?=$|\/)/, os.homedir()));
