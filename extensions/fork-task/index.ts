@@ -298,9 +298,9 @@ async function executeForkTask(
 		if (!parent) return fail(`fork_task: agent \`${ctx.agent.id}\` has no session in the agent registry.`);
 		const maxRecursionDepth = cfgTaskMaxRecursionDepth.get(parent.settings);
 		const callerDepth = ctx.agent.depth;
-		if (maxRecursionDepth >= 0 && callerDepth + 1 >= maxRecursionDepth) {
+		if (maxRecursionDepth >= 0 && callerDepth >= maxRecursionDepth) {
 			return fail(
-				`fork_task: reached the maximum dispatch depth (current taskDepth ${callerDepth}, task.maxRecursionDepth ${maxRecursionDepth}); a forked child would start at the cap and cannot dispatch subagents.`,
+				`fork_task: reached the maximum dispatch depth (current taskDepth ${callerDepth}, task.maxRecursionDepth ${maxRecursionDepth}); this session cannot dispatch subagents.`,
 			);
 		}
 		const taskTool = parent.getToolByName("task");

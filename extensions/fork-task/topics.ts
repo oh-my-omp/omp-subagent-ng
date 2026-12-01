@@ -4,7 +4,7 @@ export const LIMITS_TOPIC_BODY = `# Prerequisites, unsupported fields, source er
 
 - Companion to native \`task\`: children keep \`task\` result delivery (\`agent://<id>\`), \`wait\`, \`effort\`, \`outputSchema\`, and \`schemaMode\`, while replicating the source's exact system prompt, tools, and cached prefix.
 - Requires background jobs (\`async.enabled\`), the native \`task\` tool, batch mode and a persisted session; a missing prerequisite is named in the error.
-- At \`task.maxRecursionDepth\`: when the caller's \`taskDepth\` + 1 reaches the cap, \`fork_task\` returns a tool error before staging anything; the child would have no \`task\` tool to replicate.
+- At \`task.maxRecursionDepth\`: when the caller's own \`taskDepth\` has reached the cap, \`fork_task\` returns a tool error before staging anything. A child that starts at the cap runs without \`task\`: the host does not register it there, and the child's tool reminder lists it as declared but not registered.
 - No inherited-size or cost limit exists: no item checks the inherited token count or the source's cost.
 - Not fork fields: \`steps\`, \`solutionSpace\`, \`model\`, \`tools\`. \`steps\` is the host \`task\` item's alternative to \`task\` (a host item takes one of the two, never both); a fork item takes one \`task\`, so put every step's instructions into that \`task\`, in order.
 - Source errors before dispatch name an unregistered source, a parked source OMP kept no request for (wake it with \`write agent://<id>\`, then fork) or whose transcript moved past that request, a source in another thread that did not answer (retry), a source that has sent no request in this process, an unknown, disabled or internal \`agent\`, or a source with no persisted transcript.

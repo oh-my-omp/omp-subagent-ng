@@ -9,7 +9,7 @@
   - `effort` 映射 — 功能：把 `lo`/`med`/`hi` 映射到目标模型自己的思考档位范围（最低、居中、最高）。时机：条目设置 `effort` 时；`task.enableEffort` 为 false 时无效。实例：`{ effort: "hi", task: "…" }`。
   - `shake` 精简 — 功能：对继承的对话执行与 `/shake` 相同的 `session.shake("elide")`，保留最新的 token 和 `skill://`/`local://PLAN.md` 读取，并把摘要附在工具结果后。时机：暂存阶段，条目设置 `shake: true` 时。实例：结果末尾为 `[fork_task] <name>: <shake summary>`。
   - `outputSchema` / `schemaMode` — 功能：把 JSON Schema 对象及其执行模式交给子代理的 `yield`；没有给出时用绑定角色的 `output`，再没有则用 `fork:self` 的 `{report: string}`。`task.structured` 关闭时宿主忽略这两者，子代理用 `{report: string}`。时机：派发时。实例：`outputSchema: { type: "object", properties: { report: { type: "string" } }, required: ["report"] }`。
-  - 深度与前提检查 — 功能：调用者的 `taskDepth` + 1 达到 `task.maxRecursionDepth`、`task` 不可用或没有后台任务时，在暂存前拒绝。时机：每次 `fork_task` 调用开始时。实例：``fork_task: requires background jobs (`async.enabled: true`).``
+  - 深度与前提检查 — 功能：调用者自己的 `taskDepth` 已达到 `task.maxRecursionDepth`（落在上限的子代理运行时没有 `task`）、`task` 不可用或没有后台任务时，在暂存前拒绝。时机：每次 `fork_task` 调用开始时。实例：``fork_task: requires background jobs (`async.enabled: true`).``
 - **分叉子代理看到的内容**
   - `fork:self` agent — 功能：每个分叉子代理派发时使用的内部 agent 定义，其提示词和工具被替换为源会话的，模型固定。时机：每次 `fork_task` 派发；不在 `task` 调用里点名。实例：`agents/fork-self.md`，`name: fork:self`，`structured: true`，`output` 为 `{report: string}`。
   - 分叉通知 — 功能：在复制的对话之后追加 `<system-notice cause="fork_task">`，说明历史只作背景、职责是随后的任务、交付前必须做 runtime 验证、结果用 `yield` 交付，以及子代理与父会话共用工作目录还是在隔离副本中运行。时机：在子代理第一轮之前写入暂存的子代理对话。实例：`Above: the conversation of the parent agent that spawned you, copied as background. You continue under its system prompt and tools.`
