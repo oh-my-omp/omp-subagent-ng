@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `fork_task` works again from a main session under omp 19.4.0's default `task.maxRecursionDepth` of 1: the depth guard now refuses only when the caller itself has reached the cap, the same rule the host uses for `task`; a forked child that starts at the cap runs without `task` ([#79](https://github.com/oh-my-omp/omp-subagent-ng/issues/79))
 - The `flow` extension (the `flow` and `flow_split` tools and the eval guard) loads on omp 19.4.0 again, and `omp plugin upgrade`/`install` of this plugin passes the host's extension validation: omp 19.4.0 no longer exports `resolveReadPathAsync` from `@oh-my-pi/pi-coding-agent/tools/path-utils`, so the eval guard resolves a standalone `%load` script with the host's async `resolveReadPath` ([#77](https://github.com/oh-my-omp/omp-subagent-ng/issues/77))
 
 ## [0.5.4] - 2026-11-29
