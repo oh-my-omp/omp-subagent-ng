@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-02
+
 ### Fixed
 
 - `fork_task` works again from a main session under omp 19.4.0's default `task.maxRecursionDepth` of 1: the depth guard now refuses only when the caller itself has reached the cap, the same rule the host uses for `task`; a forked child that starts at the cap runs without `task` ([#79](https://github.com/oh-my-omp/omp-subagent-ng/issues/79))
