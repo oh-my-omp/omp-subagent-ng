@@ -185,7 +185,7 @@ Under \`noEscape\`, \`session\`, \`timeout\`, \`protocol\` and \`schema\` failur
 
 ## noEscape
 
-\`noEscape\` is for a flow that runs unattended. While it is on:
+\`noEscape\` keeps everything inside the flow: turn it on for a stretch you choose not to be asked about. While it is on:
 
 - the verdict carries a \`noEscape: on\` line;
 - \`run\` is refused until every input a box takes is supplied: \`input.y: not supplied; with noEscape the flow starts only once every input it needs has a value\`;
