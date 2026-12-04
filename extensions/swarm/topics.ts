@@ -1,9 +1,9 @@
 import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 
-export const DESCRIPTION = `Hand a goal that needs subagents to one orchestrator subagent, which plans it, runs and checks the subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. A session runs one orchestrator at a time: while it runs, give it new goals and changes with \`write agent://<id>\` instead of calling \`swarm\` again.
+export const DESCRIPTION = `Hand a goal that needs subagents to one orchestrator subagent, which plans it, runs and checks the subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. A session runs one orchestrator at a time: while it runs, give it new goals and changes with \`write agent://<id>\` instead of calling \`subagent_swarm\` again.
 
 Topics — read the one a call needs before making it:
-- \`help://swarm/brief\` — before the first call: what each field is for, and how to follow a running orchestrator`;
+- \`help://subagent_swarm/brief\` — before the first call: what each field is for, and how to follow a running orchestrator`;
 
 const BRIEF = `# Briefing an orchestrator
 
@@ -26,7 +26,7 @@ You talk with the user; the orchestrator does the orchestrating. It decides how 
 - \`history://<id>\` shows what it has done and dispatched, \`agent://<id>\` its latest output, \`proc://\` what runs. Its subagents' ids start with \`<id>.\`.
 - \`write agent://<id>\` sends it a message it reads at its next step. Pass the user's corrections in their own words.
 - It may message you (\`agent://parent\`) with a question only the user can answer. Ask the user, then reply with \`write agent://<id>\`.
-- A session has one orchestrator at a time; \`swarm\` is refused while it runs and names it. A new goal or a change while it runs is a message to it; after its result arrives, the next goal is a new call.
+- A session has one orchestrator at a time; \`subagent_swarm\` is refused while it runs and names it. A new goal or a change while it runs is a message to it; after its result arrives, the next goal is a new call.
 
 ## Model
 
@@ -34,7 +34,7 @@ The orchestrator runs on the model set for \`swarm:orchestrator\` in \`task.agen
 
 const SWARM_TOPICS: readonly ToolTopicDoc[] = [
 	{
-		tool: "swarm",
+		tool: "subagent_swarm",
 		topic: "brief",
 		title: "Briefing an orchestrator and following it",
 		when: "before the first call: what each field is for, and how to follow a running orchestrator",

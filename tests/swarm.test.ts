@@ -2,26 +2,30 @@ import { describe, expect, test } from "bun:test";
 import { assignmentOf, type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
 import { mainToolSet, orchestrationRoom } from "../extensions/swarm/tools.ts";
 
-const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "swarm", "flow_split"]);
+const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "flow_split"]);
 
 describe("main tool set", () => {
-	test("swarm hides task, fork_task and flow and activates swarm", () => {
-		expect(mainToolSet(["read", "task", "bash", "fork_task", "flow"], REGISTERED, "swarm")).toEqual(["read", "bash", "swarm"]);
+	test("swarm hides task, fork_task and flow and activates subagent_swarm", () => {
+		expect(mainToolSet(["read", "task", "bash", "fork_task", "flow"], REGISTERED, "swarm")).toEqual(["read", "bash", "subagent_swarm"]);
 	});
 
 	test("swarm leaves an already swapped set alone", () => {
-		expect(mainToolSet(["read", "bash", "swarm"], REGISTERED, "swarm")).toBeUndefined();
+		expect(mainToolSet(["read", "bash", "subagent_swarm"], REGISTERED, "swarm")).toBeUndefined();
 	});
 
 	test("swarm hides a delegation tool that came back after the swap", () => {
-		expect(mainToolSet(["read", "swarm", "task"], REGISTERED, "swarm")).toEqual(["read", "swarm"]);
+		expect(mainToolSet(["read", "subagent_swarm", "task"], REGISTERED, "swarm")).toEqual(["read", "subagent_swarm"]);
 	});
 
-	test("direct restores the registered delegation tools when swarm was active", () => {
-		expect(mainToolSet(["read", "swarm"], new Set(["read", "task", "flow", "swarm"]), "direct")).toEqual(["read", "task", "flow"]);
+	test("direct restores the registered delegation tools when subagent_swarm was active", () => {
+		expect(mainToolSet(["read", "subagent_swarm"], new Set(["read", "task", "flow", "subagent_swarm"]), "direct")).toEqual([
+			"read",
+			"task",
+			"flow",
+		]);
 	});
 
-	test("direct changes nothing when swarm was never active", () => {
+	test("direct changes nothing when subagent_swarm was never active", () => {
 		expect(mainToolSet(["read", "task", "fork_task", "flow"], REGISTERED, "direct")).toBeUndefined();
 	});
 });

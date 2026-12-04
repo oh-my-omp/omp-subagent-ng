@@ -1,4 +1,4 @@
-export const SWARM_TOOL = "swarm";
+export const SWARM_TOOL = "subagent_swarm";
 
 export const DELEGATION_TOOLS = ["task", "fork_task", "flow"] as const;
 

@@ -23,7 +23,7 @@ import { type Delegation, mainToolSet, orchestrationRoom, SWARM_TOOL } from "./t
 import { DESCRIPTION, docTopics, registerSwarmTopics } from "./topics.ts";
 
 const CONTEXT =
-	"You are the orchestrator the main agent's `swarm` call started; the main agent is talking with the user. The assignment below is its brief to you. Dispatch the work with `task`, `fork_task` and `flow` yourself, check what comes back, and yield the deliverable.";
+	"You are the orchestrator the main agent's `subagent_swarm` call started; the main agent is talking with the user. The assignment below is its brief to you. Dispatch the work with `task`, `fork_task` and `flow` yourself, check what comes back, and yield the deliverable.";
 
 type Orchestration =
 	| { readonly kind: "starting"; readonly started: Promise<string | undefined> }
@@ -34,7 +34,7 @@ type Orchestrations = WeakMap<AgentSession, Orchestration>;
 const startedText = (id: string): string =>
 	[
 		`Orchestrator \`${id}\` is running in the background with this brief. Its result arrives on its own as a follow-up message; until then talk with the user or end your turn.`,
-		`Watch it at agent://${id} and history://${id}. Send it a new goal, a correction or an answer with \`write agent://${id}\`; do not call \`swarm\` again for this work.`,
+		`Watch it at agent://${id} and history://${id}. Send it a new goal, a correction or an answer with \`write agent://${id}\`; do not call \`${SWARM_TOOL}\` again for this work.`,
 	].join("\n");
 
 const busyText = (id: string): string =>
@@ -79,7 +79,7 @@ async function alignMainTools(pi: ExtensionAPI, ctx: ExtensionContext, report: R
 	return delegation;
 }
 
-const nestedReason = `\`${ORCHESTRATOR_AGENT}\` is started only by the main agent's \`swarm\` tool. Dispatch the work itself with \`task\` (an agent such as a task tier), \`fork_task\` or \`flow\`.`;
+const nestedReason = `\`${ORCHESTRATOR_AGENT}\` is started only by the main agent's \`${SWARM_TOOL}\` tool. Dispatch the work itself with \`task\` (an agent such as a task tier), \`fork_task\` or \`flow\`.`;
 
 async function guardSpawn(
 	pi: ExtensionAPI,
@@ -90,7 +90,7 @@ async function guardSpawn(
 	if (event.agent === ORCHESTRATOR_AGENT || (await mainDelegation(pi, ctx, "quiet")) !== "swarm") return undefined;
 	return {
 		block: true,
-		reason: `In swarm mode the main agent does not start \`${event.agent}\` itself: hand the work to the orchestrator with \`swarm\`, or message the running one with \`write agent://<id>\`.`,
+		reason: `In swarm mode the main agent does not start \`${event.agent}\` itself: hand the work to the orchestrator with \`${SWARM_TOOL}\`, or message the running one with \`write agent://<id>\`.`,
 	};
 }
 
@@ -103,7 +103,7 @@ async function executeSwarm(
 	onUpdate: AgentToolUpdateCallback<unknown> | undefined,
 	ctx: ExtensionContext,
 ): Promise<AgentToolResult<unknown>> {
-	const fail = (text: string) => ({ content: [{ type: "text" as const, text: `swarm: ${text}` }], isError: true });
+	const fail = (text: string) => ({ content: [{ type: "text" as const, text: `${SWARM_TOOL}: ${text}` }], isError: true });
 	try {
 		const brief = paramsSchema.parse(rawParams);
 		const parent = callerSession(ctx);
@@ -143,7 +143,7 @@ async function executeSwarm(
 		}
 	} catch (error) {
 		if (signal?.aborted) throw error;
-		pi.logger.warn("swarm: starting the orchestrator failed", { error: errorText(error) });
+		pi.logger.warn(`${SWARM_TOOL}: starting the orchestrator failed`, { error: errorText(error) });
 		return fail(errorText(error));
 	}
 }
