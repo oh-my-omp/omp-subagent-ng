@@ -936,6 +936,69 @@ describe("zipping several `[]` inputs", () => {
 	});
 });
 
+describe("reading the items of a box with many items", () => {
+	const SCOUTS: Json = { agent: "task:low", brief: "Slice {{pkg}}", in: { pkg: "input.packages[]" }, out: OUT };
+	const WORKS: Json = {
+		agent: "task:low",
+		brief: "Do {{slice}} in {{pkg}}",
+		in: { slice: "scout.slices[]", pkg: "input.packages[]" },
+		out: OUT,
+	};
+	const FILES: Json = { command: "files {{files}}", in: { files: "work.files" } };
+	const inputsOf = (firings: readonly Firing[]) => firings.map((firing) => [firing.key, firing.inputs]);
+
+	function nested() {
+		const flow = open();
+		flow.store.submit({ kind: "define", boxes: { scout: SCOUTS, work: WORKS, files: FILES } });
+		flow.store.submit({ kind: "supply", name: "packages", value: ["p0", "p1", "p2"] });
+		flow.store.submit({ kind: "run" });
+		flow.fire();
+		flow.store.settle("scout#0", 1, done({ slices: ["a", "b"] }));
+		flow.store.settle("scout#1", 1, done({ slices: ["c"] }));
+		flow.store.settle("scout#2", 1, done({ slices: [] }));
+		return flow;
+	}
+
+	function worked() {
+		const flow = nested();
+		flow.fire();
+		for (const [key, file] of [
+			["work#0.0", "x"],
+			["work#0.1", "y"],
+			["work#1.0", "z"],
+		] as const)
+			flow.store.settle(key, 1, done({ files: [file] }));
+		return flow;
+	}
+
+	test("`<box>.<field>[]` fans out the array of every item, each element under its item's path, paired with what sits at a shorter path", () => {
+		const flow = nested();
+		expect(inputsOf(flow.store.advance())).toEqual([
+			["work#0.0", { slice: "a", pkg: "p0" }],
+			["work#0.1", { slice: "b", pkg: "p0" }],
+			["work#1.0", { slice: "c", pkg: "p1" }],
+		]);
+		expect(flow.store.survey().unpaired).toEqual([]);
+	});
+
+	test("`<box>.<field>` of a box with many items is that field of every item; an item with an empty array leaves nothing to do, and the flow completes", () => {
+		const flow = worked();
+		expect(inputsOf(flow.store.advance())).toEqual([["files", { files: [["x"], ["y"], ["z"]] }]]);
+		flow.store.settle("files", 1, done("ok"));
+		flow.fire();
+		expect(flow.store.everything()[0]).toStartWith("flow complete");
+	});
+
+	test("retracting one item removes only what was fanned out of it, and what read the whole box", () => {
+		const flow = worked();
+		flow.fire();
+		flow.store.settle("files", 1, done("ok"));
+		flow.store.submit({ kind: "retract", keys: ["scout#1"] });
+		expect(Object.keys(flow.store.state.items).sort()).toEqual(["scout#0", "scout#2", "work#0.0", "work#0.1"]);
+		expect(flow.fire()).toEqual(["scout#1@1"]);
+	});
+});
+
 describe("checks of several boxes", () => {
 	const A: Json = { agent: "task:low", brief: "A {{x}}", in: { x: "input.xs[]" }, out: OUT, bound: 2 };
 	const B: Json = { agent: "task:low", brief: "B {{x}}", in: { x: "input.xs[]" }, out: OUT, bound: 3 };
@@ -1164,6 +1227,54 @@ describe("splitting", () => {
 			"work#1",
 		]);
 		expect(flow.fire()).toEqual(["work#0.1@2"]);
+	});
+
+	test("an element zipped beside a split item's leaves is paired with each of them", () => {
+		const flow = open();
+		const review: Json = { command: "review {{w}} {{s}}", in: { w: "work[]", s: "scout.slices[]" } };
+		flow.store.submit({ kind: "define", boxes: { scout: SCOUT, work: SPLITTING, review } });
+		flow.store.submit({ kind: "supply", name: "issue", value: "#1" });
+		flow.store.submit({ kind: "run" });
+		flow.fire();
+		flow.store.settle("scout", 1, done({ slices: ["a", "b"] }));
+		flow.fire();
+		flow.store.settle("work#0", 1, split("a1", "a2"));
+		flow.fire();
+		for (const [key, value] of [
+			["work#0.0", "A1"],
+			["work#0.1", "A2"],
+			["work#1", "B"],
+		] as const)
+			flow.store.settle(key, 1, done(value));
+		expect(inputsOf(flow.store.advance())).toEqual([
+			["review#0.0", { w: "A1", s: "a" }],
+			["review#0.1", { w: "A2", s: "a" }],
+			["review#1", { w: "B", s: "b" }],
+		]);
+		expect(flow.store.survey().unpaired).toEqual([]);
+	});
+
+	test("a rejection by a check beside a split item's leaves reopens the item whose path covers the check's", () => {
+		const flow = open();
+		const plain: Json = { agent: "task:low", brief: "Plan {{x}}", in: { x: "input.xs[]" }, out: OUT };
+		const splitting: Json = { agent: "task:low", brief: "Do {{x}}", in: { x: "input.xs[]" }, out: OUT, splits: 1, isolated: true };
+		const gate: Json = { command: "gate {{p}} {{w}}", in: { p: "plan[]", w: "work[]" }, checks: ["plan", "work"] };
+		flow.store.submit({ kind: "define", boxes: { plan: plain, work: splitting, gate } });
+		flow.store.submit({ kind: "supply", name: "xs", value: ["x0"] });
+		flow.store.submit({ kind: "run" });
+		flow.fire();
+		flow.store.settle("plan#0", 1, done("P"));
+		flow.store.settle("work#0", 1, split("x0a", "x0b"));
+		flow.fire();
+		flow.store.settle("work#0.0", 1, done("W0"));
+		flow.store.settle("work#0.1", 1, done("W1"));
+		expect(flow.fire()).toEqual(["gate#0.0@1", "gate#0.1@1"]);
+		flow.store.settle("gate#0.1", 1, done("ok"));
+		flow.store.settle("gate#0.0", 1, { kind: "rejected", output: "plan and part disagree" });
+		expect(flow.store.state.items["plan#0"]?.phase.kind).toBe("reopened");
+		expect(flow.store.state.items["work#0.0"]?.phase.kind).toBe("reopened");
+		expect(Object.keys(flow.store.state.items).sort()).toEqual(["plan#0", "work#0", "work#0.0", "work#0.1"]);
+		expect(flow.fire()).toEqual(["plan#0@2", "work#0.0@2"]);
 	});
 
 	test("retracting a split item removes its parts and all computed from them; the item fires again whole", () => {
