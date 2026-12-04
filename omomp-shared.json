@@ -1,4 +1,13 @@
 {
 	"directory": "omomp-shared",
-	"files": ["active-tools.ts", "biome.base.json", "compact-handoff.ts", "context-delta.ts", "i18n.ts", "internal-url.ts", "tool-entry.ts"]
+	"files": [
+		"active-tools.ts",
+		"biome.base.json",
+		"compact-handoff.ts",
+		"context-delta.ts",
+		"i18n.ts",
+		"internal-url.ts",
+		"todo-read.ts",
+		"tool-entry.ts"
+	]
 }
