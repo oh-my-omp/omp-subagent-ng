@@ -1,7 +1,5 @@
 import { z } from "@oh-my-pi/omptype/zod";
 
-export const ORCHESTRATOR_AGENT = "swarm:orchestrator";
-
 const DIFFICULTIES = ["routine", "subtle", "open"] as const;
 const STAKES = ["explore", "decide", "ship"] as const;
 const CHANGES = ["none", "files"] as const;
