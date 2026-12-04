@@ -4,6 +4,7 @@ import { type ExtensionAPI, type ExtensionContext, type TaskItem, type TaskParam
 import { declaresFlag } from "../_shared/agent-definition.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
+import { ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
 import { type AttemptBudget, completeRoleChain } from "../_shared/role-chain.ts";
 import { modelLabel } from "../_shared/roles.ts";
 
@@ -66,7 +67,7 @@ const CHECKS: readonly Check[] = [
 	{
 		id: "split",
 		covers: (ctx, agent) =>
-			ctx.agent.kind === "main" && agent !== undefined
+			ctx.agent.name === ORCHESTRATOR_AGENT && agent !== undefined
 				? declaresFlag(callerSession(ctx), ctx.sessionManager.getCwd(), agent, SPLIT_CHECK_KEY)
 				: Promise.resolve(false),
 		question: [
