@@ -39,6 +39,7 @@ export type Survey = {
 	readonly unpaired: readonly Unpaired[];
 };
 
+type Path = readonly number[];
 type Start = { readonly continuation: Continuation; readonly earlier: Earlier | undefined; readonly depth: number };
 type Expected = {
 	readonly key: string;
@@ -54,13 +55,12 @@ type Expansion =
 			readonly input: string | undefined;
 			readonly items: readonly Expected[];
 			readonly unpaired: readonly Unpaired[];
+			readonly empty: readonly Path[];
 	  };
 type Resolved = { readonly kind: "value"; readonly value: Json } | { readonly kind: "missing" };
-type Leaf = { readonly path: readonly number[]; readonly value: Json };
-type Produced =
-	| { readonly kind: "one"; readonly value: Json }
-	| { readonly kind: "many"; readonly leaves: readonly Leaf[] }
-	| { readonly kind: "missing" };
+type Leaf = { readonly path: Path; readonly value: Json };
+type Spread = { readonly leaves: readonly Leaf[]; readonly empty: readonly Path[] };
+type Produced = { readonly kind: "one"; readonly value: Json } | ({ readonly kind: "many" } & Spread) | { readonly kind: "missing" };
 
 const MISSING: Resolved = { kind: "missing" };
 const UNPRODUCED: Produced = { kind: "missing" };
@@ -72,6 +72,47 @@ function walk(value: Json, path: readonly string[]): Resolved {
 		at = at[key] ?? null;
 	}
 	return { kind: "value", value: at };
+}
+
+const pathText = (path: Path): string => path.join(".");
+
+type Column = { readonly input: string; readonly byPath: ReadonlyMap<string, Leaf>; readonly empty: readonly Path[] };
+
+function coverOf(column: Column, path: Path): Leaf | undefined {
+	for (let length = path.length; length > 0; length -= 1) {
+		const leaf = column.byPath.get(pathText(path.slice(0, length)));
+		if (leaf !== undefined) return leaf;
+	}
+	return undefined;
+}
+
+function pair(
+	name: string,
+	single: Readonly<Record<string, Json>>,
+	columns: readonly Column[],
+): { items: Expected[]; unpaired: Unpaired[] } {
+	const candidates = new Map<string, Path>();
+	for (const column of columns) for (const [at, leaf] of column.byPath) if (!candidates.has(at)) candidates.set(at, leaf.path);
+	const refined = new Set<string>();
+	for (const path of candidates.values())
+		for (let length = 1; length < path.length; length += 1) refined.add(pathText(path.slice(0, length)));
+	const items: Expected[] = [];
+	const unpaired: Unpaired[] = [];
+	for (const [at, path] of candidates) {
+		if (refined.has(at)) continue;
+		const inputs: Record<string, Json> = { ...single };
+		const missing: string[] = [];
+		let none = false;
+		for (const column of columns) {
+			const leaf = coverOf(column, path);
+			if (leaf !== undefined) inputs[column.input] = leaf.value;
+			else if (column.empty.some((empty) => path.length <= empty.length && path.every((index, at) => empty[at] === index))) none = true;
+			else missing.push(column.input);
+		}
+		if (missing.length > 0) unpaired.push({ key: itemKey(name, path), missing });
+		else if (!none) items.push({ key: itemKey(name, path), path, inputs, start: undefined });
+	}
+	return { items, unpaired };
 }
 
 const handlersOf = (boxes: Readonly<Record<string, Box>>, box: string, type: string): string[] =>
@@ -219,7 +260,7 @@ export function survey(state: State): Survey {
 		if (expansion.fanned) {
 			const leaves: Leaf[] = [];
 			for (const expected of expansion.items) if (!leavesOf(expected.key, expected.path, leaves)) return UNPRODUCED;
-			return { kind: "many", leaves };
+			return { kind: "many", leaves, empty: expansion.empty };
 		}
 		const values: Json[] = [];
 		for (const expected of expansion.items) {
@@ -229,21 +270,6 @@ export function survey(state: State): Survey {
 		}
 		const only = values[0];
 		return only === undefined ? UNPRODUCED : { kind: "one", value: only };
-	};
-
-	const flatten = (produced: Produced): Resolved => {
-		switch (produced.kind) {
-			case "one":
-				return { kind: "value", value: produced.value };
-			case "many":
-				return { kind: "value", value: produced.leaves.map((leaf) => leaf.value) };
-			case "missing":
-				return MISSING;
-			default: {
-				const unreachable: never = produced;
-				return unreachable;
-			}
-		}
 	};
 
 	const resolve = (ref: Ref): Resolved => {
@@ -256,8 +282,26 @@ export function survey(state: State): Survey {
 				return walk(state.inputs[ref.source.name] ?? null, ref.path);
 			}
 			case "box": {
-				const result = flatten(resultOf(ref.source.box));
-				return result.kind === "value" ? walk(result.value, ref.path) : MISSING;
+				const produced = resultOf(ref.source.box);
+				switch (produced.kind) {
+					case "one":
+						return walk(produced.value, ref.path);
+					case "many": {
+						const values: Json[] = [];
+						for (const leaf of produced.leaves) {
+							const field = walk(leaf.value, ref.path);
+							if (field.kind === "missing") return MISSING;
+							values.push(field.value);
+						}
+						return { kind: "value", value: values };
+					}
+					case "missing":
+						return MISSING;
+					default: {
+						const unreachable: never = produced;
+						return unreachable;
+					}
+				}
 			}
 			case "raise":
 				return MISSING;
@@ -268,14 +312,28 @@ export function survey(state: State): Survey {
 		}
 	};
 
-	const elementsOf = (ref: Ref): readonly Leaf[] | undefined => {
-		if (ref.source.kind === "box" && ref.path.length === 0) {
-			const produced = resultOf(ref.source.box);
-			if (produced.kind === "many") return produced.leaves;
+	const spreadOf = (ref: Ref): Spread | undefined => {
+		const produced = ref.source.kind === "box" ? resultOf(ref.source.box) : UNPRODUCED;
+		if (produced.kind === "many") {
+			if (ref.path.length === 0) return produced;
+			const leaves: Leaf[] = [];
+			const empty: Path[] = [...produced.empty];
+			for (const leaf of produced.leaves) {
+				const field = walk(leaf.value, ref.path);
+				if (field.kind === "missing" || !isArray(field.value)) return undefined;
+				if (field.value.length === 0) empty.push(leaf.path);
+				field.value.forEach((value, index) => {
+					leaves.push({ path: [...leaf.path, index], value });
+				});
+			}
+			return { leaves, empty };
 		}
 		const resolved = resolve(ref);
 		if (resolved.kind === "missing" || !isArray(resolved.value)) return undefined;
-		return resolved.value.map((value, index) => ({ path: [index], value }));
+		return {
+			leaves: resolved.value.map((value, index) => ({ path: [index], value })),
+			empty: resolved.value.length === 0 ? [[]] : [],
+		};
 	};
 
 	const expandBox = (name: string, box: Box): Expansion => {
@@ -307,7 +365,7 @@ export function survey(state: State): Survey {
 						phase.kind === "raised" ? { item: item.key, type: phase.type, detail: phase.detail, handoff: phase.handoff } : null;
 					return { key: answerKey(name, item.key, item.attempt), path: [], inputs: { ...single, [input]: raise }, start: undefined };
 				});
-			return { kind: "items", fanned: false, input: undefined, items, unpaired: [] };
+			return { kind: "items", fanned: false, input: undefined, items, unpaired: [], empty: [] };
 		}
 		if (fanned.length === 0)
 			return {
@@ -316,29 +374,23 @@ export function survey(state: State): Survey {
 				input: undefined,
 				items: [{ key: name, path: [], inputs: single, start: undefined }],
 				unpaired: [],
+				empty: [],
 			};
-		const columns: { readonly input: string; readonly byPath: ReadonlyMap<string, Leaf> }[] = [];
+		const columns: Column[] = [];
 		for (const { input, ref } of fanned) {
-			const elements = elementsOf(ref);
-			if (elements === undefined) return { kind: "blocked" };
-			columns.push({ input, byPath: new Map(elements.map((element) => [element.path.join("."), element])) });
+			const spread = spreadOf(ref);
+			if (spread === undefined) return { kind: "blocked" };
+			columns.push({ input, byPath: new Map(spread.leaves.map((leaf) => [pathText(leaf.path), leaf])), empty: spread.empty });
 		}
-		const paths = new Map<string, readonly number[]>();
-		for (const column of columns) for (const [at, leaf] of column.byPath) if (!paths.has(at)) paths.set(at, leaf.path);
-		const items: Expected[] = [];
-		const unpaired: Unpaired[] = [];
-		for (const [at, path] of paths) {
-			const inputs: Record<string, Json> = { ...single };
-			const missing: string[] = [];
-			for (const column of columns) {
-				const leaf = column.byPath.get(at);
-				if (leaf === undefined) missing.push(column.input);
-				else inputs[column.input] = leaf.value;
-			}
-			if (missing.length > 0) unpaired.push({ key: itemKey(name, path), missing });
-			else items.push({ key: itemKey(name, path), path, inputs, start: undefined });
-		}
-		return { kind: "items", fanned: true, input: fanned.length === 1 ? fanned[0]?.input : undefined, items, unpaired };
+		const { items, unpaired } = pair(name, single, columns);
+		return {
+			kind: "items",
+			fanned: true,
+			input: fanned.length === 1 ? fanned[0]?.input : undefined,
+			items,
+			unpaired,
+			empty: columns.flatMap((column) => column.empty),
+		};
 	};
 
 	const childrenOf = (item: Item, expected: Expected, input: string | undefined): Expected[] => {

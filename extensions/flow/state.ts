@@ -145,13 +145,22 @@ export function parentKey(key: string): string | undefined {
 export const isFanned = (box: Box | undefined): boolean =>
 	box !== undefined && Object.values(box.inputs).some((ref) => ref.multi && ref.source.kind !== "raise");
 
-export function checkedKeys(boxes: Readonly<Record<string, Box>>, key: string): readonly string[] {
+function coveringKey(state: State, box: string, path: readonly number[]): string | undefined {
+	for (let length = path.length; length > 0; length -= 1) {
+		const key = itemKey(box, path.slice(0, length));
+		if (key in state.items) return key;
+	}
+	return undefined;
+}
+
+export function checkedKeys(state: State, key: string): readonly string[] {
 	const parts = partsOf(key);
-	const checks = boxes[parts.box]?.checks;
+	const checks = state.boxes[parts.box]?.checks;
 	if (checks === undefined) return [];
 	return checks.boxes.flatMap((target) => {
-		if (!isFanned(boxes[target])) return [target];
-		return parts.path === undefined ? [] : [itemKey(target, parts.path)];
+		if (!isFanned(state.boxes[target])) return [target];
+		if (parts.path === undefined) return [];
+		return [coveringKey(state, target, parts.path) ?? itemKey(target, parts.path)];
 	});
 }
 
@@ -177,8 +186,10 @@ function dependents(state: State, changedInputs: ReadonlySet<string>, changedIte
 						case "raise":
 							return parts.source !== undefined && gone.has(parts.source.key);
 						case "box": {
-							const mirrored = ref.multi && ref.path.length === 0 && isFanned(state.boxes[ref.source.box]);
-							return mirrored && parts.path !== undefined ? gone.has(itemKey(ref.source.box, parts.path)) : goneBoxes.has(ref.source.box);
+							const { path } = parts;
+							const source = ref.source.box;
+							if (!ref.multi || !isFanned(state.boxes[source]) || path === undefined) return goneBoxes.has(source);
+							return path.some((_index, at) => gone.has(itemKey(source, path.slice(0, at + 1))));
 						}
 						default: {
 							const unreachable: never = ref.source;
@@ -220,7 +231,7 @@ function settle(state: State, ended: Item, outcome: Outcome): State {
 	};
 	const reject = (output: string): State => {
 		const gate = state.boxes[item.box];
-		const keys = checkedKeys(state.boxes, item.key);
+		const keys = checkedKeys(state, item.key);
 		const targets: { readonly item: Item; readonly bound: number; readonly handoff: Json }[] = [];
 		for (const key of keys) {
 			const checked = state.items[key];
