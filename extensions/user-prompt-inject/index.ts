@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import type { DeveloperMessage } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import { getAgentDir } from "@oh-my-pi/pi-utils/dirs";
 import { errorText } from "../_shared/errors.ts";
 import { discoverSpecFiles, isEnabled, parseFrontmatter, unquote } from "../_shared/spec-files.ts";
 import { type BranchNeed, createTranscriptReader, liveView, type RootView, type TranscriptReader } from "./transcript.ts";
