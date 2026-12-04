@@ -1,7 +1,7 @@
 {
 	"name": "omp-subagent-ng",
 	"version": "0.5.5",
-	"description": "fork_task, the fork:self agent and the flow orchestration primitives for Oh My Pi",
+	"description": "fork_task, the fork:self agent, the flow orchestration primitives and the swarm orchestrator for Oh My Pi",
 	"type": "module",
 	"repository": {
 		"type": "git",
@@ -22,8 +22,20 @@
 	"omp": {
 		"extensions": [
 			"./extensions/fork-task/index.ts",
-			"./extensions/flow/index.ts"
-		]
+			"./extensions/flow/index.ts",
+			"./extensions/swarm/index.ts"
+		],
+		"settings": {
+			"delegation": {
+				"type": "enum",
+				"values": [
+					"direct",
+					"swarm"
+				],
+				"default": "direct",
+				"description": "How the main agent delegates. direct: it holds task, fork_task and flow itself. swarm: it holds only swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. swarm needs task.maxRecursionDepth of 2 or more, or -1."
+			}
+		}
 	},
 	"scripts": {
 		"check": "biome check . && tsc --noEmit",
