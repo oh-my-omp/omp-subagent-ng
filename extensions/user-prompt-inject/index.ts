@@ -229,7 +229,11 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 		try {
 			if (ctx.agent.kind !== "sub") return;
 			const found: InjectSpec[] = [];
-			for (const path of discoverSpecFiles(FILE_PATTERN, import.meta.dir, ctx.cwd)) {
+			for (const path of discoverSpecFiles(
+				FILE_PATTERN,
+				[import.meta.dir, join(getAgentDir(), "extensions", "user-prompt-inject")],
+				ctx.cwd,
+			)) {
 				const parsed = parseSpecFile(path);
 				switch (parsed.kind) {
 					case "ok":
