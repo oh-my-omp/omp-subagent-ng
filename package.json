@@ -23,7 +23,13 @@
 		"extensions": [
 			"./extensions/fork-task/index.ts",
 			"./extensions/flow/index.ts",
-			"./extensions/swarm/index.ts"
+			"./extensions/swarm/index.ts",
+			"./extensions/task-split-check/index.ts",
+			"./extensions/isolation-nudge/index.ts",
+			"./extensions/task-completion-judge/index.ts",
+			"./extensions/task-result-guard/index.ts",
+			"./extensions/user-prompt-inject/index.ts",
+			"./extensions/subagent-usage/index.ts"
 		],
 		"settings": {
 			"delegation": {
@@ -33,7 +39,12 @@
 					"swarm"
 				],
 				"default": "direct",
-				"description": "How the main agent delegates. direct: it holds task, fork_task and flow itself. swarm: it holds only swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. swarm needs task.maxRecursionDepth of 2 or more, or -1."
+				"description": "How the main agent delegates. direct: it holds task, fork_task and flow itself. swarm: it holds only subagent_swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. swarm needs task.maxRecursionDepth of 2 or more, or -1."
+			},
+			"subagent-usage.enabled": {
+				"type": "boolean",
+				"default": false,
+				"description": "Consent to read this machine's session transcripts for subagent_usage; machine-wide only"
 			}
 		}
 	},
