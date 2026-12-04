@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-05
+
 ### Added
 
 - Swarm delegation: the plugin setting `delegation` (`direct` by default, or `swarm`) decides how the main agent delegates. Under `swarm` the main session's active tools lose `task`, `fork_task` and `flow` and gain `subagent_swarm` (reapplied before each prompt, and the main session's own spawns other than the orchestrator are blocked), which starts one `swarm:orchestrator` subagent from a brief (goal, the user's words, deliverable, aspects, known facts, `difficulty`, `stakes`, surface, shared reading, verification, `changes`, constraints) and wakes the main agent once with its `{result, evidence, open}`. A session runs one orchestrator at a time: `subagent_swarm` is refused while it runs and points to `write agent://<id>`. The orchestrator alone holds `task`, `fork_task` and `flow`, cannot start another orchestrator (a subagent's spawn of `swarm:orchestrator` is refused), plans the brief into small single-aspect assignments on the cheapest fitting tier, reads a shared base once and forks it, and asks `agent://parent` only what the user must decide. It runs on `task.agentModelOverrides["swarm:orchestrator"]`, else on the main agent's model, and needs `task.maxRecursionDepth` of 2 or more, or -1; below that the session keeps `direct` with a warning. `help://subagent_swarm/brief` explains the fields and how to follow a running orchestrator
