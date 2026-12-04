@@ -7,7 +7,9 @@ import { Store } from "../extensions/flow/store.ts";
 type Spec = { boxes: Record<string, Record<string, Json>>; inputs?: Record<string, Json>; noEscape?: boolean };
 type Preset = (options: Record<string, Json>, ...specs: Record<string, Json>[]) => Spec;
 const presetsUrl = new URL("../skills/omp-subagent-ng/presets.js", import.meta.url).href;
-const { swarm, loop }: { swarm: Preset; loop: Preset } = await import(presetsUrl);
+const { swarm, loop, merge }: { swarm: Preset; loop: Preset; merge: (...specs: (Spec | Spec["boxes"])[]) => Spec } = await import(
+	presetsUrl
+);
 
 const HANDOFF: Json = { did: "work", decided: [], unverified: [] };
 const done = (value: Json): Outcome => ({ kind: "done", value, handoff: HANDOFF });
@@ -161,12 +163,21 @@ describe("loop", () => {
 });
 
 describe("composing specs", () => {
-	test("the boxes of a preset and of any other template merge by spreading and run as one flow", () => {
-		const external = { boxes: { summary: { command: "printf %s {{red}}", in: { red: "red" } } } };
-		const loopSpec = LOOP();
+	test("`merge` combines a preset with any other template into one flow, inputs and noEscape included", () => {
+		const external = { summary: { command: "printf %s {{red}}", in: { red: "red" } } };
+		const merged = merge(LOOP(), external, { boxes: {}, noEscape: true });
+		expect(merged.inputs).toEqual({ items: ["x", "y"] });
 		const flow = open();
-		expect(use(flow, { boxes: { ...loopSpec.boxes, ...external.boxes }, inputs: loopSpec.inputs }).refusals).toEqual([]);
-		expect(flow.store.survey().problems).toEqual([]);
+		expect(use(flow, merged).refusals).toEqual([]);
+		expect(flow.store.state.noEscape).toBe(true);
 		expect(flow.store.submit({ kind: "run" }).accepted).toBe(true);
+	});
+
+	test("`merge` throws where a later spec would silently replace a box, an input or noEscape of an earlier one", () => {
+		const gated = (name: string) => swarm({ model: "task:low", gate: { command: "true" } }, { name, brief: "x" });
+		expect(() => merge(gated("api"), gated("web"))).toThrow("box `gate`");
+		expect(() => merge({ boxes: {}, inputs: { a: 1 } }, { boxes: {}, inputs: { a: 2 } })).toThrow("input `a`");
+		expect(() => merge({ boxes: {}, noEscape: true }, { boxes: {}, noEscape: false })).toThrow("noEscape");
+		expect(merge({ boxes: {}, inputs: { a: 1 } }, { boxes: {}, inputs: { a: 1 } }).inputs).toEqual({ a: 1 });
 	});
 });

@@ -29,6 +29,35 @@ const spec = (boxes, options) => ({
 	...(options.noEscape === undefined ? {} : { noEscape: options.noEscape }),
 });
 
+const SPEC_KEYS = new Set(["boxes", "inputs", "noEscape"]);
+
+export const specOf = (value) =>
+	typeof value?.boxes === "object" && value.boxes !== null && Object.keys(value).every((key) => SPEC_KEYS.has(key))
+		? value
+		: { boxes: value };
+
+export function merge(...specs) {
+	const boxes = {};
+	const inputs = {};
+	let noEscape;
+	for (const each of specs.map(specOf)) {
+		for (const [name, box] of Object.entries(each.boxes)) {
+			if (name in boxes) throw new Error(`merge: two specs define box \`${name}\`; give one of them another \`name\``);
+			boxes[name] = box;
+		}
+		for (const [name, value] of Object.entries(each.inputs ?? {})) {
+			if (name in inputs && JSON.stringify(inputs[name]) !== JSON.stringify(value))
+				throw new Error(`merge: two specs give input \`${name}\` different values`);
+			inputs[name] = value;
+		}
+		if (each.noEscape !== undefined) {
+			if (noEscape !== undefined && noEscape !== each.noEscape) throw new Error("merge: one spec turns `noEscape` on and another off");
+			noEscape = each.noEscape;
+		}
+	}
+	return spec(boxes, { inputs: Object.keys(inputs).length === 0 ? undefined : inputs, noEscape });
+}
+
 export function swarm(options, ...workers) {
 	if (workers.length === 0) throw new Error("swarm: give at least one worker");
 	const boxes = {};
