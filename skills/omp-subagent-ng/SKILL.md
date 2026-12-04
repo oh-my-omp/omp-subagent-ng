@@ -71,15 +71,15 @@ await flow.use(flow.presets.loop(
 
 `loop` fans every named agent over `over` (the input is `as`, `"item"` by default), pairs them by path in `check`, checks all of them at once, and reopens them together for up to `rounds` sessions.
 
-A template of your own is a function that returns the same plain JSON spec. Export it from a module and `await import()` it, or put it on `globalThis` in a script without `export` and `%load` that script; then merge its boxes with any other spec:
+A template of your own is a function that returns the same plain JSON spec. Export it from a module and `await import()` it, or put it on `globalThis` in a script without `export` and `%load` that script; then combine it with any other spec with `flow.merge`:
 
 ```js
 const { review } = await import("./review.js");
 const red = flow.presets.loop({ over: "input.items[]", check: { command: "test -n {{red}}" } }, { name: "red", brief: "Attack {{item}}" });
-await flow.use({ ...red, boxes: { ...red.boxes, ...review().boxes } });
+await flow.use(flow.merge(red, review()));
 ```
 
-Spreading overwrites a box of the same name with the later one; merge `inputs` and `noEscape` yourself the same way.
+`flow.merge(...specs)` takes specs or plain boxes maps and returns one spec with all their boxes, inputs and `noEscape`. It throws when two specs define a box of the same name (two presets' default `gate`, for example: give one of them another `name`), give one input different values, or set `noEscape` both ways.
 
 ## Roles
 

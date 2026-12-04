@@ -10,20 +10,18 @@ await (async () => {
 		const { text } = await call(args);
 		print(text);
 	};
-	const SPEC_KEYS = new Set(["boxes", "inputs", "noEscape"]);
-	const isSpec = (value) =>
-		typeof value?.boxes === "object" && value.boxes !== null && Object.keys(value).every((key) => SPEC_KEYS.has(key));
 	const define = (boxes, opts) =>
 		verdict({ op: "define", boxes: JSON.stringify(boxes), ...(opts?.noEscape === undefined ? {} : { noEscape: opts.noEscape }) });
 	const supply = (name, value) => verdict({ op: "supply", name, value: JSON.stringify(value) });
 	globalThis.flow = {
 		define,
 		use: async (spec, opts) => {
-			const full = isSpec(spec) ? spec : { boxes: spec };
+			const full = presets.specOf(spec);
 			await define(full.boxes, { noEscape: opts?.noEscape ?? full.noEscape });
 			for (const [name, value] of Object.entries({ ...full.inputs, ...opts?.inputs })) await supply(name, value);
 		},
 		presets: { swarm: presets.swarm, loop: presets.loop },
+		merge: presets.merge,
 		supply,
 		run: () => verdict({ op: "run" }),
 		stop: (reason) => verdict({ op: "stop", reason }),
