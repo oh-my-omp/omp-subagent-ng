@@ -2,7 +2,7 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-export function discoverSpecFiles(pattern: RegExp, extensionDir: string, cwd: string): string[] {
+export function discoverSpecFiles(pattern: RegExp, fixedDirs: readonly string[], cwd: string): string[] {
 	const home = resolve(homedir());
 	const realHome = realpathOr(home);
 	const start = resolve(cwd);
@@ -15,7 +15,7 @@ export function discoverSpecFiles(pattern: RegExp, extensionDir: string, cwd: st
 		}
 		top = parent;
 	}
-	const dirs = [extensionDir];
+	const dirs = [...fixedDirs];
 	for (let dir = start; ; dir = dirname(dir)) {
 		dirs.push(dir, join(dir, ".omp"));
 		if (dir === top) break;
