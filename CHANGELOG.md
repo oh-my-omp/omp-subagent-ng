@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The `fork_task` and `flow` tool cards draw their sessions as native agent rows (status, model, stats), the way the host's `task` card does, instead of the raw tool output; in the terminal each card starts with a head row of its label and the most telling arguments. A `flow-split` request carries details and draws its parts with Agree and Disagree buttons: Agree approves the split, Disagree asks for a reason and lets the session continue with it, and answering a request that is no longer waiting shows a notify ([#82](https://github.com/oh-my-omp/omp-subagent-ng/issues/82))
+
+### Fixed
+
+- A `fork_task` call that fails before any subagent row exists (such as a preflight failure for an unknown agent) shows `Failed:` and the reason on its card in the terminal and in Tern, instead of an empty card. The final `fork_task` and `flow` cards no longer draw a running timer for sessions that were still pending or running when the result was recorded; live state stays in the tray, and the timer counts on only while the result is still streaming ([#84](https://github.com/oh-my-omp/omp-subagent-ng/issues/84))
+- The `background` badge on `fork_task` agent rows follows the omomp language (`后台` in Chinese) ([#87](https://github.com/oh-my-omp/omp-subagent-ng/issues/87))
+
 ## [0.6.0] - 2026-12-05
 
 ### Added

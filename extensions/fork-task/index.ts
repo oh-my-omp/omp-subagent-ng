@@ -22,7 +22,6 @@ import { generateTaskName, sanitizeAgentId } from "@oh-my-pi/pi-coding-agent/tas
 import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { createDeltaStream, type Delta, type DeltaStream } from "../../omomp-shared/context-delta.ts";
-import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
@@ -38,6 +37,7 @@ import {
 	writeOverlay,
 } from "../_shared/workspace.ts";
 import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
+import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, replicaFilePath, writeReplicaFile } from "./replica-file.ts";
 import { type Ask, createReportLimitGuard, type ReportLimitGuard } from "./report-limit.ts";
@@ -290,7 +290,11 @@ async function executeForkTask(
 	onUpdate: AgentToolUpdateCallback<unknown> | undefined,
 	ctx: ExtensionContext,
 ): Promise<AgentToolResult<unknown>> {
-	const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
+	const fail = (text: string) => ({
+		content: [{ type: "text" as const, text }],
+		details: { failure: text } satisfies ForkTaskFailure,
+		isError: true,
+	});
 	const staged: PendingFork[] = [];
 	try {
 		const params = paramsSchema.parse(rawParams);
@@ -395,12 +399,14 @@ export function registerForkTask(pi: ExtensionAPI, reportLimitAsk?: Ask): void {
 	registerForkTaskTopics();
 	const tool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: "fork_task",
-		label: tr("Fork Task", "分叉任务"),
+		label: forkTaskLabel(),
 		description: DESCRIPTION,
 		loadMode: "essential",
 		parameters: paramsSchema,
 		docTopics,
 		execute: executeForkTask.bind(null, rt),
+		renderCall: (args) => renderForkTaskCall(args),
+		renderResult: (result, options) => renderForkTaskResult(result, options),
 	};
 	pi.registerTool(omompTool(tool));
 }

@@ -25,8 +25,8 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { Shell } from "@oh-my-pi/pi-natives";
-import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
+import { type AgentRow, type AgentStatus, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
@@ -37,9 +37,11 @@ import { registerEvalGuard } from "./eval-guard.ts";
 import { inheritKeptBranch, inheritReleasedPatch, keptTaskBranch } from "./inherit.ts";
 import { appendLog, readLog } from "./journal.ts";
 import { type Firing, lookup } from "./plan.ts";
+import { type FlowDetails, flowLabel, renderFlowCall, renderFlowResult } from "./render.ts";
 import { type Allowed, allowedOf, briefOf, commandOutcome, interpret, yieldSchema } from "./session.ts";
 import { markSplittable, registerSplitTool, type SplitAnswer, type SplitAsk, serveSplits } from "./split.ts";
-import { definitionKey, type Earlier, modelKey, type Outcome, partsOf } from "./state.ts";
+import { renderSplitRequest, SPLIT_REQUEST, type SplitDecider, type SplitRequest, type SplitUi, type Verdict } from "./split-request.ts";
+import { definitionKey, type Earlier, type Item, modelKey, type Outcome, type Phase, partsOf } from "./state.ts";
 import { type Command, Store } from "./store.ts";
 
 const OPS = ["define", "supply", "run", "stop", "status", "value", "retract", "keep", "retry", "answer", "agree", "disagree"] as const;
@@ -90,8 +92,6 @@ type Request =
 	| { readonly kind: "status" }
 	| { readonly kind: "value"; readonly keys: readonly string[] }
 	| { readonly kind: "decide"; readonly key: string; readonly verdict: Verdict };
-
-type Verdict = { readonly kind: "agree" } | { readonly kind: "disagree"; readonly reason: string };
 
 type Field = "boxes" | "noEscape" | "name" | "value" | "keys" | "reason";
 
@@ -197,7 +197,7 @@ type SplitState =
 	  }
 	| { readonly kind: "approved"; readonly parts: readonly Json[] };
 
-type Live = {
+export type Live = {
 	readonly key: string;
 	readonly attempt: number;
 	readonly box: AgentBox;
@@ -205,7 +205,8 @@ type Live = {
 	split: SplitState;
 };
 
-type Flow = {
+export type Flow = {
+	readonly id: string;
 	readonly store: Store;
 	readonly dir: string;
 	readonly running: Map<string, Running>;
@@ -225,7 +226,14 @@ type Runtime = {
 	readonly pi: ExtensionAPI;
 	readonly flows: Map<string, Flow>;
 	readonly spawns: Map<string, Prepared>;
+	ui: SplitUi | undefined;
 };
+
+export type Send = (...message: Parameters<ExtensionAPI["sendMessage"]>) => void;
+
+type Jobs = NonNullable<AgentSession["asyncJobManager"]>;
+
+export type JobOf = (session: string) => AsyncJob | undefined;
 
 const spawnId = (dir: string, name: string): string => `${dir}\n${name}`;
 
@@ -241,7 +249,7 @@ async function flowOf(rt: Runtime, parent: AgentSession): Promise<Flow> {
 	const log = readLog(file);
 	const store = new Store(log, (action) => appendLog(file, action));
 	if (log.length > 0) store.recover();
-	const flow: Flow = { store, dir, running: new Map(), live: new Map(), kick: () => {}, driving: false };
+	const flow: Flow = { id: sessionFile, store, dir, running: new Map(), live: new Map(), kick: () => {}, driving: false };
 	rt.flows.set(sessionFile, flow);
 	return flow;
 }
@@ -568,7 +576,7 @@ async function drive(rt: Runtime, parent: AgentSession, flow: Flow): Promise<voi
 	}
 }
 
-function claimSplit(rt: Runtime, flow: Flow, ask: SplitAsk, answer: (answer: SplitAnswer) => void): boolean {
+export function claimSplit(send: Send, flow: Flow, ask: SplitAsk, answer: (answer: SplitAnswer) => void): boolean {
 	const live = flow.live.get(ask.session);
 	if (!live) return false;
 	const refuse = (reason: string): true => {
@@ -593,8 +601,15 @@ function claimSplit(rt: Runtime, flow: Flow, ask: SplitAsk, answer: (answer: Spl
 	}
 	live.split = { kind: "asked", parts, answer };
 	answer({ kind: "waiting" });
-	rt.pi.sendMessage(
-		{ customType: "flow-split", content: splitNotice(live, ask.session, parts, ask.details), display: true },
+	const details: SplitRequest = {
+		flow: flow.id,
+		key: live.key,
+		session: ask.session,
+		details: ask.details,
+		parts: parts.map((part) => JSON.stringify(part)),
+	};
+	send(
+		{ customType: SPLIT_REQUEST, content: splitNotice(live, ask.session, parts, ask.details), display: true, details },
 		{ deliverAs: "aside", triggerTurn: true },
 	);
 	return true;
@@ -622,7 +637,7 @@ function waitingSplits(flow: Flow): string[] {
 	);
 }
 
-function decide(flow: Flow, key: string, verdict: Verdict): Result<string> {
+export function decide(flow: Flow, key: string, verdict: Verdict): Result<string> {
 	const live = [...flow.live.values()].find((candidate) => candidate.key === key);
 	if (live?.split.kind !== "asked") return { ok: false, problems: [`no split request of \`${key}\` is waiting for an answer`] };
 	const { parts, answer } = live.split;
@@ -645,6 +660,63 @@ function decide(flow: Flow, key: string, verdict: Verdict): Result<string> {
 	}
 }
 
+function phaseStatus(phase: Phase): AgentStatus {
+	switch (phase.kind) {
+		case "running":
+			return "running";
+		case "done":
+		case "raised":
+		case "split":
+		case "reopened":
+			return "done";
+		case "failed":
+		case "retry":
+			return "failed";
+		case "cancelled":
+			return "aborted";
+		default: {
+			const unreachable: never = phase;
+			return unreachable;
+		}
+	}
+}
+
+function jobStatus(job: AsyncJob, row: AgentRow | undefined): AgentStatus {
+	switch (job.status) {
+		case "running":
+			return row?.status ?? "running";
+		case "completed":
+			return "done";
+		case "failed":
+			return "failed";
+		case "cancelled":
+			return "aborted";
+		default: {
+			const unreachable: never = job.status;
+			return unreachable;
+		}
+	}
+}
+
+function sessionRow(item: Item, session: string, job: AsyncJob | undefined): AgentRow {
+	const snapshot = job === undefined ? undefined : taskSnapshotSchema.safeParse(job.latestDetails);
+	const rows = snapshot?.success ? rowsOf(snapshot.data) : [];
+	const row = rows.find((candidate) => candidate.id === session) ?? (rows.length === 1 ? rows[0] : undefined);
+	const status = job === undefined ? phaseStatus(item.phase) : jobStatus(job, row);
+	return { ...row, id: session, task: item.key, assignment: undefined, status };
+}
+
+export function flowAgents(flow: Flow, jobOf: JobOf): AgentRow[] {
+	return Object.values(flow.store.state.items).flatMap((item) => {
+		const session = item.session ?? item.last?.session;
+		return session === undefined ? [] : [sessionRow(item, session, jobOf(session))];
+	});
+}
+
+function jobsOf(manager: Jobs | undefined): JobOf {
+	return (session) => manager?.getJob(session) ?? manager?.getAllJobs().find((job) => job.agentId === session);
+}
+
 function ensureDriver(rt: Runtime, parent: AgentSession, flow: Flow): string | undefined {
 	if (flow.driving) {
 		flow.kick();
@@ -663,7 +735,9 @@ function ensureDriver(rt: Runtime, parent: AgentSession, flow: Flow): string | u
 					flow.kick();
 				};
 				signal.addEventListener("abort", cancelled, { once: true });
-				const splits = serveSplits((ask, answer) => claimSplit(rt, flow, ask, answer));
+				const splits = serveSplits((ask, answer) =>
+					claimSplit((message, options) => rt.pi.sendMessage(message, options), flow, ask, answer),
+				);
 				try {
 					await drive(rt, parent, flow);
 					return flow.store.changes().join("\n");
@@ -689,13 +763,9 @@ async function executeFlow(
 	_onUpdate: AgentToolUpdateCallback<unknown> | undefined,
 	ctx: ExtensionContext,
 ): Promise<AgentToolResult<unknown>> {
-	const reply = (lines: readonly string[], details: Json): AgentToolResult<unknown> => ({
-		content: [{ type: "text" as const, text: lines.join("\n") }],
-		details,
-	});
 	const refuse = (refusals: readonly string[], lines: readonly string[] = []): AgentToolResult<unknown> => ({
 		content: [{ type: "text" as const, text: [...refusals.map((refusal) => `refused: ${refusal}`), ...lines].join("\n") }],
-		details: { accepted: false },
+		details: { accepted: false, refusals: [...refusals] } satisfies FlowDetails,
 		isError: true,
 	});
 	try {
@@ -705,6 +775,10 @@ async function executeFlow(
 		if (!parent) return refuse(["could not resolve the calling session in the agent registry"]);
 		const flow = await flowOf(rt, parent);
 		const store = flow.store;
+		const reply = (lines: readonly string[], details: Readonly<Record<string, Json>>): AgentToolResult<unknown> => ({
+			content: [{ type: "text" as const, text: lines.join("\n") }],
+			details: { ...details, agents: flowAgents(flow, jobsOf(parent.asyncJobManager)) },
+		});
 		const mentioned =
 			request.value.kind === "command" && request.value.command.kind === "define" ? agentsIn(request.value.command.boxes) : [];
 		store.observe((await lookUpAgents(parent, [...new Set([...store.agentNames(), ...mentioned])])).marks);
@@ -759,20 +833,38 @@ async function executeFlow(
 	}
 }
 
+export function splitDecider(pi: ExtensionAPI, flows: ReadonlyMap<string, Flow>, ui: () => SplitUi | undefined): SplitDecider {
+	return {
+		decide: (request, verdict) => {
+			const flow = flows.get(request.flow);
+			return flow !== undefined && decide(flow, request.key, verdict).ok;
+		},
+		ui,
+		warn: (error) => pi.logger.warn("flow: answering a split request failed", { error: errorText(error) }),
+	};
+}
+
 export default function flow(pi: ExtensionAPI): void {
-	const rt: Runtime = { pi, flows: new Map(), spawns: new Map() };
+	const rt: Runtime = { pi, flows: new Map(), spawns: new Map(), ui: undefined };
+	const decider = splitDecider(pi, rt.flows, () => rt.ui);
+	pi.on("session_start", (_event, ctx) => {
+		rt.ui = ctx.hasUI ? ctx.ui : undefined;
+	});
+	pi.registerMessageRenderer(SPLIT_REQUEST, (message) => renderSplitRequest(message, decider));
 	pi.on("before_subagent_spawn", beforeSubagentSpawn.bind(null, rt));
 	registerSplitTool(pi);
 	registerFlowTopics();
 	registerEvalGuard(pi);
 	const tool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: "flow",
-		label: tr("Flow", "流程"),
+		label: flowLabel(),
 		description: DESCRIPTION,
 		loadMode: "essential",
 		parameters: paramsSchema,
 		docTopics: flowTopics,
 		execute: executeFlow.bind(null, rt),
+		renderCall: (args) => renderFlowCall(args),
+		renderResult: (result, options) => renderFlowResult(result, options),
 	};
 	pi.registerTool(omompTool(tool));
 }
