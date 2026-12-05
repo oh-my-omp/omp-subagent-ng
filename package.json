@@ -1,7 +1,7 @@
 {
 	"name": "omp-subagent-ng",
-	"version": "0.5.5",
-	"description": "fork_task, the fork:self agent and the flow orchestration primitives for Oh My Pi",
+	"version": "0.6.0",
+	"description": "fork_task, the flow orchestration primitives, the swarm orchestrator, the subagent roster and its dispatch gates for Oh My Pi",
 	"type": "module",
 	"repository": {
 		"type": "git",
@@ -22,8 +22,31 @@
 	"omp": {
 		"extensions": [
 			"./extensions/fork-task/index.ts",
-			"./extensions/flow/index.ts"
-		]
+			"./extensions/flow/index.ts",
+			"./extensions/swarm/index.ts",
+			"./extensions/task-split-check/index.ts",
+			"./extensions/isolation-nudge/index.ts",
+			"./extensions/task-completion-judge/index.ts",
+			"./extensions/task-result-guard/index.ts",
+			"./extensions/user-prompt-inject/index.ts",
+			"./extensions/subagent-usage/index.ts"
+		],
+		"settings": {
+			"delegation": {
+				"type": "enum",
+				"values": [
+					"direct",
+					"swarm"
+				],
+				"default": "direct",
+				"description": "How the main agent delegates. direct: it holds task, fork_task and flow itself. swarm: it holds only subagent_swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. swarm needs task.maxRecursionDepth of 2 or more, or -1."
+			},
+			"subagent-usage.enabled": {
+				"type": "boolean",
+				"default": false,
+				"description": "Consent to read this machine's session transcripts for subagent_usage; machine-wide only"
+			}
+		}
 	},
 	"scripts": {
 		"check": "biome check . && tsc --noEmit",

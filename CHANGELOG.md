@@ -11,6 +11,29 @@
 - A `fork_task` call that fails before any subagent row exists (such as a preflight failure for an unknown agent) shows `Failed:` and the reason on its card in the terminal and in Tern, instead of an empty card. The final `fork_task` and `flow` cards no longer draw a running timer for sessions that were still pending or running when the result was recorded; live state stays in the tray, and the timer counts on only while the result is still streaming ([#84](https://github.com/oh-my-omp/omp-subagent-ng/issues/84))
 - The `background` badge on `fork_task` agent rows follows the omomp language (`后台` in Chinese) ([#87](https://github.com/oh-my-omp/omp-subagent-ng/issues/87))
 
+## [0.6.0] - 2026-12-05
+
+### Added
+
+- Swarm delegation: the plugin setting `delegation` (`direct` by default, or `swarm`) decides how the main agent delegates. Under `swarm` the main session's active tools lose `task`, `fork_task` and `flow` and gain `subagent_swarm` (reapplied before each prompt, and the main session's own spawns other than the orchestrator are blocked), which starts one `swarm:orchestrator` subagent from a brief (goal, the user's words, deliverable, aspects, known facts, `difficulty`, `stakes`, surface, shared reading, verification, `changes`, constraints) and wakes the main agent once with its `{result, evidence, open}`. A session runs one orchestrator at a time: `subagent_swarm` is refused while it runs and points to `write agent://<id>`. The orchestrator alone holds `task`, `fork_task` and `flow`, cannot start another orchestrator (a subagent's spawn of `swarm:orchestrator` is refused), plans the brief into small single-aspect assignments on the cheapest fitting tier, reads a shared base once and forks it, and asks `agent://parent` only what the user must decide. It runs on `task.agentModelOverrides["swarm:orchestrator"]`, else on the main agent's model, and needs `task.maxRecursionDepth` of 2 or more, or -1; below that the session keeps `direct` with a warning. `help://subagent_swarm/brief` explains the fields and how to follow a running orchestrator
+- The subagent roster (`task:high`, `task:mid`, `task:low`, `task:free`, `mentor:default`, `discuss:steady`, `discuss:divergent`, `reviewer`) and its authoring notes now ship with this plugin instead of omp-config; the notes describe the depth-5 recursion cap and the swarm depth layout, and `task:high` no longer assumes its children sit at the cap
+- The dispatch extensions `task-split-check`, `isolation-nudge`, `task-completion-judge`, `task-result-guard`, `user-prompt-inject` and `subagent-usage` (`subagent_usage` tool, `/subagent-usage`) now ship with this plugin instead of omp-config, keeping their extension names and the `@task-split-check` and `@task-completion-judge` model roles. The `subagent_usage` consent is this plugin's `subagent-usage.enabled` setting, so run `/subagent-usage on` again to use it; custom `PROMPT-INJECT-*.md` templates are still read from `<agentDir>/extensions/user-prompt-inject/` and from a project directory or its `.omp/`
+- `flow.merge(...specs)` in the `flow.js` helper combines specs or plain boxes maps into one spec, and throws when two of them define a box of the same name, give one input different values, or set `noEscape` both ways, instead of a later spec silently replacing an earlier one's box (such as two presets' default `gate`)
+
+### Changed
+
+- `task-split-check`'s `split` check judges the dispatches of the `swarm:orchestrator` session only, the session that dispatches the workers in swarm mode, instead of the main session's
+
+### Fixed
+
+- A `flow` reference to a field of a box with many items (`work.files`) is the array of that field of every item instead of a value that never resolves and keeps the reading box waiting forever
+- `<box>.<field>[]` on a box with many items fans out each item's array under that item's path (`scout#2`'s slices make `work#2.0`, `work#2.1`), so retracting `scout#2` removes only what was fanned out of it; an item whose array is empty makes no item and is not reported `unpaired`
+- Several `[]` inputs pair an element at a shorter path with every longer path that continues it, so a box zipping a split item's leaves (`work#0.0`, `work#0.1`) with an input that did not split (`scout.slices[]` at `0`) no longer reports every path `unpaired` and completes; a check there reopens the checked item whose path covers its own
+
+### Removed
+
+- `design/flow`, whose description of `noEscape` as a mode for unattended flows contradicted the flow's REPL design; `help://flow/lifecycle` now describes `noEscape` as keeping a stretch of the flow from asking you
+
 ## [0.5.5] - 2026-12-02
 
 ### Fixed

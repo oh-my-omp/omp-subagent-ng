@@ -37,7 +37,7 @@ await flow.run();
 
 Every call prints the store's verdict: the headline, what holds the flow back, the `next:` operations open now, and what changed; `noEscape: on` follows the headline while that mode is on. `run` returns at once; end the turn instead of waiting, and the flow's verdict arrives when it comes to rest or stops.
 
-- `scout.slices[]` fans out: one `work` item per slice. A box may take several `[]` inputs; they pair by leaf path, and a path that only some of them reach is reported `unpaired` and keeps the flow from completing.
+- `scout.slices[]` fans out: one `work` item per slice. When `scout` itself has many items, every item's slices fan out under its path (`work#2.0` from `scout#2`), and `scout.slices` is the array of every item's slices. A box may take several `[]` inputs; they pair by leaf path, an element at a shorter path pairing with every longer path that continues it (an unsplit slice with each part of a split item), and a path that only some of them reach is reported `unpaired` and keeps the flow from completing.
 - `work!question` wires a raise: `answer` rules on it, and the raising item continues in a new session given the answer and its own handoff. A ruling box may instead send the worker back to probe with `done`; a product or scope question it cannot decide leaves the flow as an outward raise (such as `ask_user`) only when its schema offers one, and you answer it with `flow.answer`. An item's last allowed session is offered no raise at all.
 - `gate` checks `work`. A command check reopens the item when its exit code is in `rejects` (`[1]` by default); an agent check yields `{"status": "reject", "feedback": "…"}`. Every checked item at that path reopens at once, in new sessions given their handoffs, the check's output or `feedback`, and the values the check was given that round. Any other non-zero exit, or a rejection from an item in its last allowed session, fails the item (`exit`, `bound_exceeded`); `bound_exceeded` stops the flow. Reopenings count towards each checked box's `bound`.
 - `splits: 1` on `work` (which is `isolated`) lets a session that finds its slice too large ask you for a split: the request arrives as a message listing the parts, and the session stays blocked until you call `flow.agree("work#0")` or `flow.disagree("work#0", reason)`. After an agree each part becomes a `work` item of its own (`work#0.0`, `work#0.1`) whose first session is a fork of the splitting session, `gate` checks each leaf, and a box taking `work` gets every leaf's result. Nothing joins the parts.
@@ -71,15 +71,15 @@ await flow.use(flow.presets.loop(
 
 `loop` fans every named agent over `over` (the input is `as`, `"item"` by default), pairs them by path in `check`, checks all of them at once, and reopens them together for up to `rounds` sessions.
 
-A template of your own is a function that returns the same plain JSON spec. Export it from a module and `await import()` it, or put it on `globalThis` in a script without `export` and `%load` that script; then merge its boxes with any other spec:
+A template of your own is a function that returns the same plain JSON spec. Export it from a module and `await import()` it, or put it on `globalThis` in a script without `export` and `%load` that script; then combine it with any other spec with `flow.merge`:
 
 ```js
 const { review } = await import("./review.js");
 const red = flow.presets.loop({ over: "input.items[]", check: { command: "test -n {{red}}" } }, { name: "red", brief: "Attack {{item}}" });
-await flow.use({ ...red, boxes: { ...red.boxes, ...review().boxes } });
+await flow.use(flow.merge(red, review()));
 ```
 
-Spreading overwrites a box of the same name with the later one; merge `inputs` and `noEscape` yourself the same way.
+`flow.merge(...specs)` takes specs or plain boxes maps and returns one spec with all their boxes, inputs and `noEscape`. It throws when two specs define a box of the same name (two presets' default `gate`, for example: give one of them another `name`), give one input different values, or set `noEscape` both ways.
 
 ## Roles
 
