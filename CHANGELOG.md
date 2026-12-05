@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
 ### Breaking Changes
 
 - `delegation` defaults to `swarm`: without a setting the main agent holds `subagent_swarm` instead of `task`, `fork_task` and `flow`, and hands work to the `swarm:orchestrator` subagent; set `delegation` to `direct` to keep the old tools on the main agent
