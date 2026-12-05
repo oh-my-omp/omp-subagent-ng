@@ -2,6 +2,7 @@ import { z } from "@oh-my-pi/omptype/zod";
 import { type JSX, type JSXNode, jsx } from "@oh-my-pi/pi-tui";
 import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
 import { sanitizeText } from "@oh-my-pi/pi-utils";
+import { tr } from "../../omomp-shared/i18n.ts";
 
 const ASSIGNMENT_PREFIX = /^\s*Complete assignment thoroughly:\s*/;
 
@@ -201,7 +202,7 @@ export function agentNode(row: AgentRow, options: AgentNodeOptions): JSXNode {
 			...timing(row, options.live),
 		},
 		retry: null,
-		badges: options.background ? [{ text: "background" }] : undefined,
+		badges: options.background ? [{ text: tr("background", "后台") }] : undefined,
 		collapsible: assignment !== "",
 		collapsed: !options.expanded,
 		children: assignment === "" ? undefined : node("md", { key: "assignment", text: assignment }),
