@@ -38,8 +38,8 @@
 					"direct",
 					"swarm"
 				],
-				"default": "direct",
-				"description": "How the main agent delegates. direct: it holds task, fork_task and flow itself. swarm: it holds only subagent_swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. swarm needs task.maxRecursionDepth of 2 or more, or -1."
+				"default": "swarm",
+				"description": "How the main agent delegates. swarm (default): it holds only subagent_swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. direct: it holds task, fork_task and flow itself. swarm needs task.maxRecursionDepth of 2 or more, or -1."
 			},
 			"subagent-usage.enabled": {
 				"type": "boolean",

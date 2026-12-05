@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `delegation` defaults to `swarm`: without a setting the main agent holds `subagent_swarm` instead of `task`, `fork_task` and `flow`, and hands work to the `swarm:orchestrator` subagent; set `delegation` to `direct` to keep the old tools on the main agent
+
 ### Changed
 
 - The `fork_task` and `flow` tool cards draw their sessions as native agent rows (status, model, stats), the way the host's `task` card does, instead of the raw tool output; in the terminal each card starts with a head row of its label and the most telling arguments. A `flow-split` request carries details and draws its parts with Agree and Disagree buttons: Agree approves the split, Disagree asks for a reason and lets the session continue with it, and answering a request that is no longer waiting shows a notify ([#82](https://github.com/oh-my-omp/omp-subagent-ng/issues/82))
