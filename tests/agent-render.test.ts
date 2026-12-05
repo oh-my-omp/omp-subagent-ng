@@ -122,6 +122,47 @@ describe("fork_task card", () => {
 		expect(renderForkTaskCall({ context: "x", tasks: [{ name: "Tests" }] })).toBeUndefined();
 	});
 
+	test("a final snapshot draws no running timer on its unsettled rows; settled rows keep their duration", () => {
+		setNativeRenderingForTest(true);
+		const body = renderForkTaskResult(result(details), { expanded: false, isPartial: false });
+		const stats = ofKind(body, "agent").map((node) => node.props().stats);
+		expect(stats[0]).toMatchObject({ took: 9000 });
+		for (const unsettled of stats.slice(1)) {
+			expect(unsettled).not.toHaveProperty("age");
+			expect(unsettled).not.toHaveProperty("took");
+		}
+	});
+
+	test("an error result without agent rows shows the failure and the sanitized reason from its content", () => {
+		const preflight: AgentToolResult<unknown> = {
+			content: [{ type: "text", text: 'Task Probe failed preflight:\tUnknown agent "fork:self".\x1b[31m\x07' }],
+			details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+			isError: true,
+		};
+		const body = renderForkTaskResult(preflight, { expanded: false, isPartial: false });
+		const [line] = ofKind(body, "text");
+		expect(line?.props().tone).toBe("error");
+		expect(line?.props().spans).toEqual([
+			{ t: "Failed: ", s: "error strong" },
+			{ t: 'Task Probe failed preflight:   Unknown agent "fork:self".', s: "error" },
+		]);
+		process.env[LANGUAGE_ENV] = "zh";
+		try {
+			const zh = renderForkTaskResult(preflight, { expanded: false, isPartial: false });
+			expect(ofKind(zh, "text")[0]?.props().spans?.[0]).toEqual({ t: "失败：", s: "error strong" });
+		} finally {
+			process.env[LANGUAGE_ENV] = "en";
+		}
+	});
+
+	test("a successful result without agent rows leaves the body to the host", () => {
+		const empty = renderForkTaskResult(result({ projectAgentsDir: null, results: [], totalDurationMs: 0 }), {
+			expanded: false,
+			isPartial: false,
+		});
+		expect(empty).toBeUndefined();
+	});
+
 	test("a refused call shows the refusal from details in the error tone", () => {
 		const body = renderForkTaskResult(result({ failure: "fork_task: requires background jobs" }, true), {
 			expanded: false,
@@ -200,6 +241,13 @@ describe("flow card", () => {
 		]);
 	});
 
+	test("a running session counts on only while the result is partial; the final result draws no timer", () => {
+		const agents = [{ id: "Flowwork_0_s1", status: "running", durationMs: 3000 }];
+		const final = renderFlowResult(result({ accepted: true, mode: "running", agents }), { expanded: false, isPartial: false });
+		expect(ofKind(final, "agent")[0]?.props().stats).not.toHaveProperty("age");
+		const partial = renderFlowResult(result({ accepted: true, mode: "running", agents }), { expanded: false, isPartial: true });
+		expect(ofKind(partial, "agent")[0]?.props().stats).toMatchObject({ age: 3000 });
+	});
 	test("a refused call lists the refusals; the terminal head row leads with the op", () => {
 		const body = renderFlowResult(result({ accepted: false, refusals: ["no split request of `w` is waiting"] }, true), {
 			expanded: false,

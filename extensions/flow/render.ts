@@ -39,13 +39,13 @@ export function renderFlowCall(args: unknown): JSXNode | undefined {
 	return headRow(flowLabel(), argsSummary(args), undefined);
 }
 
-function agentsBody(agents: readonly AgentRow[], expanded: boolean): JSXNode {
+function agentsBody(agents: readonly AgentRow[], options: ToolRenderResultOptions): JSXNode {
 	if (agents.length === 0) {
 		return node("text", { key: "empty", spans: [{ t: tr("No sessions yet", "还没有会话"), s: "muted" }] });
 	}
 	return column(
 		"agents",
-		agents.map((row) => agentNode(row, { expanded, background: false })),
+		agents.map((row) => agentNode(row, { expanded: options.expanded, background: false, live: options.isPartial })),
 	);
 }
 
@@ -62,5 +62,5 @@ export function renderFlowResult(result: AgentToolResult<unknown>, options: Tool
 	const parsed = flowDetailsSchema.safeParse(result.details);
 	if (!parsed.success) return undefined;
 	const details = parsed.data;
-	return details.accepted ? agentsBody(details.agents ?? [], options.expanded) : refusalsBody(details.refusals ?? []);
+	return details.accepted ? agentsBody(details.agents ?? [], options) : refusalsBody(details.refusals ?? []);
 }

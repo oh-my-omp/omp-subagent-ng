@@ -171,9 +171,19 @@ function thinkingToken(level: string | undefined): string | undefined {
 
 const positive = (value: number | undefined): number | undefined => (value !== undefined && value > 0 ? value : undefined);
 
-export function agentNode(row: AgentRow, options: { readonly expanded: boolean; readonly background: boolean }): JSXNode {
+export interface AgentNodeOptions {
+	readonly expanded: boolean;
+	readonly background: boolean;
+	readonly live: boolean;
+}
+
+function timing(row: AgentRow, live: boolean): { readonly age?: number; readonly took?: number } {
+	if (row.status !== "running" && row.status !== "pending") return { took: row.durationMs };
+	return live ? { age: row.durationMs } : {};
+}
+
+export function agentNode(row: AgentRow, options: AgentNodeOptions): JSXNode {
 	const assignment = row.assignment === undefined ? "" : clean(row.assignment.replace(ASSIGNMENT_PREFIX, "")).trim();
-	const live = row.status === "running" || row.status === "pending";
 	return node("agent", {
 		key: row.id,
 		name: oneLine(row.id),
@@ -188,7 +198,7 @@ export function agentNode(row: AgentRow, options: { readonly expanded: boolean; 
 			requests: positive(row.requests),
 			tokens: positive(row.tokens),
 			cost: positive(row.cost),
-			...(live ? { age: row.durationMs } : { took: row.durationMs }),
+			...timing(row, options.live),
 		},
 		retry: null,
 		badges: options.background ? [{ text: "background" }] : undefined,
