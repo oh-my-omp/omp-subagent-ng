@@ -2,7 +2,7 @@ import { z } from "@oh-my-pi/omptype/zod";
 import type { AgentToolResult, ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
 import { type JSXNode, nativeRendering } from "@oh-my-pi/pi-tui";
 import { tr } from "../../omomp-shared/i18n.ts";
-import { agentNode, column, headRow, node, oneLine, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
+import { agentNode, clean, column, headRow, node, oneLine, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
 
 const argsSchema = z.object({
 	context: z.string().optional(),
@@ -45,19 +45,28 @@ export function renderForkTaskResult(result: AgentToolResult<unknown>, options: 
 			const background = snapshot.data.async !== undefined;
 			return column(
 				"agents",
-				rows.map((row) => agentNode(row, { expanded: options.expanded, background })),
+				rows.map((row) => agentNode(row, { expanded: options.expanded, background, live: options.isPartial })),
 			);
 		}
 	}
 	const failure = failureSchema.safeParse(result.details);
-	if (!failure.success) return undefined;
+	if (failure.success) return failureNode(tr("Not forked: ", "未分叉："), oneLine(failure.data.failure));
+	if (result.isError === true) return failureNode(tr("Failed: ", "失败："), clean(resultText(result)).trim());
+	return undefined;
+}
+
+function resultText(result: AgentToolResult<unknown>): string {
+	return result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
+function failureNode(label: string, reason: string): JSXNode {
 	return node("text", {
 		key: "failure",
 		tone: "error",
 		wrap: "word",
 		spans: [
-			{ t: tr("Not forked: ", "未分叉："), s: "error strong" },
-			{ t: oneLine(failure.data.failure), s: "error" },
+			{ t: label, s: "error strong" },
+			{ t: reason, s: "error" },
 		],
 	});
 }
