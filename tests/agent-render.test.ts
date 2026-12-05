@@ -117,6 +117,20 @@ describe("fork_task card", () => {
 		]);
 	});
 
+	test("the background badge follows the omomp language", () => {
+		process.env[LANGUAGE_ENV] = "zh";
+		try {
+			const body = renderForkTaskResult(result(details), { expanded: false, isPartial: false });
+			expect(ofKind(body, "agent").map((node) => node.props().badges)).toEqual([
+				[{ text: "后台" }],
+				[{ text: "后台" }],
+				[{ text: "后台" }],
+			]);
+		} finally {
+			process.env[LANGUAGE_ENV] = "en";
+		}
+	});
+
 	test("Tern draws no head row of its own", () => {
 		setNativeRenderingForTest(true);
 		expect(renderForkTaskCall({ context: "x", tasks: [{ name: "Tests" }] })).toBeUndefined();
