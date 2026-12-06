@@ -51,7 +51,7 @@
 	"scripts": {
 		"check": "biome check . && tsc --noEmit",
 		"format": "biome check --write .",
-		"test": "bun test"
+		"test": "bun test --isolate"
 	},
 	"peerDependencies": {
 		"@oh-my-pi/omptype": "*",
