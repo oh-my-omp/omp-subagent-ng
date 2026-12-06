@@ -1,6 +1,3 @@
-// Relies on omp internals (AgentRegistry, the executor's session-file path and
-// hook ordering, session entry types, subagent worker threads); re-verify after
-// every omp upgrade.
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "@oh-my-pi/omptype/zod";
@@ -24,8 +21,10 @@ import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { createDeltaStream, type Delta, type DeltaStream } from "../../omomp-shared/context-delta.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { createDispatchJudge, type DispatchAsk, type DispatchJudge, extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
+import { checkSharedWriters, type IsolationCandidate, settleSharedWriters } from "../_shared/isolation-gate.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import {
 	applyOverlay,
@@ -40,7 +39,6 @@ import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, replicaFilePath, writeReplicaFile } from "./replica-file.ts";
-import { type Ask, createReportLimitGuard, type ReportLimitGuard } from "./report-limit.ts";
 import { FORK_AGENT, type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
 import { placeWorkspace, resolveSource } from "./source.ts";
@@ -59,7 +57,7 @@ type ForkTaskRuntime = {
 	readonly deltas: DeltaStream;
 	readonly diffs: DeltaStream;
 	readonly started: Set<string>;
-	readonly checkReportLimit: ReportLimitGuard;
+	readonly dispatchJudge: DispatchJudge;
 };
 
 async function beforeSubagentSpawn(
@@ -143,7 +141,6 @@ async function beforeAgentStart(
 ): Promise<BeforeAgentStartEventResult | undefined> {
 	const session = callerSession(ctx);
 	if (!session) return;
-	// A cloned session already holds its replica in the stream hook: never re-read the copy for it.
 	const clone = rt.cloned.get(session);
 	if (clone) return rt.deltas.atPrompt(ctx, yieldDelta(clone.ownYield));
 	const file = ctx.sessionManager.getSessionFile();
@@ -158,7 +155,6 @@ async function beforeAgentStart(
 		if (failure !== undefined) {
 			const reason = rejection("overlay-conflict", `the inherited changes did not apply to this workspace: ${failure}`);
 			rt.pi.logger.warn(`fork_task: ${reason}`);
-			// The assignment assumes the inherited changes; do not run it without them.
 			refuseModelCalls(session, reason);
 			return;
 		}
@@ -197,7 +193,6 @@ async function beforeAgentStart(
 	} catch (error) {
 		const reason = `fork_task: preparing request replication failed: ${errorText(error)}`;
 		rt.pi.logger.warn(reason);
-		// Do not run a different child contract after replication failed.
 		refuseModelCalls(session, reason);
 	}
 }
@@ -282,6 +277,23 @@ async function stageItem(rt: ForkTaskRuntime, batch: Batch, item: ForkItem, inde
 	};
 }
 
+function isolationCandidates(items: readonly ForkItem[], planMode: boolean): readonly IsolationCandidate[] {
+	return items.map((item, index) => {
+		const agent = item.agent?.trim();
+		const hasRole = agent !== undefined && agent !== "";
+		const plan = resolveForkWorkspace(item.workspace, hasRole, planMode);
+		const label = item.name?.trim() || `${agent || "fork_task"} #${index + 1}`;
+		return {
+			index,
+			label,
+			prompt: item.task,
+			agent: hasRole ? agent : undefined,
+			isolated: plan.kind !== "shared",
+			explicitShared: item.workspace === "shared" || planMode,
+		};
+	});
+}
+
 async function executeForkTask(
 	rt: ForkTaskRuntime,
 	toolCallId: string,
@@ -296,6 +308,13 @@ async function executeForkTask(
 		isError: true,
 	});
 	const staged: PendingFork[] = [];
+	let trackedIsolation = false;
+	let settledIsolation = false;
+	const settleIsolation = (isError: boolean, details: unknown): void => {
+		if (!trackedIsolation || settledIsolation) return;
+		settledIsolation = true;
+		settleSharedWriters(ctx, toolCallId, isError, details);
+	};
 	try {
 		const params = paramsSchema.parse(rawParams);
 		const parent = callerSession(ctx);
@@ -316,16 +335,32 @@ async function executeForkTask(
 		await parent.sessionManager.flush();
 		const parentFile = parent.sessionManager.getSessionFile();
 		if (!parentFile) return fail("fork_task: forking needs a persisted session.");
-		const blocked = await rt.checkReportLimit(params, ctx);
+		const blocked = await rt.dispatchJudge.inspect({ context: params.context, items: params.tasks }, ctx).catch((error: unknown) => {
+			rt.pi.logger.warn("omp-subagent-ng dispatch-judge skipped a fork_task call", { error: errorText(error) });
+			return null;
+		});
 		if (blocked !== null) return fail(blocked);
+		const planMode = parent.getPlanModeState?.()?.enabled === true;
+		if (!planMode) {
+			const isolationReminder = await checkSharedWriters({
+				pi: rt.pi,
+				ctx,
+				toolCallId,
+				surface: "fork_task",
+				candidates: isolationCandidates(params.tasks, planMode),
+			}).catch((error: unknown) => {
+				rt.pi.logger.warn("isolation-nudge skipped a fork_task call", { error: errorText(error) });
+				return null;
+			});
+			if (isolationReminder !== null) return fail(isolationReminder);
+			trackedIsolation = true;
+		}
 		const batch: Batch = {
 			ctx,
 			parent,
 			parentFile,
-			// The host places a child beside its caller's own transcript (`leaseArtifacts`);
-			// `getArtifactsDir()` of a subagent names the root's adopted store instead.
 			artifactsDir: sessionArtifactsDir(parentFile),
-			planMode: parent.getPlanModeState()?.enabled === true,
+			planMode,
 			context: params.context,
 			resolveRole: roleResolver(parent),
 		};
@@ -336,6 +371,7 @@ async function executeForkTask(
 				const result = await stageItem(rt, batch, item, index);
 				if (result.kind === "refused") {
 					await discardAll(rt, staged);
+					settleIsolation(true, undefined);
 					return fail(result.reason);
 				}
 				staged.push(result.entry);
@@ -349,6 +385,7 @@ async function executeForkTask(
 		}
 
 		const result = await taskTool.execute(toolCallId, { context: params.context, tasks }, signal, onUpdate);
+		settleIsolation(result.isError === true, result.details);
 
 		const parsed = progressSchema.safeParse(result.details);
 		const scheduled = new Set(parsed.success ? parsed.data.progress.map((p) => p.index) : []);
@@ -363,13 +400,14 @@ async function executeForkTask(
 		};
 	} catch (error) {
 		await discardAll(rt, staged);
+		settleIsolation(true, undefined);
 		if (signal?.aborted) throw error;
 		rt.pi.logger.warn("fork_task: executing the conversation fork failed", { error: errorText(error) });
 		return fail(`fork_task: ${errorText(error)}`);
 	}
 }
 
-export function registerForkTask(pi: ExtensionAPI, reportLimitAsk?: Ask): void {
+export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): void {
 	const warn = (message: string, error: unknown) => pi.logger.warn(message, { error: errorText(error) });
 	serveSources(warn);
 	const rt: ForkTaskRuntime = {
@@ -380,12 +418,15 @@ export function registerForkTask(pi: ExtensionAPI, reportLimitAsk?: Ask): void {
 		deltas: createDeltaStream("omp-subagent-ng/fork-task"),
 		diffs: createDeltaStream("omp-subagent-ng/fork-diff"),
 		started: new Set(),
-		checkReportLimit: createReportLimitGuard(pi, reportLimitAsk),
+		dispatchJudge: createDispatchJudge({
+			log: extensionLogger(pi),
+			logPrefix: "omp-subagent-ng fork_task",
+			ask: dispatchAsk,
+		}),
 	};
 
 	pi.on("before_subagent_spawn", beforeSubagentSpawn.bind(null, rt));
 	pi.on("before_agent_start", beforeAgentStart.bind(null, rt));
-	// Registered after `beforeAgentStart`, which records the clone this handler reads.
 	pi.on("before_agent_start", (_event, ctx) => diffAtPrompt(rt, ctx));
 	pi.on("tool_result", (_event, ctx) => toolResult(rt, ctx));
 	pi.on("tool_result", (_event, ctx) => diffAfterTools(rt, ctx));

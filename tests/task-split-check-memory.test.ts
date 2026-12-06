@@ -11,11 +11,12 @@ const model = (id: string): RoleModel => ({
 const answers = new Map<string, string>();
 let judgeCalls = 0;
 const prompts: string[] = [];
+const seenRoles: (readonly string[])[] = [];
 
 mock.module("../extensions/_shared/role-chain.ts", () => ({
 	completeRoleChain: async (
 		_ctx: unknown,
-		_roles: readonly string[],
+		roles: readonly string[],
 		_systemPrompt: string,
 		prompt: string,
 		_effort: unknown,
@@ -25,6 +26,7 @@ mock.module("../extensions/_shared/role-chain.ts", () => ({
 	) => {
 		judgeCalls += 1;
 		prompts.push(prompt);
+		seenRoles.push(roles);
 		for (const [fragment, line] of answers) {
 			if (prompt.includes(fragment)) {
 				return {
@@ -114,7 +116,15 @@ describe("task-split-check recall through tool_call", () => {
 		answers.clear();
 		judgeCalls = 0;
 		prompts.length = 0;
+		seenRoles.length = 0;
 		splitFlagged = false;
+	});
+
+	test("uses the unified role fallback chain including omp-subagent-ng", async () => {
+		const { handler } = await loadExtension();
+		answers.set("check role chain", "report-limit: false");
+		await handler({ toolName: "task", input: dispatch(undefined, "check role chain") }, mainCtx);
+		expect(seenRoles[0]).toEqual(["task-split-check", "omp-subagent-ng", "default"]);
 	});
 
 	test("the split check judges only the swarm orchestrator's dispatches", async () => {
@@ -137,8 +147,6 @@ describe("task-split-check recall through tool_call", () => {
 
 	test("miss judges, identical repeat recalls, boundary-shifted content judges again", async () => {
 		const { handler } = await loadExtension();
-		// The reply must not limit the report, or the call blocks and later
-		// dispatches diverge; keep the fixture free of report limits.
 		answers.set("run the probe command", "report-limit: false");
 
 		const first = await handler({ toolName: "task", input: dispatch("evidence-context", "run the probe command") }, mainCtx);

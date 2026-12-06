@@ -7,11 +7,13 @@ import { defineStatelessNoiseGuard, registerCompactHandoff } from "../../omomp-s
 import { readTodos, type TodoReadResult } from "../../omomp-shared/todo-read.ts";
 import { declaresFlag } from "../_shared/agent-definition.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { JUDGE_SHARED_ROLE } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import { textOf } from "../_shared/messages.ts";
 import { completeRoleChain } from "../_shared/role-chain.ts";
 
 const ROLE = basename(import.meta.dir);
+const JUDGE_ROLES: readonly string[] = [ROLE, JUDGE_SHARED_ROLE, "default"];
 
 const EFFORT = THINKING_EFFORTS.find((effort) => effort === "low");
 if (EFFORT === undefined) throw new Error("Host thinking efforts do not include low");
@@ -98,14 +100,23 @@ const estimateTokens = (text: string): number => {
 	return tokens;
 };
 
-const todoFailure = (result: Exclude<TodoReadResult, ReviewTodo>): string => {
+const EMPTY_TODO: ReviewTodo = {
+	kind: "ok",
+	goal: null,
+	openItems: [],
+	counts: { pending: 0, in_progress: 0, completed: 0, abandoned: 0 },
+};
+
+const todoOrEmpty = (result: TodoReadResult, warn: (reason: string) => void): ReviewTodo => {
 	switch (result.kind) {
+		case "ok":
+			return result;
 		case "unavailable":
-			return "todo-ng review state unavailable";
 		case "no_reply":
-			return "todo-ng did not answer the read request";
+			return EMPTY_TODO;
 		case "malformed":
-			return `todo-ng replied out of protocol: ${result.reason}`;
+			warn(`todo-ng replied out of protocol: ${result.reason}`);
+			return EMPTY_TODO;
 		default: {
 			const unreachable: never = result;
 			return unreachable;
@@ -236,12 +247,12 @@ const parseAnswer = (text: string): Verdict => {
 };
 
 const judge = async (ctx: ExtensionContext, prompt: string, signal: AbortSignal): Promise<Verdict> => {
-	const reply = await completeRoleChain(ctx, [ROLE, "default"], SYSTEM_PROMPT, prompt, EFFORT, signal, { kind: "whole" }, () => true);
+	const reply = await completeRoleChain(ctx, JUDGE_ROLES, SYSTEM_PROMPT, prompt, EFFORT, signal, { kind: "whole" }, () => true);
 	switch (reply.kind) {
 		case "text":
 			return parseAnswer(reply.text);
 		case "no-model":
-			return { kind: "unknown", why: `no model: assign @${ROLE} or the default role in /model` };
+			return { kind: "unknown", why: `no model: assign @${ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model` };
 		case "deadline":
 			return { kind: "unknown", why: "deadline" };
 		case "aborted":
@@ -335,11 +346,9 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 			rounds.set(sessionFile, SETTLED);
 			return undefined;
 		}
-		const todo = readTodos(pi.events, ctx.agent.id);
-		if (todo.kind !== "ok") {
-			pi.logger.warn("task-completion-judge skipped a yield", { agentName, error: todoFailure(todo) });
-			return undefined;
-		}
+		const todo = todoOrEmpty(readTodos(pi.events, ctx.agent.id), (error) => {
+			pi.logger.warn("task-completion-judge continuing without todo state", { agentName, error });
+		});
 		const submission =
 			call.kind === "text"
 				? truncate(textOf(transcript.calls.find((record) => record.id === toolCallId)?.message.content ?? []), SUBMISSION_CHAR_LIMIT)
