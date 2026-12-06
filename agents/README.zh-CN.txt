@@ -31,9 +31,9 @@ prompt 的措辞无法绕过这一点。
 
 内置的 `task` 在 `task.disabledAgents` 里（连同 `scout`、`sonic`、
 `security-reviewer`），所以 "*" 加上省略字段就是硬性的 preflight 失败。显式列表顺手堵上
-这个坑——但要慎重选第一项，因为它是不声不响的默认值。`task-high.md` 是唯一会派其他 worker
-的 worker，第一项是 `task:mid`（默认 worker 档次）；`task-free.md`、`task-low.md`、
-`task-mid.md` 只列 `mentor:default`。
+这个坑——但要慎重选第一项，因为它是不声不响的默认值。`swarm-orchestrator.md` 和
+`task-high.md` 第一项都是 `task:mid`（默认 worker 档次）；`task-low.md` 和
+`task-mid.md` 只列 `mentor:default`；`task-free.md` 不声明 `spawns`。
 
 
 3. `task.disabledAgents` 里的名字即使列进 allowlist 也会失败
@@ -142,14 +142,14 @@ prewalk 清空。调试派发问题时，先确认自己不在 plan mode，否�
 的子代理的终止性结构化 `yield` 调用。宿主会忽略未知的 frontmatter 键，所以加这个键是
 安全的。frontmatter 用 omp 自己的解析器读取：只有 `completionJudge`（或
 `completion-judge`）下的 YAML 布尔 `true` 算数；加引号的 `"true"`、其他大小写的键或
-解析失败的 frontmatter 都不算。没有它，子代理的 `yield` 直接放行，不做评判。仓库自带的 `task-free`、
-`task-mid`、`task-low` 声明了它；`task:high` 没有。
+解析失败的 frontmatter 都不算。没有它，子代理的 `yield` 直接放行，不做评判。仓库自带的
+`task-mid`、`task-low` 声明了它；`task:high` 和 `task:free` 没有。
 
 
-15. `splitCheck: true` 让该 agent 接受 task-split-check 的 `split` 检查
-----------------------------------------------------------------------
-`task-split-check` 扩展的 `split` 检查只拦截 swarm 编排者（`swarm:orchestrator`）会话中
-`agent` 定义文件的 frontmatter 声明了 `splitCheck: true` 的派发项。宿主会忽略未知的
+15. `splitCheck: true` 让该 agent 接受派发闸门的 `split` 检查
+-------------------------------------------------------------
+共享派发闸门的 `split` 检查只拦截 swarm 编排者（`swarm:orchestrator`）会话中经 `task` 或 `fork_task` 派发、
+且 `agent` 定义文件的 frontmatter 声明了 `splitCheck: true` 的派发项。宿主会忽略未知的
 frontmatter 键，所以加这个键是安全的。与第 14 条相同，只有 `splitCheck`（或
 `split-check`）下的 YAML 布尔 `true` 算数。没有 `agent` 的项不做 split 检查。
-仓库自带的 `task-free`、`task-mid`、`task-low` 声明了它；`task:high` 没有。
+仓库自带的 `task-mid`、`task-low` 声明了它；`task:high` 和 `task:free` 没有。

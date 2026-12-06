@@ -466,7 +466,12 @@ async function spawnAndWait(
 	signal.removeEventListener("abort", cancel);
 	flow.live.delete(session);
 	const outcome = outcomeOfJob(box, allowed, job, session, live.split.kind === "approved" ? live.split.parts : undefined);
-	if (outcome.kind !== "done" && outcome.kind !== "raise" && outcome.kind !== "split") return outcome;
+	const yieldedCleanly =
+		outcome.kind === "done" ||
+		outcome.kind === "raise" ||
+		outcome.kind === "split" ||
+		(job.status === "failed" && job.structured?.status === "valid");
+	if (!yieldedCleanly) return outcome;
 	if (box.isolated !== false && cfgTaskIsolationApply.get(parent.settings)) {
 		const kept = await keptTaskBranch(session, parent.sessionManager.getCwd());
 		if (kept !== undefined) {
@@ -476,7 +481,7 @@ async function spawnAndWait(
 			);
 		}
 	}
-	const refusal = handBackFailure(job.resultText ?? "");
+	const refusal = handBackFailure(job.errorText ?? job.resultText ?? "");
 	if (refusal === undefined) return outcome;
 	return failed(
 		"workspace",
@@ -848,6 +853,9 @@ export default function flow(pi: ExtensionAPI): void {
 	const rt: Runtime = { pi, flows: new Map(), spawns: new Map(), ui: undefined };
 	const decider = splitDecider(pi, rt.flows, () => rt.ui);
 	pi.on("session_start", (_event, ctx) => {
+		rt.ui = ctx.hasUI ? ctx.ui : undefined;
+	});
+	pi.on("session_switch", (_event, ctx) => {
 		rt.ui = ctx.hasUI ? ctx.ui : undefined;
 	});
 	pi.registerMessageRenderer(SPLIT_REQUEST, (message) => renderSplitRequest(message, decider));

@@ -33,9 +33,9 @@ The two forms differ in what an omitted `agent` field resolves to:
 The bundled `task` sits in `task.disabledAgents` (along with `scout`,
 `sonic`, `security-reviewer`), so "*" plus an omitted field is a hard
 preflight failure. An explicit list closes that trap for free — but choose the first
-entry deliberately, because it is the silent default. `task-high.md`, the only
-worker that spawns other workers, lists `task:mid` (the default worker tier) first;
-`task-free.md`, `task-low.md`, and `task-mid.md` list only `mentor:default`.
+entry deliberately, because it is the silent default. `swarm-orchestrator.md` and
+`task-high.md` list `task:mid` (the default worker tier) first; `task-low.md` and
+`task-mid.md` list only `mentor:default`; `task-free.md` omits `spawns` altogether.
 
 
 3. Names in `task.disabledAgents` fail even when allowlisted
@@ -161,15 +161,15 @@ key is safe to add. The frontmatter is read with omp's own parser: only the
 YAML boolean `true` under `completionJudge` (or `completion-judge`) counts; a
 quoted `"true"`, another key casing, or a frontmatter that does not parse does
 not. Without it the subagent's yields pass unjudged. The shipped
-`task-free`, `task-mid` and `task-low` declare it; `task:high` does not.
+`task-mid` and `task-low` declare it; `task:high` and `task:free` do not.
 
 
-15. `splitCheck: true` opts the agent into task-split-check's `split` check
---------------------------------------------------------------------------
-The `task-split-check` extension's `split` check intercepts `task` dispatches
+15. `splitCheck: true` opts the agent into the `split` dispatch check
+----------------------------------------------------------------------
+The shared dispatch gate's `split` check intercepts `task` and `fork_task` dispatches
 in the swarm orchestrator's session (`swarm:orchestrator`) only, for items whose
 `agent` definition file declares `splitCheck: true` in its frontmatter. Unknown frontmatter keys are ignored by
 the host, so the key is safe to add. As in item 14, only the YAML boolean `true`
 under `splitCheck` (or `split-check`) counts. Items without `agent` are not
-split-checked. The shipped `task-free`, `task-mid` and `task-low` declare it;
-`task:high` does not.
+split-checked. The shipped `task-mid` and `task-low` declare it;
+`task:high` and `task:free` do not.

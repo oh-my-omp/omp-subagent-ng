@@ -27,7 +27,6 @@
 			"./extensions/task-split-check/index.ts",
 			"./extensions/isolation-nudge/index.ts",
 			"./extensions/task-completion-judge/index.ts",
-			"./extensions/task-result-guard/index.ts",
 			"./extensions/user-prompt-inject/index.ts",
 			"./extensions/subagent-usage/index.ts"
 		],

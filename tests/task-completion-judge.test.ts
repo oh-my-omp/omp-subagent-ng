@@ -1,0 +1,155 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
+
+let judgeReply = "DONE\nAll verified.";
+const seenRoles: (readonly string[])[] = [];
+const seenPrompts: string[] = [];
+
+mock.module("../extensions/_shared/role-chain.ts", () => ({
+	completeRoleChain: async (_ctx: unknown, roles: readonly string[], _systemPrompt: string, prompt: string) => {
+		seenRoles.push(roles);
+		seenPrompts.push(prompt);
+		return {
+			kind: "text",
+			text: judgeReply,
+			stopReason: "stop",
+			model: { role: "default", model: { provider: "p", id: "judge" }, level: undefined },
+			failures: [],
+		};
+	},
+}));
+
+mock.module("../extensions/_shared/agent-definition.ts", () => ({
+	declaresFlag: () => Promise.resolve(true),
+}));
+
+const { default: taskCompletionJudge } = await import("../extensions/task-completion-judge/index.ts");
+
+type ToolCallHandler = (
+	event: { toolName: string; toolCallId: string; input: unknown },
+	ctx: ExtensionContext,
+) => Promise<{ block?: boolean; reason?: string } | undefined>;
+
+function setup(todoResponse?: { readonly mode: "none" } | { readonly mode: "reply"; readonly value: unknown }) {
+	let toolCall: ToolCallHandler | undefined;
+	const warnings: string[] = [];
+	const pi = {
+		on: (event: string, handler: ToolCallHandler) => {
+			if (event === "tool_call") toolCall = handler;
+		},
+		events: {
+			emit: (event: string, payload: { reply?: (value: unknown) => void }) => {
+				if (event !== TODO_READ_EVENT || !todoResponse || todoResponse.mode === "none") return;
+				payload.reply?.(todoResponse.value);
+			},
+		},
+		logger: {
+			info: () => {},
+			warn: (message: string) => warnings.push(message),
+		},
+	} as unknown as ExtensionAPI;
+
+	taskCompletionJudge(pi);
+	if (!toolCall) throw new Error("task-completion-judge did not register a tool_call handler");
+
+	const sessionFile = `/tmp/completion-judge-${crypto.randomUUID()}.jsonl`;
+	AgentRegistry.global().register({
+		id: "Worker-1",
+		displayName: "task:low",
+		kind: "sub",
+		status: "running",
+		sessionFile,
+		session: {} as never,
+	});
+
+	const ctx = {
+		agent: { kind: "sub", id: "Worker-1", name: "task:low", depth: 2 },
+		getSystemPrompt: () => ["System prompt"],
+		sessionManager: {
+			getSessionFile: () => sessionFile,
+			getCwd: () => "/repo",
+			getBranch: () => [
+				{ type: "session_init", task: "Implement feature X and run tests" },
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						content: [{ type: "toolCall", id: "tc-1", name: "edit", arguments: { path: "src/x.ts" } }],
+					},
+				},
+				{
+					type: "message",
+					message: {
+						role: "toolResult",
+						toolCallId: "tc-1",
+						isError: false,
+						content: [{ type: "text", text: "edited" }],
+					},
+				},
+			],
+		},
+	} as unknown as ExtensionContext;
+
+	return { toolCall, ctx, warnings };
+}
+
+describe("task-completion-judge", () => {
+	beforeEach(() => {
+		judgeReply = "DONE\nAll verified.";
+		seenRoles.length = 0;
+		seenPrompts.length = 0;
+	});
+
+	afterEach(() => {
+		AgentRegistry.resetGlobalForTests();
+	});
+
+	test("continues auditing and bounces NOT_DONE when omp-todo-ng is not installed (no_reply)", async () => {
+		judgeReply = "NOT_DONE\nTests were not run.";
+		const { toolCall, ctx, warnings } = setup({ mode: "none" });
+		const first = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
+		expect(first?.block).toBe(true);
+		expect(first?.reason).toContain("Tests were not run.");
+		expect(seenRoles[0]).toEqual(["task-completion-judge", "omp-subagent-ng", "default"]);
+		expect(seenPrompts[0]).toContain("<worker-goal>\n(none)\n</worker-goal>");
+		expect(warnings).toEqual([]);
+
+		const second = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "done again" } } }, ctx);
+		expect(second).toBeUndefined();
+	});
+
+	test("continues auditing when omp-todo-ng replies unavailable or malformed", async () => {
+		judgeReply = "NOT_DONE\nMissing check.";
+		const unavail = setup({ mode: "reply", value: { kind: "unavailable" } });
+		expect((await unavail.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, unavail.ctx))?.block).toBe(
+			true,
+		);
+		expect(unavail.warnings).toEqual([]);
+
+		const bad = setup({ mode: "reply", value: { kind: "bogus" } });
+		expect((await bad.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, bad.ctx))?.block).toBe(true);
+		expect(bad.warnings.length).toBeGreaterThan(0);
+	});
+
+	test("bounces DONE once when omp-todo-ng reports open items", async () => {
+		judgeReply = "DONE\nAll code changes verified.";
+		const { toolCall, ctx } = setup({
+			mode: "reply",
+			value: {
+				kind: "ok",
+				goal: { objective: "Ship X", measure: "bun test", doneWhen: "tests green" },
+				openItems: [{ phase: "Verify", title: "Run bun test", explanation: null }],
+				counts: { pending: 1, in_progress: 0, completed: 1, abandoned: 0 },
+			},
+		});
+		const first = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
+		expect(first?.block).toBe(true);
+		expect(first?.reason).toContain("Verify: Run bun test");
+		expect(seenPrompts[0]).toContain("Objective: Ship X");
+
+		const second = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "done" } } }, ctx);
+		expect(second).toBeUndefined();
+	});
+});
