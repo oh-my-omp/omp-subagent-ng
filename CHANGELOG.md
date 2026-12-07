@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `swarm:orchestrator` now uses `spawns: "*"` so project/user custom agents in `.omp/agents/` can be dispatched without manually overriding the orchestrator definition (nested `swarm:orchestrator` spawns remain blocked by `before_subagent_spawn`, and disabled built-ins remain blocked by `task.disabledAgents`); its prompt explicitly instructs naming `agent` on every `task` call (defaulting to `task:mid`).
+- `subagent_swarm` now runs preflight before spawning the orchestrator and appends `# Runtime environment` to the brief with `fork_task` availability (adapting orchestrator context when `fork_task` is absent, e.g. light mode), Git isolation root status (warning explicitly when `cwd` is not a Git repository), and discoverable project/user custom agents; `request` documentation now explicitly excludes emotional venting, meta-reprimands directed at the main agent, and harness/system nudges.
+- `isolation-nudge` stays silent when `cwd` is not inside a Git repository instead of demanding `isolated: true` where worktree creation cannot succeed; synced `omomp-shared/tool-entry.ts`.
+
 ## [0.7.1] - 2026-12-07
 
 ### Changed

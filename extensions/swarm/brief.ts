@@ -21,7 +21,7 @@ export const paramsSchema = z.object({
 		"The outcome the user wants and what it serves: the decision it informs, the change it makes or the question it settles.",
 	),
 	request: text().describe(
-		"The user's own words this goal comes from, quoted verbatim: every message that shaped it, not a paraphrase, so the orchestrator reads the intent first-hand.",
+		"The user's own words that shape the task — technical goals, scope, constraints and product feedback, quoted verbatim. Exclude emotional venting, meta-reprimands about the main agent's own mistakes, and harness/system nudges.",
 	),
 	deliverable: text().describe(
 		"What comes back and in what form: a report (and where to write it, such as `local://audit.md`), changes left in the checkout, a branch or a PR; and what you will do with it.",
@@ -93,7 +93,7 @@ const CHANGE: Readonly<Record<Changes, string>> = {
 
 const section = (title: string, body: string): string => `# ${title}\n${body}`;
 
-export function assignmentOf(brief: Brief): string {
+export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): string {
 	const sections = [
 		section("Goal", brief.goal),
 		section(
@@ -117,6 +117,9 @@ export function assignmentOf(brief: Brief): string {
 		...(brief.constraints === undefined
 			? []
 			: [section("Constraints", brief.constraints.map((constraint) => `- ${constraint}`).join("\n"))]),
+		...(runtimeLines === undefined || runtimeLines.length === 0
+			? []
+			: [section("Runtime environment", runtimeLines.map((line) => `- ${line}`).join("\n"))]),
 	];
 	return sections.join("\n\n");
 }

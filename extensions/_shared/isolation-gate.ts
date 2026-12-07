@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type AgentProgress, type AgentSession, type ExtensionAPI, type ExtensionContext, z, type zod } from "@oh-my-pi/pi-coding-agent";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { READ_ONLY_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/task/read-only-policy";
+import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { callerSession } from "./caller-session.ts";
 import { BoundedSet } from "./dispatch-gates.ts";
 
@@ -129,6 +130,11 @@ export async function checkSharedWriters(options: {
 	if (!taskOffersIsolation(pi)) return null;
 	const cwd = ctx.cwd ?? ctx.sessionManager?.getCwd?.() ?? callerSession(ctx)?.sessionManager.getCwd?.();
 	if (!cwd) return null;
+	try {
+		await getRepoRoot(cwd);
+	} catch {
+		return null;
+	}
 	const writers = await sharedWriters(candidates, cwd);
 	if (writers.length === 0) return null;
 

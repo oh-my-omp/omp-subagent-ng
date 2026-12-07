@@ -11,7 +11,7 @@ You talk with the user; the orchestrator does the orchestrating. It decides how 
 
 ## Fields
 
-- \`goal\`, \`request\`, \`deliverable\`: the intent. \`request\` is the user's words verbatim; the orchestrator reads the intent first-hand instead of through your summary. \`deliverable\` names the form and place of the result.
+- \`goal\`, \`request\`, \`deliverable\`: the intent. \`request\` quotes the user's task-shaping words verbatim (goals, scope, constraints, technical feedback) so the orchestrator reads the intent first-hand — never paste emotional venting, meta-reprimands about your own mistakes, or harness/system nudges into \`request\`. \`deliverable\` names the form and place of the result.
 - \`aspects\`: every angle the result must cover. Each one may become many small assignments; none is dropped.
 - \`known\`: what this conversation has already established, each with its source. The orchestrator does not redo it.
 - \`difficulty\`, \`hardPart\`: how open the problem is, and what is likely to mislead. They decide which models hold each assignment.
