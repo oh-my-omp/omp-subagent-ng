@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assignmentOf, type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
+import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "../extensions/swarm/preflight.ts";
 import { mainToolSet, orchestrationRoom } from "../extensions/swarm/tools.ts";
 
 const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "flow_split"]);
@@ -97,5 +101,53 @@ describe("brief", () => {
 
 	test("an unknown difficulty is refused", () => {
 		expect(paramsSchema.safeParse({ ...BRIEF, difficulty: "hard" }).success).toBe(false);
+	});
+
+	test("appends Runtime environment lines when provided", () => {
+		const assignment = assignmentOf(paramsSchema.parse(BRIEF), ["Dispatch tools: `task` and `flow` are available."]);
+		expect(assignment).toContain("# Runtime environment");
+		expect(assignment).toContain("- Dispatch tools: `task` and `flow` are available.");
+	});
+});
+
+describe("swarm preflight", () => {
+	test("reports missing fork_task, non-git cwd isolation limit, and discovered project agents", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "swarm-preflight-nogit-"));
+		try {
+			const agentsDir = join(dir, ".omp", "agents");
+			mkdirSync(agentsDir, { recursive: true });
+			writeFileSync(
+				join(agentsDir, "astra.md"),
+				"---\nname: astra\ndescription: Custom worker\nmodel: futureppo-pool/gpt-6.2-astra:xhigh\n---\nWork.\n",
+			);
+			const preflight = await runSwarmPreflight(dir, false);
+			expect(preflight.hasForkTask).toBe(false);
+			expect(preflight.gitRoot).toBeUndefined();
+			expect(preflight.customAgents.some((agent) => agent.name === "astra" && agent.source === "project")).toBe(true);
+
+			expect(orchestratorContext(false)).toContain("`fork_task` is not registered");
+			expect(orchestratorContext(true)).toContain("`task`, `fork_task` and `flow`");
+
+			const lines = runtimeEnvironmentLines(preflight, "files");
+			expect(lines.join("\n")).toContain("`fork_task` is not registered");
+			expect(lines.join("\n")).toContain("not inside a Git repository");
+			expect(lines.join("\n")).toContain("`astra` (project, model: futureppo-pool/gpt-6.2-astra:xhigh)");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("detects git root inside a real repository", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "swarm-preflight-git-"));
+		try {
+			Bun.spawnSync(["git", "-C", dir, "init"], { stdout: "ignore", stderr: "ignore" });
+			const preflight = await runSwarmPreflight(dir, true);
+			expect(preflight.gitRoot).toBeDefined();
+			const lines = runtimeEnvironmentLines(preflight, "files");
+			expect(lines.join("\n")).toContain("Git isolation root:");
+			expect(lines.join("\n")).not.toContain("not inside a Git repository");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

@@ -19,12 +19,10 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
 import { assignmentOf, paramsSchema, solutionSpaceOf } from "./brief.ts";
+import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
 import { readDelegation } from "./settings.ts";
 import { type Delegation, mainToolSet, orchestrationRoom, SWARM_TOOL } from "./tools.ts";
 import { DESCRIPTION, docTopics, registerSwarmTopics } from "./topics.ts";
-
-const CONTEXT =
-	"You are the orchestrator the main agent's `subagent_swarm` call started; the main agent is talking with the user. The assignment below is its brief to you. Dispatch the work with `task`, `fork_task` and `flow` yourself, check what comes back, and yield the deliverable.";
 
 type Orchestration =
 	| { readonly kind: "starting"; readonly started: Promise<string | undefined> }
@@ -118,10 +116,13 @@ async function executeSwarm(
 		if (!taskTool) return fail("the `task` tool is not registered in this session.");
 		const running = await runningOrchestrator(orchestrations, parent);
 		if (running !== undefined) return fail(busyText(running));
+		const cwd = ctx.cwd ?? parent.sessionManager.getCwd();
+		const hasForkTask = parent.getToolByName("fork_task") !== undefined;
+		const preflight = await runSwarmPreflight(cwd, hasForkTask);
 		const item: TaskItem = {
 			name: brief.name ?? "Swarm",
 			agent: ORCHESTRATOR_AGENT,
-			task: assignmentOf(brief),
+			task: assignmentOf(brief, runtimeEnvironmentLines(preflight, brief.changes)),
 			solutionSpace: solutionSpaceOf(brief),
 			isolated: false,
 		};
@@ -130,7 +131,12 @@ async function executeSwarm(
 		orchestrations.set(parent, starting);
 		let id: string | undefined;
 		try {
-			const result = await taskTool.execute(toolCallId, { context: CONTEXT, tasks: [item] }, signal, onUpdate);
+			const result = await taskTool.execute(
+				toolCallId,
+				{ context: orchestratorContext(preflight.hasForkTask), tasks: [item] },
+				signal,
+				onUpdate,
+			);
 			const details: TaskToolDetails | undefined = result.details;
 			id = result.isError ? undefined : details?.async?.jobId;
 			if (id === undefined) return result;

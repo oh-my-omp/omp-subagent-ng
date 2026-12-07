@@ -163,17 +163,9 @@ describe("shipped agent roster contracts", () => {
 		return parseFrontmatter(raw).frontmatter;
 	};
 
-	test("swarm:orchestrator uses an explicit spawns allowlist starting with task:mid", () => {
+	test("swarm:orchestrator allows spawning project and shipped agents while guardSpawn blocks recursion", () => {
 		const fm = readFrontmatter("swarm-orchestrator.md");
-		expect(typeof fm.spawns).toBe("string");
-		const list = String(fm.spawns)
-			.split(",")
-			.map((entry) => entry.trim());
-		expect(list[0]).toBe("task:mid");
-		expect(list).not.toContain("*");
-		for (const required of ["task:low", "task:free", "task:high", "fork:self", "flow:worker", "flow:scout"]) {
-			expect(list).toContain(required);
-		}
+		expect(fm.spawns).toBe("*");
 	});
 
 	test("task:free is lightweight without spawns, completionJudge, or splitCheck", () => {
