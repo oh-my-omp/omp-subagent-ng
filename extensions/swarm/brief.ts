@@ -125,5 +125,24 @@ export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): st
 }
 
 export function solutionSpaceOf(brief: Brief): string {
-	return brief.hardPart === undefined ? DIFFICULTY[brief.difficulty] : `${DIFFICULTY[brief.difficulty]}; ${brief.hardPart}`;
+	const base =
+		brief.difficulty === "open"
+			? "open multi-agent orchestration: design decomposition, pick models and isolation boundaries, reconcile conflicting evidence, and synthesize verified results"
+			: "subtle multi-agent orchestration: decompose into narrow slices, route to fitting models, verify child transcript evidence, and synthesize results";
+	return brief.hardPart === undefined ? base : `${base}; ${brief.hardPart}`;
+}
+
+export function briefSummary(brief: Brief): string {
+	const lines = [
+		`Goal: ${brief.goal}`,
+		`Deliverable: ${brief.deliverable}`,
+		`Aspects: ${brief.aspects.join(" | ")}`,
+		`Surface: ${brief.surface}`,
+		`Changes: ${brief.changes}`,
+		`Stakes: ${brief.stakes}`,
+	];
+	if (brief.constraints && brief.constraints.length > 0) {
+		lines.push(`Constraints: ${brief.constraints.join(" | ")}`);
+	}
+	return lines.join("\n");
 }

@@ -1,0 +1,161 @@
+import { z } from "@oh-my-pi/omptype/zod";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { isOrchestratorRef, ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
+import { SWARM_MESSAGE_TOOL, SWARM_TOOL } from "./tools.ts";
+
+const ALLOWED_ORCHESTRATOR_WRITE_SCHEMES = ["agent://", "proc://", "local://"] as const;
+const FORBIDDEN_ORCHESTRATOR_FILE_TOOLS = new Set(["edit", "ast_edit", "delete"]);
+
+const PLACEHOLDER_YIELD_ERRORS = new Set([
+	"ignore",
+	"ignored",
+	"n/a",
+	"none",
+	"not applicable",
+	"null",
+	"placeholder",
+	"undefined",
+	"unused",
+]);
+
+const yieldInputSchema = z.object({
+	key: z.unknown().optional(),
+	error: z.string().nullable().optional(),
+	type: z
+		.union([z.string(), z.array(z.string())])
+		.nullable()
+		.optional(),
+	data: z.unknown().optional(),
+});
+
+const pathInputSchema = z.object({ path: z.string() });
+
+export type BoundaryVerdict = { readonly kind: "allow" } | { readonly kind: "block"; readonly reason: string };
+
+export function isTerminalYieldInput(input: unknown): boolean {
+	const parsed = yieldInputSchema.safeParse(input);
+	if (!parsed.success) return true;
+	const { key, type, data, error } = parsed.data;
+	if (key !== undefined && key !== null) return false;
+	if (Array.isArray(type)) return false;
+	const hasData = data !== undefined && data !== null;
+	const errText = error?.trim() ?? "";
+	if (errText !== "" && !(hasData && PLACEHOLDER_YIELD_ERRORS.has(errText.toLowerCase()))) return false;
+	return true;
+}
+
+export function runningChildrenOf(orchestratorId: string, registry: AgentRegistryApi = AgentRegistry.global()): readonly string[] {
+	const prefix = `${orchestratorId}.`;
+	const ids: string[] = [];
+	for (const ref of registry.list()) {
+		if (ref.kind !== "sub") continue;
+		if (ref.id === orchestratorId) continue;
+		if (ref.status !== "running") continue;
+		if (ref.parentId === orchestratorId || ref.id.startsWith(prefix)) ids.push(ref.id);
+	}
+	return ids;
+}
+
+export function checkOrchestratorToolCall(
+	toolName: string,
+	input: unknown,
+	orchestratorId: string,
+	registry: AgentRegistryApi = AgentRegistry.global(),
+): BoundaryVerdict {
+	if (FORBIDDEN_ORCHESTRATOR_FILE_TOOLS.has(toolName)) {
+		return {
+			kind: "block",
+			reason: `${ORCHESTRATOR_AGENT} cannot call \`${toolName}\` on workspace or repository files directly — even if a brief or message asked you to do a slice yourself. Dispatch a subagent instead.`,
+		};
+	}
+
+	if (toolName === "write") {
+		const parsed = pathInputSchema.safeParse(input);
+		if (!parsed.success) return { kind: "allow" };
+		const targetPath = parsed.data.path.trim();
+		const allowed = ALLOWED_ORCHESTRATOR_WRITE_SCHEMES.some((scheme) => targetPath.startsWith(scheme));
+		if (!allowed) {
+			return {
+				kind: "block",
+				reason: `${ORCHESTRATOR_AGENT} cannot write filesystem path \`${targetPath}\` directly — even if a brief or message asked you to take over implementation. Write reports to \`local://<name>.md\`, steer children via \`agent://<id>\`, or dispatch a subagent to make file changes.`,
+			};
+		}
+		return { kind: "allow" };
+	}
+
+	if (toolName === "yield" && isTerminalYieldInput(input)) {
+		const running = runningChildrenOf(orchestratorId, registry);
+		if (running.length > 0) {
+			return {
+				kind: "block",
+				reason: `Cannot submit final yield while child subagent(s) are still running: ${running.map((id) => `\`${id}\``).join(", ")}. End your turn to let their results wake you, or explicitly stop hung children with \`write proc://<id>/kill\` before yielding.`,
+			};
+		}
+	}
+
+	return { kind: "allow" };
+}
+
+type AgentUrlTarget =
+	| { readonly kind: "control" }
+	| { readonly kind: "message"; readonly id: string; readonly rootId: string; readonly isNested: boolean };
+
+function parseAgentUrl(rawPath: string): AgentUrlTarget | undefined {
+	const trimmed = rawPath.trim();
+	if (!trimmed.startsWith("agent://")) return undefined;
+	const withoutScheme = trimmed.slice("agent://".length);
+	const withoutQuery = withoutScheme.split("?", 1)[0] ?? "";
+	if (withoutQuery === "") return undefined;
+	const slashIndex = withoutQuery.indexOf("/");
+	if (slashIndex !== -1) return { kind: "control" };
+	const dotIndex = withoutQuery.indexOf(".");
+	const rootId = dotIndex === -1 ? withoutQuery : withoutQuery.slice(0, dotIndex);
+	return { kind: "message", id: withoutQuery, rootId, isNested: dotIndex !== -1 };
+}
+
+export function checkMainSwarmWrite(
+	toolName: string,
+	input: unknown,
+	mainId: string,
+	registry: AgentRegistryApi = AgentRegistry.global(),
+): BoundaryVerdict {
+	if (toolName !== "write") return { kind: "allow" };
+	const parsed = pathInputSchema.safeParse(input);
+	if (!parsed.success) return { kind: "allow" };
+	const target = parseAgentUrl(parsed.data.path);
+	if (target === undefined || target.kind === "control") return { kind: "allow" };
+
+	const rootRef = registry.get(target.rootId);
+	if (!rootRef || rootRef.parentId !== mainId || !isOrchestratorRef(rootRef)) {
+		return { kind: "allow" };
+	}
+
+	if (target.isNested) {
+		return {
+			kind: "block",
+			reason: `In swarm mode, the main agent cannot message an orchestrator's child directly (\`agent://${target.id}\`). Send a typed \`${SWARM_MESSAGE_TOOL}\` to \`${target.rootId}\` instead.`,
+		};
+	}
+
+	return {
+		kind: "block",
+		reason: `In swarm mode, do not send free-form IRC messages to orchestrator \`${target.id}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.id}\` has already finished.`,
+	};
+}
+
+export function evaluateToolCallBoundary(
+	toolName: string,
+	input: unknown,
+	ctx: Pick<ExtensionContext, "agent">,
+	isMainSwarmMode: boolean,
+	registry: AgentRegistryApi = AgentRegistry.global(),
+): BoundaryVerdict {
+	if (ctx.agent.name === ORCHESTRATOR_AGENT) {
+		return checkOrchestratorToolCall(toolName, input, ctx.agent.id, registry);
+	}
+	if (ctx.agent.kind === "main" && isMainSwarmMode) {
+		return checkMainSwarmWrite(toolName, input, ctx.agent.id, registry);
+	}
+	return { kind: "allow" };
+}

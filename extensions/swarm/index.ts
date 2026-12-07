@@ -18,35 +18,56 @@ import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
-import { assignmentOf, paramsSchema, solutionSpaceOf } from "./brief.ts";
+import { evaluateToolCallBoundary } from "./boundary.ts";
+import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
+import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
+import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
 import { readDelegation } from "./settings.ts";
-import { type Delegation, mainToolSet, orchestrationRoom, SWARM_TOOL } from "./tools.ts";
-import { DESCRIPTION, docTopics, registerSwarmTopics } from "./topics.ts";
+import { type Delegation, mainToolSet, orchestrationRoom, orchestratorToolSet, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "./tools.ts";
+import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, registerSwarmTopics } from "./topics.ts";
 
-type Orchestration =
-	| { readonly kind: "starting"; readonly started: Promise<string | undefined> }
-	| { readonly kind: "started"; readonly id: string };
+type SwarmState = {
+	readonly briefs: WeakMap<AgentSession, Map<string, Brief>>;
+	readonly queues: WeakMap<AgentSession, Promise<void>>;
+	readonly inFlightDeliveries: Set<string>;
+};
 
-type Orchestrations = WeakMap<AgentSession, Orchestration>;
-
-const startedText = (id: string): string =>
-	[
-		`Orchestrator \`${id}\` is running in the background with this brief. Its result arrives on its own as a follow-up message; until then talk with the user or end your turn.`,
-		`Watch it at agent://${id} and history://${id}. Send it a new goal, a correction or an answer with \`write agent://${id}\`; do not call \`${SWARM_TOOL}\` again for this work.`,
-	].join("\n");
-
-const busyText = (id: string): string =>
-	`orchestrator \`${id}\` is still running this session's work, and a session has one orchestrator at a time. Give it the new goal or change with \`write agent://${id}\`; its result arrives on its own.`;
-
-async function runningOrchestrator(orchestrations: Orchestrations, parent: AgentSession): Promise<string | undefined> {
-	const current = orchestrations.get(parent);
-	if (current === undefined) return undefined;
-	const id = current.kind === "started" ? current.id : await current.started;
-	if (id !== undefined && parent.asyncJobManager?.getJob(id)?.status === "running") return id;
-	if (orchestrations.get(parent) === current) orchestrations.delete(parent);
-	return undefined;
+function createSwarmState(): SwarmState {
+	return { briefs: new WeakMap(), queues: new WeakMap(), inFlightDeliveries: new Set() };
 }
+
+function briefsFor(state: SwarmState, parent: AgentSession): Map<string, Brief> {
+	let map = state.briefs.get(parent);
+	if (map === undefined) {
+		map = new Map();
+		state.briefs.set(parent, map);
+	}
+	return map;
+}
+
+async function serialized<T>(state: SwarmState, parent: AgentSession, run: () => Promise<T>): Promise<T> {
+	const previous = state.queues.get(parent) ?? Promise.resolve();
+	const { promise, resolve } = Promise.withResolvers<void>();
+	const tail = previous.then(() => promise);
+	state.queues.set(parent, tail);
+	await previous;
+	try {
+		return await run();
+	} finally {
+		resolve();
+		if (state.queues.get(parent) === tail) state.queues.delete(parent);
+	}
+}
+
+const startedText = (id: string, killedNotice: string): string => {
+	const lines = [
+		`Orchestrator \`${id}\` is running in the background with this brief. Its result arrives on its own as a follow-up message; until then talk with the user or end your turn.`,
+		`Watch it at agent://${id} and history://${id}. Send typed updates (\`answer\`, \`scope_change\`, \`fact\`, \`stop\`) with \`${SWARM_MESSAGE_TOOL}\`; never message its children directly.`,
+	];
+	if (killedNotice !== "") lines.push(killedNotice);
+	return lines.join("\n");
+};
 
 const depthProblem = (maxRecursionDepth: number, depth: number): string =>
 	`the orchestrator dispatches subagents of its own, so \`task.maxRecursionDepth\` must be ${depth + 2} or more, or -1 (unlimited); it is ${maxRecursionDepth}`;
@@ -69,7 +90,12 @@ async function mainDelegation(pi: ExtensionAPI, ctx: ExtensionContext, report: R
 	return "direct";
 }
 
-async function alignMainTools(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
+async function alignSessionTools(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
+	if (ctx.agent.name === ORCHESTRATOR_AGENT) {
+		const next = orchestratorToolSet(pi.getActiveTools());
+		if (next !== undefined) await applyActiveTools(pi, next);
+		return undefined;
+	}
 	const delegation = await mainDelegation(pi, ctx, report);
 	if (delegation === undefined) return undefined;
 	const registered = new Set(pi.getAllTools().map((tool) => tool.name));
@@ -89,13 +115,13 @@ async function guardSpawn(
 	if (event.agent === ORCHESTRATOR_AGENT || (await mainDelegation(pi, ctx, "quiet")) !== "swarm") return undefined;
 	return {
 		block: true,
-		reason: `In swarm mode the main agent does not start \`${event.agent}\` itself: hand the work to the orchestrator with \`${SWARM_TOOL}\`, or message the running one with \`write agent://<id>\`.`,
+		reason: `In swarm mode the main agent does not start \`${event.agent}\` itself: hand the work to an orchestrator with \`${SWARM_TOOL}\`, or send a typed update with \`${SWARM_MESSAGE_TOOL}\`.`,
 	};
 }
 
 async function executeSwarm(
 	pi: ExtensionAPI,
-	orchestrations: Orchestrations,
+	state: SwarmState,
 	toolCallId: string,
 	rawParams: unknown,
 	signal: AbortSignal | undefined,
@@ -114,23 +140,25 @@ async function executeSwarm(
 		}
 		const taskTool = parent.getToolByName("task");
 		if (!taskTool) return fail("the `task` tool is not registered in this session.");
-		const running = await runningOrchestrator(orchestrations, parent);
-		if (running !== undefined) return fail(busyText(running));
-		const cwd = ctx.cwd ?? parent.sessionManager.getCwd();
-		const hasForkTask = parent.getToolByName("fork_task") !== undefined;
-		const preflight = await runSwarmPreflight(cwd, hasForkTask);
-		const item: TaskItem = {
-			name: brief.name ?? "Swarm",
-			agent: ORCHESTRATOR_AGENT,
-			task: assignmentOf(brief, runtimeEnvironmentLines(preflight, brief.changes)),
-			solutionSpace: solutionSpaceOf(brief),
-			isolated: false,
-		};
-		const { promise, resolve } = Promise.withResolvers<string | undefined>();
-		const starting: Orchestration = { kind: "starting", started: promise };
-		orchestrations.set(parent, starting);
-		let id: string | undefined;
-		try {
+
+		return await serialized(state, parent, async () => {
+			if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+			const briefs = briefsFor(state, parent);
+			const conflict = await evaluateOrchestratorConflicts(ctx, parent, brief, briefs, signal);
+			if (conflict.kind === "conflict") {
+				return fail(formatConflictReport(conflict.related, conflict.killed));
+			}
+
+			const cwd = ctx.cwd ?? parent.sessionManager.getCwd();
+			const hasForkTask = parent.getToolByName("fork_task") !== undefined;
+			const preflight = await runSwarmPreflight(cwd, hasForkTask);
+			const item: TaskItem = {
+				name: brief.name ?? "Swarm",
+				agent: ORCHESTRATOR_AGENT,
+				task: assignmentOf(brief, runtimeEnvironmentLines(preflight, brief.changes)),
+				solutionSpace: solutionSpaceOf(brief),
+				isolated: false,
+			};
 			const result = await taskTool.execute(
 				toolCallId,
 				{ context: orchestratorContext(preflight.hasForkTask), tasks: [item] },
@@ -138,16 +166,11 @@ async function executeSwarm(
 				onUpdate,
 			);
 			const details: TaskToolDetails | undefined = result.details;
-			id = result.isError ? undefined : details?.async?.jobId;
+			const id = result.isError ? undefined : details?.async?.jobId;
 			if (id === undefined) return result;
-			return { ...result, content: [{ type: "text", text: startedText(id) }] };
-		} finally {
-			if (orchestrations.get(parent) === starting) {
-				if (id === undefined) orchestrations.delete(parent);
-				else orchestrations.set(parent, { kind: "started", id });
-			}
-			resolve(id);
-		}
+			briefs.set(id, brief);
+			return { ...result, content: [{ type: "text", text: startedText(id, formatKilledNotice(conflict.killed)) }] };
+		});
 	} catch (error) {
 		if (signal?.aborted) throw error;
 		pi.logger.warn(`${SWARM_TOOL}: starting the orchestrator failed`, { error: errorText(error) });
@@ -157,7 +180,8 @@ async function executeSwarm(
 
 export default function swarm(pi: ExtensionAPI): void {
 	registerSwarmTopics();
-	const tool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
+	const state = createSwarmState();
+	const swarmTool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: SWARM_TOOL,
 		label: tr("Swarm", "编排"),
 		description: DESCRIPTION,
@@ -165,17 +189,36 @@ export default function swarm(pi: ExtensionAPI): void {
 		defaultInactive: true,
 		parameters: paramsSchema,
 		docTopics,
-		execute: executeSwarm.bind(null, pi, new WeakMap()),
+		execute: executeSwarm.bind(null, pi, state),
 	};
-	pi.registerTool(omompTool(tool));
+	const messageTool: ToolDefinition<typeof swarmMessageParamsSchema> = {
+		name: SWARM_MESSAGE_TOOL,
+		label: tr("Swarm Message", "编排消息"),
+		description: MESSAGE_DESCRIPTION,
+		loadMode: "essential",
+		defaultInactive: true,
+		parameters: swarmMessageParamsSchema,
+		execute: (toolCallId, rawParams, signal, onUpdate, ctx) =>
+			executeSwarmMessage(state.briefs, state.inFlightDeliveries, toolCallId, rawParams, signal, onUpdate, ctx),
+	};
+	pi.registerTool(omompTool(swarmTool));
+	pi.registerTool(omompTool(messageTool));
+
 	const align = (ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> =>
-		alignMainTools(pi, ctx, report).catch((error: unknown) => {
+		alignSessionTools(pi, ctx, report).catch((error: unknown) => {
 			const problem = `omp-subagent-ng: applying the delegation setting failed: ${errorText(error)}`;
 			pi.logger.warn(problem);
 			if (ctx.hasUI) ctx.ui.notify(problem, "error");
 			return undefined;
 		});
+
 	pi.on("before_subagent_spawn", (event, ctx) => guardSpawn(pi, event, ctx));
+	pi.on("tool_call", async (event, ctx) => {
+		if (event.toolName === "write" && state.inFlightDeliveries.has(event.toolCallId)) return undefined;
+		const isMainSwarm = ctx.agent.kind === "main" && (await mainDelegation(pi, ctx, "quiet")) === "swarm";
+		const verdict = evaluateToolCallBoundary(event.toolName, event.input, ctx, isMainSwarm);
+		return verdict.kind === "block" ? { block: true, reason: verdict.reason } : undefined;
+	});
 	pi.on("session_start", async (_event, ctx) => {
 		await align(ctx, "notify");
 	});
