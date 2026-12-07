@@ -1,32 +1,41 @@
 import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 
-export const DESCRIPTION = `Hand a goal that needs subagents to one orchestrator subagent, which plans it, runs and checks the subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. A session runs one orchestrator at a time: while it runs, give it new goals and changes with \`write agent://<id>\` instead of calling \`subagent_swarm\` again.
+export const DESCRIPTION = `Hand a goal that needs subagents to a swarm orchestrator, which plans it, runs and checks subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. Multiple orchestrators may run concurrently when their work is unrelated: before starting a new orchestrator while others are running, this tool probes each running orchestrator out-of-band for overlap/conflict, returns a conflict report if any claim overlap, and automatically stops any orchestrator whose probe times out or errors. Use \`swarm_message\` (never free-form \`write agent://\`) to send typed messages (\`answer\`, \`scope_change\`, \`fact\`, \`stop\`) to a running orchestrator.
 
 Topics — read the one a call needs before making it:
-- \`help://subagent_swarm/brief\` — before the first call: what each field is for, and how to follow a running orchestrator`;
+- \`help://subagent_swarm/brief\` — before the first call: what each field is for, how multi-orchestrator conflict checks work, and how to follow or message a running orchestrator`;
+
+export const MESSAGE_DESCRIPTION = `Send a typed message to a currently running swarm orchestrator owned by this session. Every message declares its \`kind\`: \`answer\` (reply to a product/scope question), \`scope_change\` (pass a user-driven scope/constraint update), \`fact\` (share a verified fact with source), or \`stop\` (cancel the orchestrator cleanly). Never addresses grandchildren (\`<orch>.<child>\`), never revives finished orchestrators, and cannot instruct an orchestrator to edit files directly or bypass subagents.`;
 
 const BRIEF = `# Briefing an orchestrator
 
-You talk with the user; the orchestrator does the orchestrating. It decides how many subagents to run, which models, what each reads, what is forked and what is checked. Brief it with what it needs to balance cost against correctness, not with a plan: never name a number of subagents or split the work for it.
+You talk with the user; the orchestrator does the orchestrating. It decides how many subagents to run, which models, what each reads, what is forked and what is checked. Brief it with what it needs to balance cost against correctness, not with a plan: never name a number of subagents, never split the work for it, and never tell it to take over implementation edits itself.
 
 ## Fields
 
 - \`goal\`, \`request\`, \`deliverable\`: the intent. \`request\` quotes the user's task-shaping words verbatim (goals, scope, constraints, technical feedback) so the orchestrator reads the intent first-hand — never paste emotional venting, meta-reprimands about your own mistakes, or harness/system nudges into \`request\`. \`deliverable\` names the form and place of the result.
 - \`aspects\`: every angle the result must cover. Each one may become many small assignments; none is dropped.
 - \`known\`: what this conversation has already established, each with its source. The orchestrator does not redo it.
-- \`difficulty\`, \`hardPart\`: how open the problem is, and what is likely to mislead. They decide which models hold each assignment.
+- \`difficulty\`, \`hardPart\`: how open the problem is, and what is likely to mislead. They guide which child models hold each assignment (the orchestrator itself stays at full orchestration reasoning).
 - \`stakes\`, \`verify\`: what a wrong result costs, and what can check a result by running it. They decide how much checking the work gets.
 - \`surface\`, \`shared\`: how large the work is, and what every part must read first. They decide how wide the work fans out and whether the shared reading is done once and forked.
 - \`changes\`: read-only work, or edits to the checkout.
 - \`constraints\`: the user's rules for this work.
 
+## Multiple orchestrators & conflict check
+
+- Multiple orchestrators may run concurrently when their scopes do not collide (for example, disjoint surfaces or an independent read-only review alongside an implementation swarm).
+- When you call \`subagent_swarm\` while earlier orchestrators are still running, every running orchestrator is probed out-of-band (without interrupting its turn or polluting its transcript):
+  - If all alive orchestrators answer \`UNRELATED\`, the new orchestrator starts immediately.
+  - If one or more answer \`RELATED\`, no new orchestrator starts; you receive every reporting orchestrator's current work and conflict reason so you can reconsider (send a typed \`swarm_message\`, narrow the brief, wait, or stop the conflicting orchestrator).
+  - If an orchestrator's side-channel probe times out or errors, it is treated as dead and stopped automatically so it cannot wedge the session.
+
 ## While it runs
 
-- The orchestrator's subagents report to it, not to you. You are woken once, with its result.
-- \`history://<id>\` shows what it has done and dispatched, \`agent://<id>\` its latest output, \`proc://\` what runs. Its subagents' ids start with \`<id>.\`.
-- \`write agent://<id>\` sends it a message it reads at its next step. Pass the user's corrections in their own words.
-- It may message you (\`agent://parent\`) with a question only the user can answer. Ask the user, then reply with \`write agent://<id>\`.
-- A session has one orchestrator at a time; \`subagent_swarm\` is refused while it runs and names it. A new goal or a change while it runs is a message to it; after its result arrives, the next goal is a new call.
+- The orchestrator's subagents report to it, not to you. Never message a grandchild (\`agent://<id>.<child>\`) directly.
+- \`history://<id>\` shows what it has done and dispatched, \`agent://<id>\` its latest output, \`proc://\` what runs.
+- Use \`swarm_message\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, or \`stop\`) instead of free-form \`write agent://<id>\`.
+- After an orchestrator yields its result, do not revive it with messages — start a new \`subagent_swarm\` call for follow-up work.
 
 ## Model
 
@@ -36,8 +45,8 @@ const SWARM_TOPICS: readonly ToolTopicDoc[] = [
 	{
 		tool: "subagent_swarm",
 		topic: "brief",
-		title: "Briefing an orchestrator and following it",
-		when: "before the first call: what each field is for, and how to follow a running orchestrator",
+		title: "Briefing an orchestrator, multi-orchestrator conflict checks, and typed messaging",
+		when: "before the first call: what each field is for, how conflict checks work, and how to follow or message a running orchestrator",
 		body: BRIEF,
 	},
 ];
