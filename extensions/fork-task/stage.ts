@@ -10,7 +10,7 @@ import type { ForkWorkspace } from "../_shared/workspace.ts";
 import { forkNotice } from "./notice.ts";
 import type { ForkNotice, Replica } from "./replica.ts";
 import type { ForkSource } from "./source.ts";
-import { finalizeStaging } from "./staging.ts";
+import { deriveFromBaseline, type ForkBaseline, finalizeStaging } from "./staging.ts";
 
 export type PendingFork = {
 	readonly name: string;
@@ -21,10 +21,15 @@ export type PendingFork = {
 	readonly overlay: string | undefined;
 };
 
-type StagedFork = {
+export type StagedFork = {
 	readonly staging: string;
 	readonly notice: ForkNotice;
 	readonly shakeSummary?: string;
+};
+
+export type PreparedBaseline = {
+	readonly dir: string;
+	readonly baseline: ForkBaseline;
 };
 
 export function allocatedFrom(id: string, name: string): boolean {
@@ -35,7 +40,7 @@ export function allocatedFrom(id: string, name: string): boolean {
 	});
 }
 
-export function claimsName(pending: readonly PendingFork[], artifactsDir: string, name: string): boolean {
+export function claimsName(pending: readonly Pick<PendingFork, "artifactsDir" | "name">[], artifactsDir: string, name: string): boolean {
 	const lower = name.toLowerCase();
 	return pending.some(
 		(entry) =>
@@ -63,6 +68,85 @@ function lastResponse(manager: SessionManager): number | undefined {
 	return undefined;
 }
 
+function assertParkedResponse(source: ForkSource, manager: SessionManager): void {
+	if (source.kind === "parked" && lastResponse(manager) !== source.request.response) {
+		throw new Error(
+			`agent \`${source.id}\`'s transcript has moved past the request it kept at park, or is still being written while it parks; retry the fork.`,
+		);
+	}
+}
+
+async function removeStagingDir(stagingDir: string): Promise<void> {
+	await fs.rm(stagingDir, { recursive: true, force: true });
+	await fs.rmdir(path.dirname(stagingDir)).catch((error: unknown) => {
+		if (hasErrorCode(error, "ENOTEMPTY", "ENOENT")) return;
+		throw error;
+	});
+}
+
+export async function prepareForkBaseline(parent: AgentSession, artifactsDir: string, source: ForkSource): Promise<PreparedBaseline> {
+	const parentCwd = parent.sessionManager.getCwd();
+	const baselineDir = path.join(artifactsDir, ".fork-task-staging", `baseline-${randomUUID()}`);
+	const baselineFile = path.join(baselineDir, "fork.jsonl");
+	await fs.mkdir(baselineDir, { recursive: true });
+	try {
+		const manager = await SessionManager.forkFrom(source.file, parentCwd, baselineDir, undefined, {
+			copyArtifacts: false,
+			suppressBreadcrumb: true,
+			sessionFile: baselineFile,
+			resetInheritedCost: true,
+			repairInterruptedTail: true,
+		});
+		let usedIds: ReadonlySet<string>;
+		let rawLeafId: string | null;
+		try {
+			assertParkedResponse(source, manager);
+			usedIds = new Set(manager.getEntries().map((entry) => entry.id));
+			rawLeafId = manager.getLeafId();
+		} finally {
+			await manager.close();
+		}
+		const finalized = await finalizeStaging(baselineFile, {
+			cwd: parentCwd,
+			isolated: false,
+			preShakeIds: undefined,
+			leafId: rawLeafId,
+		});
+		return { dir: baselineDir, baseline: { ...finalized, usedIds } };
+	} catch (error) {
+		await removeStagingDir(baselineDir).catch(() => {});
+		throw error;
+	}
+}
+
+export async function stageForkFromBaseline(
+	parent: AgentSession,
+	artifactsDir: string,
+	source: ForkSource,
+	baseline: ForkBaseline,
+	workspace: ForkWorkspace,
+): Promise<StagedFork> {
+	const parentCwd = parent.sessionManager.getCwd();
+	const stagingDir = path.join(artifactsDir, ".fork-task-staging", randomUUID());
+	const staging = path.join(stagingDir, "fork.jsonl");
+	try {
+		const derived = await deriveFromBaseline(baseline, staging, {
+			cwd: parentCwd,
+			isolated: workspace.kind !== "shared",
+			noticeContent: forkNotice(source, parentCwd, workspace),
+			noticeTimestamp: Date.now(),
+		});
+		return { staging: derived.staging, notice: derived.notice };
+	} catch (error) {
+		await removeStagingDir(stagingDir).catch(() => {});
+		throw error;
+	}
+}
+
+export async function discardBaseline(prepared: PreparedBaseline): Promise<void> {
+	await removeStagingDir(prepared.dir);
+}
+
 export async function stageFork(
 	ctx: ExtensionContext,
 	parent: AgentSession,
@@ -86,11 +170,7 @@ export async function stageFork(
 		let preShakeIds: ReadonlySet<string> | undefined;
 		let notice: ForkNotice;
 		try {
-			if (source.kind === "parked" && lastResponse(manager) !== source.request.response) {
-				throw new Error(
-					`agent \`${source.id}\`'s transcript has moved past the request it kept at park, or is still being written while it parks; retry the fork.`,
-				);
-			}
+			assertParkedResponse(source, manager);
 			manager.appendCustomEntry(USER_TODO_EDIT_CUSTOM_TYPE, { phases: [] });
 			const timestamp = Date.now();
 			const entryId = manager.appendMessage({
@@ -117,8 +197,6 @@ export async function stageFork(
 					disableExtensionDiscovery: true,
 					systemPrompt: [],
 					hasUI: false,
-					// A main-kind session's dispose tears down the global
-					// AgentLifecycleManager; keep the helper out of the shared registry.
 					taskDepth: 1,
 					agentRegistry: new AgentRegistry(),
 					agentId: `fork-shake-${path.basename(stagingDir)}`,
@@ -136,7 +214,7 @@ export async function stageFork(
 		await finalizeStaging(staging, { cwd: parentCwd, isolated: options.workspace.kind !== "shared", preShakeIds });
 		return { staging, notice, shakeSummary };
 	} catch (error) {
-		await fs.rm(stagingDir, { recursive: true, force: true });
+		await removeStagingDir(stagingDir).catch(() => {});
 		throw error;
 	}
 }
@@ -144,10 +222,5 @@ export async function stageFork(
 export async function discardPending(pending: PendingFork[], entry: PendingFork): Promise<void> {
 	const index = pending.indexOf(entry);
 	if (index !== -1) pending.splice(index, 1);
-	const stagingDir = path.dirname(entry.staging);
-	await fs.rm(stagingDir, { recursive: true, force: true });
-	await fs.rmdir(path.dirname(stagingDir)).catch((error: unknown) => {
-		if (hasErrorCode(error, "ENOTEMPTY", "ENOENT")) return;
-		throw error;
-	});
+	await removeStagingDir(path.dirname(entry.staging));
 }
