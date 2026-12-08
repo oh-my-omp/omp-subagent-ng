@@ -27,6 +27,7 @@ import { checkSharedWriters, type IsolationCandidate, settleSharedWriters } from
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import {
 	applyOverlay,
+	type ForkWorkspace,
 	recordStart,
 	rejection,
 	resolveForkWorkspace,
@@ -40,9 +41,20 @@ import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, replicaFilePath, writeReplicaFile } from "./replica-file.ts";
 import { FORK_AGENT, type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
-import { placeWorkspace, resolveSource } from "./source.ts";
+import { type ForkSource, placeWorkspace, resolveSource } from "./source.ts";
 import { serveSources } from "./source-channel.ts";
-import { allocatedFrom, claimsName, discardPending, moveFile, type PendingFork, stageFork } from "./stage.ts";
+import {
+	allocatedFrom,
+	claimsName,
+	discardBaseline,
+	discardPending,
+	moveFile,
+	type PendingFork,
+	type PreparedBaseline,
+	prepareForkBaseline,
+	stageFork,
+	stageForkFromBaseline,
+} from "./stage.ts";
 import { registerSubagentProgress } from "./subagent-progress.ts";
 import { docTopics, registerForkTaskTopics } from "./topics.ts";
 
@@ -215,9 +227,21 @@ async function sessionShutdown(rt: ForkTaskRuntime, _event: SessionShutdownEvent
 	);
 }
 
-type Staged =
-	| { readonly kind: "staged"; readonly entry: PendingFork; readonly task: TaskItem; readonly note: string | undefined }
-	| { readonly kind: "refused"; readonly reason: string };
+type PreparedItem = {
+	readonly item: ForkItem;
+	readonly source: ForkSource;
+	readonly role: Extract<Awaited<ReturnType<RoleResolver>>, { readonly kind: "none" | "role" }>;
+	readonly outputSchema: unknown;
+	readonly capture: Omit<ReturnType<typeof captureReplica>, "response">;
+	readonly response: number | undefined;
+	readonly name: string;
+	readonly workspace: ForkWorkspace;
+	readonly shake: boolean;
+};
+
+type Prepared = { readonly kind: "ready"; readonly prepared: PreparedItem } | { readonly kind: "refused"; readonly reason: string };
+
+type Staged = { readonly entry: PendingFork; readonly task: TaskItem; readonly note: string | undefined };
 
 type Batch = {
 	readonly ctx: ExtensionContext;
@@ -229,8 +253,14 @@ type Batch = {
 	readonly resolveRole: RoleResolver;
 };
 
-async function stageItem(rt: ForkTaskRuntime, batch: Batch, item: ForkItem, index: number): Promise<Staged> {
-	const { ctx, parent, artifactsDir, planMode } = batch;
+async function prepareItem(
+	rt: ForkTaskRuntime,
+	batch: Batch,
+	claimed: readonly Pick<PendingFork, "artifactsDir" | "name">[],
+	item: ForkItem,
+	index: number,
+): Promise<Prepared> {
+	const { parent, artifactsDir, planMode } = batch;
 	const source = await resolveSource(item.from, parent, batch.parentFile);
 	if (source.kind === "error") throw new Error(source.message);
 	const role = await batch.resolveRole(item.agent?.trim());
@@ -241,18 +271,28 @@ async function stageItem(rt: ForkTaskRuntime, batch: Batch, item: ForkItem, inde
 		{ inheritReasoning: role.kind === "none" && item.effort === undefined },
 	);
 	const requested = sanitizeAgentId(item.name);
+	const occupied = [...rt.pending, ...claimed];
 	let name = requested ?? generateTaskName();
-	while (requested === undefined && claimsName(rt.pending, artifactsDir, name)) name = generateTaskName();
-	if (claimsName(rt.pending, artifactsDir, name)) {
+	while (requested === undefined && claimsName(occupied, artifactsDir, name)) name = generateTaskName();
+	if (claimsName(occupied, artifactsDir, name)) {
 		throw new Error(`a fork named \`${name}\` of this session is still being dispatched; give tasks[${index}] another \`name\`.`);
 	}
 	const plan = resolveForkWorkspace(item.workspace, role.kind === "role", planMode);
 	const workspace = plan.kind === "rejected" ? plan : await placeWorkspace(plan, source, parent.sessionManager.getCwd());
 	if (workspace.kind === "rejected") return { kind: "refused", reason: rejection(workspace.code, workspace.detail) };
-	const shake = item.shake === true;
-	const { staging, notice, shakeSummary } = await stageFork(ctx, parent, artifactsDir, source, { shake, workspace });
 	return {
-		kind: "staged",
+		kind: "ready",
+		prepared: { item, source, role, outputSchema, capture, response, name, workspace, shake: item.shake === true },
+	};
+}
+
+async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: PreparedBaseline | undefined): Promise<Staged> {
+	const { ctx, parent, artifactsDir, planMode } = batch;
+	const { item, source, role, outputSchema, capture, response, name, workspace, shake } = prepared;
+	const { staging, notice, shakeSummary } = baseline
+		? await stageForkFromBaseline(parent, artifactsDir, source, baseline.baseline, workspace)
+		: await stageFork(ctx, parent, artifactsDir, source, { shake, workspace });
+	return {
 		entry: {
 			name,
 			artifactsDir,
@@ -272,6 +312,16 @@ async function stageItem(rt: ForkTaskRuntime, batch: Batch, item: ForkItem, inde
 		},
 		note: shakeSummary && `${name}: ${shakeSummary}`,
 	};
+}
+
+async function discardBaselines(rt: ForkTaskRuntime, baselines: Iterable<PreparedBaseline>): Promise<void> {
+	for (const prepared of baselines) {
+		try {
+			await discardBaseline(prepared);
+		} catch (error) {
+			rt.pi.logger.warn("fork_task: cleaning up the shared staging baseline failed", { error: errorText(error) });
+		}
+	}
 }
 
 function isolationCandidates(items: readonly ForkItem[], planMode: boolean): readonly IsolationCandidate[] {
@@ -363,14 +413,35 @@ async function executeForkTask(
 		};
 		const notes: string[] = [];
 		const tasks: TaskItem[] = [];
+		const baselines = new Map<string, PreparedBaseline>();
 		try {
+			const preparedItems: PreparedItem[] = [];
+			const claimed: Pick<PendingFork, "artifactsDir" | "name">[] = [];
 			for (const [index, item] of params.tasks.entries()) {
-				const result = await stageItem(rt, batch, item, index);
-				if (result.kind === "refused") {
-					await discardAll(rt, staged);
+				const prepared = await prepareItem(rt, batch, claimed, item, index);
+				if (prepared.kind === "refused") {
 					settleIsolation(true, undefined);
-					return fail(result.reason);
+					return fail(prepared.reason);
 				}
+				claimed.push({ artifactsDir: batch.artifactsDir, name: prepared.prepared.name });
+				preparedItems.push(prepared.prepared);
+			}
+			const nonShakeCounts = new Map<string, number>();
+			for (const prepared of preparedItems) {
+				if (!prepared.shake) {
+					nonShakeCounts.set(prepared.source.file, (nonShakeCounts.get(prepared.source.file) ?? 0) + 1);
+				}
+			}
+			for (const prepared of preparedItems) {
+				let baseline: PreparedBaseline | undefined;
+				if (!prepared.shake && (nonShakeCounts.get(prepared.source.file) ?? 0) >= 2) {
+					baseline = baselines.get(prepared.source.file);
+					if (!baseline) {
+						baseline = await prepareForkBaseline(parent, batch.artifactsDir, prepared.source);
+						baselines.set(prepared.source.file, baseline);
+					}
+				}
+				const result = await stagePrepared(batch, prepared, baseline);
 				staged.push(result.entry);
 				rt.pending.push(result.entry);
 				tasks.push(result.task);
@@ -379,6 +450,8 @@ async function executeForkTask(
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			throw new Error(`staging the conversation fork failed: ${errorText(error)}`, { cause: error });
+		} finally {
+			await discardBaselines(rt, baselines.values());
 		}
 
 		const result = await taskTool.execute(toolCallId, { context: params.context, tasks }, signal, onUpdate);
