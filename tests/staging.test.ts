@@ -17,6 +17,8 @@ afterEach(async () => {
 
 type Line = Record<string, unknown>;
 
+const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 async function stage(lines: readonly Line[], name = "fork.jsonl"): Promise<string> {
 	const file = path.join(dir, name);
 	await fs.writeFile(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
@@ -48,7 +50,7 @@ describe("finalizeStaging", () => {
 		expect(out.map((line) => line.id ?? line.type)).toEqual(["s1", "u1", "a1"]);
 		expect(out[1]?.parentId).toBeNull();
 		expect(out[2]?.parentId).toBe("u1");
-		expect(finalized.leafId).toBe("u1");
+		expect(finalized.survivingLeafId).toBe("u1");
 	});
 
 	test("a shared child binds to the caller's cwd and keeps additional directories", async () => {
@@ -117,53 +119,98 @@ describe("finalizeStaging", () => {
 		expect((await records(file))[1]?.text).toBe(text);
 	});
 
-	test("streams untouched huge single-line records without quadratic memory blowup and still rewrites surrounding entries", async () => {
-		const hugeSize = 64 * 1024 * 1024;
+	test("streams untouched huge single-line records verbatim without quadratic memory blowup and rewrites surrounding entries", async () => {
+		const hugePayloadBytes = 64 * 1024 * 1024;
+		const nonCanonicalUntouched = '{ "type" : "message" , "id" : "raw00001" , "parentId" : "keep0001" , "message" : { "role" : "user" } }';
+		const hugePrefix =
+			'{"type":"message","id":"huge0001","parentId":"raw00001","message":{"role":"toolResult","toolName":"eval","content":[{"type":"text","text":"';
+		const hugeSuffix = '"}]}}';
 		const file = path.join(dir, "huge.jsonl");
 		const handle = await fs.open(file, "w");
 		try {
 			await handle.write(`${JSON.stringify(HEADER)}\n`);
 			await handle.write(`${JSON.stringify({ type: "session_init", id: "dead0001", parentId: null })}\n`);
 			await handle.write(`${JSON.stringify({ type: "message", id: "keep0001", parentId: "dead0001", message: { role: "user" } })}\n`);
-			await handle.write(
-				'{"type":"message","id":"huge0001","parentId":"keep0001","message":{"role":"toolResult","toolName":"eval","content":[{"type":"text","text":"',
-			);
+			await handle.write(`${nonCanonicalUntouched}\n`);
+			await handle.write(hugePrefix);
 			const block = Buffer.alloc(1024 * 1024, 0x41);
 			for (let i = 0; i < 64; i++) await handle.write(block);
-			await handle.write('"}]}}\n');
+			await handle.write(`${hugeSuffix}\n`);
 			await handle.write(`${JSON.stringify({ type: "model_change", id: "dead0002", parentId: "huge0001" })}\n`);
 			await handle.write(`${JSON.stringify({ type: "message", id: "tail0001", parentId: "dead0002", message: { role: "assistant" } })}\n`);
 		} finally {
 			await handle.close();
 		}
+
+		const expectedHeader = JSON.stringify({ ...HEADER, cwd: "/caller" });
+		const expectedKeep = JSON.stringify({ type: "message", id: "keep0001", parentId: null, message: { role: "user" } });
+		const expectedTail = JSON.stringify({ type: "message", id: "tail0001", parentId: "huge0001", message: { role: "assistant" } });
+		const expectedTotalBytes =
+			Buffer.byteLength(`${expectedHeader}\n${expectedKeep}\n${nonCanonicalUntouched}\n`, "utf8") +
+			Buffer.byteLength(hugePrefix, "utf8") +
+			hugePayloadBytes +
+			Buffer.byteLength(`${hugeSuffix}\n${expectedTail}\n`, "utf8");
+
 		const rssBefore = process.memoryUsage().rss;
 		const finalized = await finalizeStaging(file, { cwd: "/caller", isolated: false, preShakeIds: undefined, leafId: "tail0001" });
 		const rssDeltaMB = (process.memoryUsage().rss - rssBefore) / 1048576;
 		expect(rssDeltaMB).toBeLessThan(128);
-		expect(finalized.leafId).toBe("tail0001");
+		expect(finalized.survivingLeafId).toBe("tail0001");
+
 		const stat = await fs.stat(file);
-		expect(stat.size).toBeGreaterThan(hugeSize);
+		expect(stat.size).toBe(expectedTotalBytes);
+
 		const fd = await fs.open(file, "r");
 		try {
-			const headBuf = Buffer.alloc(512);
+			const headPrefixBytes = Buffer.byteLength(`${expectedHeader}\n${expectedKeep}\n${nonCanonicalUntouched}\n${hugePrefix}`, "utf8") + 32;
+			const headBuf = Buffer.alloc(headPrefixBytes);
 			const { bytesRead: headLen } = await fd.read(headBuf, 0, headBuf.length, 0);
-			const headLines = headBuf.subarray(0, headLen).toString("utf8").split("\n");
-			expect(JSON.parse(headLines[0]!)).toMatchObject({ type: "session", cwd: "/caller" });
-			expect(JSON.parse(headLines[1]!)).toMatchObject({ id: "keep0001", parentId: null });
-			const tailBuf = Buffer.alloc(512);
-			const { bytesRead: tailLen } = await fd.read(tailBuf, 0, tailBuf.length, stat.size - 512);
-			const tailLines = tailBuf.subarray(0, tailLen).toString("utf8").trim().split("\n");
-			expect(JSON.parse(tailLines.at(-1)!)).toMatchObject({ id: "tail0001", parentId: "huge0001" });
+			const headText = headBuf.subarray(0, headLen).toString("utf8");
+			const headLines = headText.split("\n");
+			expect(headLines[0]).toBe(expectedHeader);
+			expect(headLines[1]).toBe(expectedKeep);
+			expect(headLines[2]).toBe(nonCanonicalUntouched);
+			expect(headLines[3]).toBe(`${hugePrefix}${"A".repeat(32)}`);
+
+			const tailReadBytes = Buffer.byteLength(`${hugeSuffix}\n${expectedTail}\n`, "utf8") + 32;
+			const tailBuf = Buffer.alloc(tailReadBytes);
+			const { bytesRead: tailLen } = await fd.read(tailBuf, 0, tailBuf.length, stat.size - tailReadBytes);
+			const tailText = tailBuf.subarray(0, tailLen).toString("utf8");
+			expect(tailText).toBe(`${"A".repeat(32)}${hugeSuffix}\n${expectedTail}\n`);
 		} finally {
 			await fd.close();
 		}
+	});
+
+	test("re-parents a >4 MiB single-line entry whose parentId was dropped", async () => {
+		const file = path.join(dir, "huge-reparent.jsonl");
+		const payload = "B".repeat(5 * 1024 * 1024);
+		await fs.writeFile(
+			file,
+			`${[
+				JSON.stringify(HEADER),
+				JSON.stringify({ type: "message", id: "u1", parentId: null }),
+				JSON.stringify({ type: "model_change", id: "drop0001", parentId: "u1" }),
+				JSON.stringify({ type: "message", id: "bigchild", parentId: "drop0001", text: payload }),
+			].join("\n")}\n`,
+		);
+		const finalized = await finalizeStaging(file, { cwd: "/caller", isolated: false, preShakeIds: undefined, leafId: "bigchild" });
+		expect(finalized.survivingLeafId).toBe("bigchild");
+		const out = await records(file);
+		expect(out.map((line) => line.id)).toEqual(["s1", "u1", "bigchild"]);
+		expect(out[2]?.parentId).toBe("u1");
+		const text = out[2]?.text;
+		expect(typeof text === "string" ? text.length : -1).toBe(payload.length);
 	});
 });
 
 describe("deriveFromBaseline", () => {
 	test("derives shared and isolated children that load cleanly and keep their inode on append", async () => {
+		const extraDir = path.join(dir, "extra-workspace");
+		await fs.mkdir(extraDir, { recursive: true });
 		const sourceFile = path.join(dir, "source.jsonl");
 		const source = await SessionManager.open(sourceFile, dir);
+		await source.addWorkspaceDirectory(extraDir);
 		source.setSessionName("Baseline title", "user");
 		source.appendModelChange("anthropic", "claude-sonnet-4-5");
 		source.appendMessage({ role: "user", content: [{ type: "text", text: "x".repeat(4096) }], timestamp: 1000 });
@@ -239,25 +286,31 @@ describe("deriveFromBaseline", () => {
 		expect(sharedHeader?.type).toBe("session");
 		expect(isolatedHeader?.type).toBe("session");
 		if (sharedHeader?.type === "session" && isolatedHeader?.type === "session") {
+			expect(sharedHeader.id).toMatch(UUIDV7_RE);
+			expect(isolatedHeader.id).toMatch(UUIDV7_RE);
 			expect(sharedHeader.id).not.toBe(isolatedHeader.id);
 			expect(sharedHeader.id).not.toBe(baseline.baseHeader.id);
+			expect(isolatedHeader.id).not.toBe(baseline.baseHeader.id);
 			expect(sharedHeader.cwd).toBe(callerCwd);
+			expect(sharedHeader.additionalDirectories).toEqual([path.resolve(extraDir)]);
 			expect(isolatedHeader.cwd).toBe("");
 			expect(isolatedHeader.additionalDirectories).toBeUndefined();
 			expect(sharedHeader.title).toBe("Baseline title");
+			expect(sharedHeader.titleSource).toBe("user");
 			expect(isolatedHeader.title).toBe("Baseline title");
+			expect(isolatedHeader.titleSource).toBe("user");
 		}
 
 		const sharedTail = sharedLoaded.entries.slice(-2);
 		const isolatedTail = isolatedLoaded.entries.slice(-2);
-		expect(sharedTail[0]).toMatchObject({ type: "custom", customType: USER_TODO_EDIT_CUSTOM_TYPE, parentId: baseline.leafId });
+		expect(sharedTail[0]).toMatchObject({ type: "custom", customType: USER_TODO_EDIT_CUSTOM_TYPE, parentId: baseline.survivingLeafId });
 		expect(sharedTail[1]).toMatchObject({
 			type: "message",
 			id: sharedDerived.notice.entryId,
 			parentId: sharedTail[0]?.type === "custom" ? sharedTail[0].id : undefined,
 			message: { role: "developer", content: "shared notice", timestamp: 2001 },
 		});
-		expect(isolatedTail[0]).toMatchObject({ type: "custom", customType: USER_TODO_EDIT_CUSTOM_TYPE, parentId: baseline.leafId });
+		expect(isolatedTail[0]).toMatchObject({ type: "custom", customType: USER_TODO_EDIT_CUSTOM_TYPE, parentId: baseline.survivingLeafId });
 		expect(isolatedTail[1]).toMatchObject({
 			type: "message",
 			id: isolatedDerived.notice.entryId,
@@ -278,17 +331,23 @@ describe("deriveFromBaseline", () => {
 			const inoBefore = (await fs.stat(file)).ino;
 			const child = await SessionManager.open(file, path.dirname(file));
 			const beforeCount = child.getEntries().length;
-			child.appendMessage({ role: "user", content: [{ type: "text", text: "child turn" }], timestamp: 3000 });
+			const appendedId = child.appendMessage({ role: "user", content: [{ type: "text", text: "child turn" }], timestamp: 3000 });
 			await child.flush();
 			await child.close();
 			expect((await fs.stat(file)).ino).toBe(inoBefore);
 			const reloaded = await loadSessionFile(file);
 			expect(reloaded.malformedRecords).toBe(0);
 			expect(reloaded.entries.length).toBe(beforeCount + 2);
+			const appended = reloaded.entries.at(-1);
+			expect(appended).toMatchObject({
+				type: "message",
+				id: appendedId,
+				message: { role: "user", content: [{ type: "text", text: "child turn" }], timestamp: 3000 },
+			});
 		}
 	});
 
-	test("refuses header overflow without leaving a partial target file", async () => {
+	test("refuses header overflow without leaving a target file or empty parent directory", async () => {
 		const file = await stage([
 			{ type: "session", version: 3, id: "01940000-0000-7000-8000-000000000001", timestamp: "2026-12-08T00:00:00.000Z", cwd: "/a" },
 			{ type: "message", id: "u1", parentId: null },
@@ -304,5 +363,6 @@ describe("deriveFromBaseline", () => {
 			}),
 		).rejects.toThrow("exceeds baseline budget");
 		await expect(fs.access(target)).rejects.toThrow();
+		await expect(fs.access(path.dirname(target))).rejects.toThrow();
 	});
 });

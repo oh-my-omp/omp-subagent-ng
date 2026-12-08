@@ -28,7 +28,7 @@ export type FinalizedStaging = {
 	readonly headerOffset: number;
 	readonly headerLineBytes: number;
 	readonly baseHeader: SessionHeaderRecord;
-	readonly leafId: string | null;
+	readonly survivingLeafId: string | null;
 };
 
 export type FinalizeStagingOptions = {
@@ -131,7 +131,7 @@ export async function finalizeStaging(file: string, options: FinalizeStagingOpti
 	let outPosition = 0;
 	const flush = async (): Promise<void> => {
 		if (outChunks.length === 0) return;
-		const bytes = outChunks.length === 1 ? outChunks[0]! : Buffer.concat(outChunks, outBuffered);
+		const bytes = Buffer.concat(outChunks, outBuffered);
 		outChunks.length = 0;
 		outBuffered = 0;
 		await writeAll(target, bytes, temp);
@@ -351,7 +351,7 @@ export async function finalizeStaging(file: string, options: FinalizeStagingOpti
 		headerOffset: headerMeta.offset,
 		headerLineBytes: headerMeta.lineBytes,
 		baseHeader: headerMeta.record,
-		leafId: survivingParent(options.leafId ?? null),
+		survivingLeafId: survivingParent(options.leafId ?? null),
 	};
 }
 
@@ -360,7 +360,6 @@ export async function deriveFromBaseline(
 	targetFile: string,
 	options: DeriveFromBaselineOptions,
 ): Promise<DerivedFork> {
-	await fs.mkdir(path.dirname(targetFile), { recursive: true });
 	const header: SessionHeaderRecord = {
 		...baseline.baseHeader,
 		id: mintSessionId(),
@@ -393,7 +392,7 @@ export async function deriveFromBaseline(
 		customType: USER_TODO_EDIT_CUSTOM_TYPE,
 		data: { phases: [] },
 		id: todoId,
-		parentId: baseline.leafId,
+		parentId: baseline.survivingLeafId,
 		timestamp: entryTimestamp,
 		runtime,
 	};
@@ -412,6 +411,7 @@ export async function deriveFromBaseline(
 	};
 	const tailBuf = Buffer.from(`${JSON.stringify(todoEntry)}\n${JSON.stringify(noticeEntry)}\n`, "utf8");
 
+	await fs.mkdir(path.dirname(targetFile), { recursive: true });
 	await fs.copyFile(baseline.file, targetFile, constants.COPYFILE_FICLONE);
 	let handle: fs.FileHandle | undefined;
 	try {
