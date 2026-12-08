@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-08
+
 ### Changed
 
 - `subagent_swarm` now supports multiple concurrent orchestrators with an out-of-band conflict probe: launching orchestrator N probes all N-1 running orchestrators via `runEphemeralTurn` (reusing their prompt cache without touching transcripts or interrupting active turns), returns a combined conflict report if any report overlap, automatically treats timed-out or failing orchestrators as dead and stops them, and serializes same-turn launches per parent session to eliminate concurrent launch races.
