@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-08
+
 ### Changed
 
 - Narrowed `fork-task` prompt-hook return types to `DeltaStream["atPrompt"]`, documented `CACHE-PREFIX-EXEMPT` markers, and added `cache-prefix-exempt-e2e.json` coverage mapping.
