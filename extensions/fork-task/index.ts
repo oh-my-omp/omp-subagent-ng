@@ -6,7 +6,6 @@ import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	BeforeAgentStartEvent,
-	BeforeAgentStartEventResult,
 	BeforeSubagentSpawnEvent,
 	BeforeSubagentSpawnEventResult,
 	ExtensionAPI,
@@ -46,6 +45,8 @@ import { serveSources } from "./source-channel.ts";
 import { allocatedFrom, claimsName, discardPending, moveFile, type PendingFork, stageFork } from "./stage.ts";
 import { registerSubagentProgress } from "./subagent-progress.ts";
 import { docTopics, registerForkTaskTopics } from "./topics.ts";
+
+type PromptDelivery = ReturnType<DeltaStream["atPrompt"]>;
 
 const progressSchema = z.object({ progress: z.array(z.object({ index: z.number(), id: z.string() }).passthrough()) }).passthrough();
 
@@ -118,7 +119,7 @@ async function currentDiff(rt: ForkTaskRuntime, ctx: ExtensionContext): Promise<
 	}
 }
 
-async function diffAtPrompt(rt: ForkTaskRuntime, ctx: ExtensionContext): Promise<BeforeAgentStartEventResult | undefined> {
+async function diffAtPrompt(rt: ForkTaskRuntime, ctx: ExtensionContext): Promise<PromptDelivery> {
 	const delta = await currentDiff(rt, ctx);
 	return delta && rt.diffs.atPrompt(ctx, delta);
 }
@@ -134,11 +135,7 @@ function refuseModelCalls(session: AgentSession, reason: string): void {
 	});
 }
 
-async function beforeAgentStart(
-	rt: ForkTaskRuntime,
-	_event: BeforeAgentStartEvent,
-	ctx: ExtensionContext,
-): Promise<BeforeAgentStartEventResult | undefined> {
+async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEvent, ctx: ExtensionContext): Promise<PromptDelivery> {
 	const session = callerSession(ctx);
 	if (!session) return;
 	const clone = rt.cloned.get(session);

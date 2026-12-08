@@ -1,0 +1,25 @@
+{
+	"covers": [
+		{
+			"file": "extensions/fork-task/replica.ts",
+			"rule": "system-prompt",
+			"reason": "restores the source request's frozen system prompt before every model call, so the fork child shares the source's cached prefix",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
+		},
+		{
+			"file": "extensions/fork-task/subagent-progress.ts",
+			"rule": "context-mutation",
+			"reason": "splices the subagent progress recorded at the latest compaction right after its summary; the block is fixed until the next compaction",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-subagent-more subagent-progress: the progress block spliced after a compaction stays byte-identical across turns"
+		},
+		{
+			"file": "extensions/user-prompt-inject/index.ts",
+			"rule": "context-mutation",
+			"reason": "prepends the targeted PROMPT-INJECT blocks rendered from the root's user prompts; they change only when the root receives a new prompt",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-subagent-more user-prompt-inject: the root-prompt block prepended to a subagent stays byte-identical across its turns"
+		}
+	]
+}
