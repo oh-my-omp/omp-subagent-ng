@@ -250,6 +250,7 @@ export function registerSubagentProgress(pi: ExtensionAPI, warn: (message: strin
 		state.progress = { compactedAt, text };
 	});
 
+	// CACHE-PREFIX-EXEMPT(context-mutation): splices the subagent progress recorded at the latest compaction right after its summary; the block is fixed until the next compaction
 	pi.on("context", async (event, ctx) => {
 		try {
 			const summary = event.messages.findLast((message) => message.role === "compactionSummary");

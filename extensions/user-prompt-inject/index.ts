@@ -260,6 +260,7 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 		}
 	});
 
+	// CACHE-PREFIX-EXEMPT(context-mutation): prepends the targeted PROMPT-INJECT blocks rendered from the root's user prompts; they change only when the root receives a new prompt
 	pi.on("context", (event, ctx) => {
 		try {
 			if (active.length === 0) return;

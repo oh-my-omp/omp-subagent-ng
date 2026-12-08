@@ -312,6 +312,7 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 	const systemPrompt = [...replica.systemPrompt];
 	replicatedContext.set(session, replica.contextFiles);
 	const detach = session.agent.addBeforeModelCallHook(() => {
+		// CACHE-PREFIX-EXEMPT(system-prompt): restores the source request's frozen system prompt before every model call, so the fork child shares the source's cached prefix
 		session.agent.setSystemPrompt(systemPrompt);
 	});
 	session.addDisposer(detach);

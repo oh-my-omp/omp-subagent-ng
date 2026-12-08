@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Narrowed `fork-task` prompt-hook return types to `DeltaStream["atPrompt"]`, documented `CACHE-PREFIX-EXEMPT` markers, and added `cache-prefix-exempt-e2e.json` coverage mapping.
+- Updated the shared copies of `compact-handoff.ts`, `context-delta.ts` to oh-my-omp/shared@4fdd5fc.
+
 ## [0.7.3] - 2026-12-08
 
 ### Changed
