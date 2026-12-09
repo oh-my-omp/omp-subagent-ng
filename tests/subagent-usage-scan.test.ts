@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -7,11 +7,17 @@ import type { ScanResult } from "../extensions/subagent-usage/records.ts";
 const CHUNK = 1 << 20;
 const AT = "2026-01-01T00:30:00.000Z";
 const HOUR = String(Math.floor(Date.parse(AT) / 3_600_000));
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-usage-scan-"));
-const sessions = path.join(root, "sessions");
-const cachePath = path.join(root, "cache", "transcripts.json");
+let root = "";
+let sessions = "";
+let cachePath = "";
 
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+beforeEach(() => {
+	root = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-usage-scan-"));
+	sessions = path.join(root, "sessions");
+	cachePath = path.join(root, "cache", "transcripts.json");
+});
+
+afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 function assistant(cost: number, padding = 0): string {
 	return `${JSON.stringify({
@@ -93,11 +99,11 @@ describe("subagent-usage transcript scan", () => {
 		const whole = assistant(8);
 		fs.writeFileSync(file, init + assistant(16) + whole.slice(0, 40));
 		const first = await scan();
-		expect(spent(first)).toBe(7 + 16);
+		expect(spent(first)).toBe(16);
 		fs.appendFileSync(file, whole.slice(40) + exit);
 		const second = await scan();
 		expect(second.parsed).toBe(1);
-		expect(spent(second)).toBe(7 + 16 + 8);
+		expect(spent(second)).toBe(16 + 8);
 		const dispatch = second.dispatches.find((entry) => entry.file === file);
 		expect(dispatch).toMatchObject({
 			agent: "task:low",
@@ -111,28 +117,33 @@ describe("subagent-usage transcript scan", () => {
 	test("appended entries are added to the cached totals without counting earlier ones twice", async () => {
 		const file = transcript("c/append.jsonl");
 		fs.writeFileSync(file, assistant(32));
-		expect(spent(await scan())).toBe(7 + 24 + 32);
+		expect(spent(await scan())).toBe(32);
 		fs.appendFileSync(file, assistant(64));
 		const result = await scan();
 		expect(result.parsed).toBe(1);
-		expect(spent(result)).toBe(7 + 24 + 32 + 64);
+		expect(spent(result)).toBe(32 + 64);
 		const unchanged = await scan();
 		expect(unchanged.parsed).toBe(0);
-		expect(spent(unchanged)).toBe(7 + 24 + 32 + 64);
+		expect(spent(unchanged)).toBe(32 + 64);
 	});
 
 	test("a transcript rewritten in place and grown is read again from its start", async () => {
 		const file = transcript("c/append.jsonl");
+		fs.writeFileSync(file, assistant(32) + assistant(64));
+		expect(spent(await scan())).toBe(32 + 64);
 		fs.writeFileSync(file, `${assistant(128)}${toolResult(500)}${assistant(256)}`);
 		const result = await scan();
 		expect(result.parsed).toBe(1);
-		expect(spent(result)).toBe(7 + 24 + 128 + 256);
+		expect(spent(result)).toBe(128 + 256);
 	});
 
 	test("a removed transcript leaves the totals", async () => {
+		fs.writeFileSync(transcript("a/keep.jsonl"), assistant(8));
+		fs.writeFileSync(transcript("c/append.jsonl"), assistant(32));
+		expect(spent(await scan())).toBe(8 + 32);
 		fs.rmSync(transcript("c/append.jsonl"));
 		const result = await scan();
-		expect(result.files).toBe(2);
-		expect(spent(result)).toBe(7 + 24);
+		expect(result.files).toBe(1);
+		expect(spent(result)).toBe(8);
 	});
 });

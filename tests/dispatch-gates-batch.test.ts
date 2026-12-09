@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog";
 import type { AgentSession, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -16,8 +16,11 @@ const HAIKU = getBundledModel("anthropic", "claude-haiku-4-5");
 const SONNET = getBundledModel("anthropic", "claude-sonnet-4-5");
 
 const settings = Settings.isolated({});
-settings.setModelRole(SPLIT_CHECK_ROLE, `${HAIKU.provider}/${HAIKU.id}`);
-settings.setModelRole(JUDGE_SHARED_ROLE, `${SONNET.provider}/${SONNET.id}`);
+
+beforeEach(() => {
+	settings.setModelRole(SPLIT_CHECK_ROLE, `${HAIKU.provider}/${HAIKU.id}`);
+	settings.setModelRole(JUDGE_SHARED_ROLE, `${SONNET.provider}/${SONNET.id}`);
+});
 
 let poolReads = 0;
 const modelRegistry = {
