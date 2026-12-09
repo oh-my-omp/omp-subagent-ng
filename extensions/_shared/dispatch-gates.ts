@@ -4,7 +4,7 @@ import { declaresFlag } from "./agent-definition.ts";
 import { callerSession } from "./caller-session.ts";
 import { errorText } from "./errors.ts";
 import { ORCHESTRATOR_AGENT } from "./orchestrator.ts";
-import { type AttemptBudget, completeRoleChain } from "./role-chain.ts";
+import { type AttemptBudget, completeResolvedRoles, type ResolvedRoles, resolveRoles } from "./role-chain.ts";
 import { modelLabel } from "./roles.ts";
 
 export const JUDGE_SHARED_ROLE = "omp-subagent-ng";
@@ -217,13 +217,9 @@ const memorize = (memory: BoundedSet, check: Check, key: string, verdict: Verdic
 
 export type AskReply = { readonly kind: "text"; readonly text: string } | Extract<Verdict, { kind: "unknown" }>;
 
-export type DispatchAsk = (
-	ctx: ExtensionContext,
-	systemPrompt: string,
-	prompt: string,
-	signal: AbortSignal,
-	budget: AttemptBudget,
-) => Promise<AskReply>;
+export type DispatchItemAsk = (systemPrompt: string, prompt: string, signal: AbortSignal, budget: AttemptBudget) => Promise<AskReply>;
+
+export type DispatchAsk = (ctx: ExtensionContext) => DispatchItemAsk;
 
 export type DispatchLogger = {
 	readonly info: (message: string, data?: Record<string, unknown>) => void;
@@ -241,39 +237,43 @@ export type DispatchJudgeOptions = {
 };
 
 export function createRoleAsk(log: DispatchLogger, logPrefix: string, roles: readonly string[] = DISPATCH_JUDGE_ROLES): DispatchAsk {
-	return async (ctx, systemPrompt, prompt, signal, budget) => {
-		const reply = await completeRoleChain(
-			ctx,
-			roles,
-			systemPrompt,
-			prompt,
-			MEDIUM_EFFORT,
-			signal,
-			budget,
-			(stopReason) => stopReason === "stop",
-		);
-		switch (reply.kind) {
-			case "text":
-				log.info(`${logPrefix} answered`, { model: modelLabel(reply.model.model), failures: reply.failures });
-				return { kind: "text", text: reply.text };
-			case "no-model":
-				return {
-					kind: "unknown",
-					why: `no model: assign @${roles[0] ?? JUDGE_SHARED_ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model`,
-				};
-			case "deadline":
-				return { kind: "unknown", why: "deadline" };
-			case "aborted":
-				return { kind: "unknown", why: "aborted" };
-			case "all-failed":
-				return { kind: "unknown", why: `every model failed: ${reply.failures.join("; ")}` };
-			case "error":
-				return { kind: "unknown", why: errorText(reply.error) };
-			default: {
-				const unreachable: never = reply;
-				return unreachable;
+	return (ctx) => {
+		let resolved: ResolvedRoles | undefined;
+		return async (systemPrompt, prompt, signal, budget) => {
+			resolved ??= resolveRoles(ctx, roles);
+			const reply = await completeResolvedRoles(
+				ctx,
+				resolved,
+				systemPrompt,
+				prompt,
+				MEDIUM_EFFORT,
+				signal,
+				budget,
+				(stopReason) => stopReason === "stop",
+			);
+			switch (reply.kind) {
+				case "text":
+					log.info(`${logPrefix} answered`, { model: modelLabel(reply.model.model), failures: reply.failures });
+					return { kind: "text", text: reply.text };
+				case "no-model":
+					return {
+						kind: "unknown",
+						why: `no model: assign @${roles[0] ?? JUDGE_SHARED_ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model`,
+					};
+				case "deadline":
+					return { kind: "unknown", why: "deadline" };
+				case "aborted":
+					return { kind: "unknown", why: "aborted" };
+				case "all-failed":
+					return { kind: "unknown", why: `every model failed: ${reply.failures.join("; ")}` };
+				case "error":
+					return { kind: "unknown", why: errorText(reply.error) };
+				default: {
+					const unreachable: never = reply;
+					return unreachable;
+				}
 			}
-		}
+		};
 	};
 }
 
@@ -287,6 +287,7 @@ export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudg
 
 	const judgeItem = async (
 		ctx: ExtensionContext,
+		askItem: DispatchItemAsk,
 		checks: readonly Check[],
 		context: string | undefined,
 		item: DispatchItem,
@@ -306,7 +307,7 @@ export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudg
 		}
 		if (pending.length === 0) return verdicts;
 
-		const reply = await ask(ctx, renderSystemPrompt(pending), prompt, signal, budget);
+		const reply = await askItem(renderSystemPrompt(pending), prompt, signal, budget);
 		for (const check of pending) {
 			const verdict = reply.kind === "text" ? parseAnswer(reply.text, check.id) : reply;
 			if (verdict.kind === "unknown") {
@@ -322,6 +323,7 @@ export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudg
 		async inspect(call: DispatchCall, ctx: ExtensionContext): Promise<string | null> {
 			const deadline = AbortSignal.timeout(DEADLINE_MS);
 			const budget: AttemptBudget = { kind: "split", deadlineAt: Date.now() + DEADLINE_MS };
+			const askItem = ask(ctx);
 			const judged: ItemVerdicts[] = (
 				await Promise.all(
 					call.items.map(async (item, index): Promise<ItemVerdicts | undefined> => {
@@ -331,7 +333,7 @@ export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudg
 						const label = `\`${trimmedName ? trimmedName : `item ${index + 1}`}\``;
 						return {
 							label,
-							verdicts: await judgeItem(ctx, covered, call.context, item, label, deadline, budget),
+							verdicts: await judgeItem(ctx, askItem, covered, call.context, item, label, deadline, budget),
 						};
 					}),
 				)

@@ -26,7 +26,7 @@ function harness(answers: ReadonlyArray<readonly [string, AskReply]>) {
 	const logs: Logged[] = [];
 	const prompts: string[] = [];
 	const memory = new BoundedSet();
-	const ask: DispatchAsk = async (_ctx, _system, prompt) => {
+	const ask: DispatchAsk = () => async (_system, prompt) => {
 		prompts.push(prompt);
 		const hit = answers.find(([key]) => prompt.includes(key));
 		return hit?.[1] ?? { kind: "text", text: "report-limit: false" };
@@ -184,7 +184,7 @@ describe("fork_task dispatch gates after omompTool normalization", () => {
 			logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
 		} as unknown as ExtensionAPI;
 
-		const ask: DispatchAsk = async (_ctx, _system, prompt) => {
+		const ask: DispatchAsk = () => async (_system, prompt) => {
 			prompts.push(prompt);
 			const hit = answers.find(([key]) => prompt.includes(key));
 			return hit?.[1] ?? { kind: "text", text: "split: false\nreport-limit: false" };

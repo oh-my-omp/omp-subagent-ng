@@ -171,7 +171,7 @@ async function createHarness(): Promise<Harness> {
 		logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
 	} as unknown as ExtensionAPI;
 
-	const ask: DispatchAsk = async () => ({ kind: "text", text: "split: false\nreport-limit: false" });
+	const ask: DispatchAsk = () => async () => ({ kind: "text", text: "split: false\nreport-limit: false" });
 	registerForkTask(pi, ask);
 	if (!registered) throw new Error("fork_task was not registered");
 

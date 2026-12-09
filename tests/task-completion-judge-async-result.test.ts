@@ -18,6 +18,8 @@ mock.module("../extensions/_shared/role-chain.ts", () => ({
 			failures: [],
 		};
 	},
+	resolveRoles: () => ({ kind: "resolved", purpose: "default", models: [] }),
+	completeResolvedRoles: async () => ({ kind: "no-model" }),
 }));
 
 mock.module("../extensions/_shared/agent-definition.ts", () => ({
