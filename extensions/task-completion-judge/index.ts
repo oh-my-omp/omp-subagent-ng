@@ -1,8 +1,9 @@
 import { basename } from "node:path";
-import type { AssistantMessage, ToolCall, ToolResultMessage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ToolCall } from "@oh-my-pi/pi-ai";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import { type ExtensionAPI, type ExtensionContext, type SessionEntry, z } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { jobFrameResult, jobResultOf } from "@oh-my-pi/pi-coding-agent/session/transcript/tool-execution";
 import { defineStatelessNoiseGuard, registerCompactHandoff } from "../../omomp-shared/compact-handoff.ts";
 import { readTodos, type TodoReadResult } from "../../omomp-shared/todo-read.ts";
 import { declaresFlag } from "../_shared/agent-definition.ts";
@@ -72,7 +73,8 @@ type ToolCallRecord = {
 	readonly args: ToolCall["arguments"];
 	readonly message: AssistantMessage;
 };
-type ResultsByCallId = ReadonlyMap<string, { readonly isError: boolean; readonly content: ToolResultMessage["content"] }>;
+type CallResult = { readonly isError: boolean; readonly text: string };
+type ResultsByCallId = ReadonlyMap<string, CallResult>;
 
 type Transcript = {
 	readonly assignment: string;
@@ -171,19 +173,29 @@ const readTranscript = (ctx: ExtensionContext): Transcript | undefined => {
 	const init = view[start];
 	if (init?.type !== "session_init") return undefined;
 	const calls: ToolCallRecord[] = [];
-	const resultsByCallId = new Map<string, { readonly isError: boolean; readonly content: ToolResultMessage["content"] }>();
+	const resultsByCallId = new Map<string, CallResult>();
+	const settledJobs = new Map<string, CallResult>();
 	for (let index = start + 1; index < view.length; index++) {
 		const entry = view[index];
-		if (entry?.type !== "message") continue;
+		if (entry === undefined) continue;
+		const job = jobResultOf(entry);
+		if (job !== undefined) {
+			const { result } = jobFrameResult(job.result);
+			const text = result.content.flatMap((block) => (block.type === "text" && block.text !== undefined ? [block.text] : [])).join("");
+			settledJobs.set(job.toolCallId, { isError: result.isError, text });
+			continue;
+		}
+		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "assistant") {
 			for (const block of message.content) {
 				if (block.type === "toolCall") calls.push({ id: block.id, name: block.name, args: block.arguments, message });
 			}
 		} else if (message.role === "toolResult") {
-			resultsByCallId.set(message.toolCallId, { isError: message.isError, content: message.content });
+			resultsByCallId.set(message.toolCallId, { isError: message.isError, text: textOf(message.content) });
 		}
 	}
+	for (const [toolCallId, result] of settledJobs) resultsByCallId.set(toolCallId, result);
 	return { assignment: init.task, calls, resultsByCallId };
 };
 
@@ -207,7 +219,7 @@ const renderCall = (call: ToolCallRecord, n: number, results: ResultsByCallId): 
 	return [
 		`<call n="${n}" tool="${call.name}" status="${status}">`,
 		`<args>${truncate(stringify(call.args), ARGS_CHAR_LIMIT)}</args>`,
-		`<result>${result === undefined ? "" : truncate(textOf(result.content), RESULT_CHAR_LIMIT)}</result>`,
+		`<result>${result === undefined ? "" : truncate(result.text, RESULT_CHAR_LIMIT)}</result>`,
 		"</call>",
 	].join("\n");
 };
