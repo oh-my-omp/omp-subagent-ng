@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
-import { type ExtensionAPI, type ExtensionContext, z } from "@oh-my-pi/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, type SessionEntry, z } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { defineStatelessNoiseGuard, registerCompactHandoff } from "../../omomp-shared/compact-handoff.ts";
 import { readTodos, type TodoReadResult } from "../../omomp-shared/todo-read.ts";
@@ -152,9 +152,22 @@ const classifyYield = (input: YieldInput): YieldCall => {
 	return hasData ? { kind: "data" } : { kind: "text" };
 };
 
+const taskStart = (view: readonly SessionEntry[]): number => {
+	let start = view.findLastIndex((entry) => entry.type === "session_init");
+	const latest = view[start];
+	if (latest?.type !== "session_init") return -1;
+	for (let index = start - 1; index >= 0; index--) {
+		const entry = view[index];
+		if (entry?.type !== "session_init") continue;
+		if (entry.task !== latest.task) break;
+		start = index;
+	}
+	return start;
+};
+
 const readTranscript = (ctx: ExtensionContext): Transcript | undefined => {
 	const view = ctx.sessionManager.getBranch();
-	const start = view.findLastIndex((entry) => entry.type === "session_init");
+	const start = taskStart(view);
 	const init = view[start];
 	if (init?.type !== "session_init") return undefined;
 	const calls: ToolCallRecord[] = [];
