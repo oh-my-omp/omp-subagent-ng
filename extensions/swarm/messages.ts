@@ -158,7 +158,7 @@ export async function executeSwarmMessage(
 		}
 		const job = parent.asyncJobManager?.getJob(message.to);
 		const isRunning = target.status === "running" && (job === undefined || job.status === "running");
-		if (!isRunning) {
+		if (!isRunning && message.kind !== "stop") {
 			return fail(
 				`orchestrator \`${message.to}\` is not running (status: ${target.status}). Do not revive finished orchestrators with messages; start a new \`${SWARM_TOOL}\` call instead.`,
 			);
