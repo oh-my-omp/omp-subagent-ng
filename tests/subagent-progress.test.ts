@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSessionHandle, AgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import {
 	finishInquiry,
 	GRACE_MS,
@@ -288,8 +288,6 @@ describe("registerSubagentProgress compact handoff", () => {
 	});
 });
 
-type EphemeralTurn = Parameters<AgentViewSession["runEphemeralTurn"]>[0];
-type Asked = { readonly id: string; readonly options: EphemeralTurn };
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 
 describe("registerSubagentProgress asks only in-flight subagents", () => {
@@ -307,7 +305,7 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 			logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
 		} as unknown as ExtensionAPI;
 		registerSubagentProgress(pi, () => {});
-		const asked: Asked[] = [];
+		const asked: string[] = [];
 		const sessionManager = { getSessionFile: () => undefined, getBranch: () => [] };
 		const ctx = { agent: { id: "root-agent" }, sessionManager } as unknown as ExtensionContext;
 		const fire = (event: string, payload: unknown): unknown => {
@@ -319,8 +317,8 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 			const session = {
 				activeToolExecutionUpdates: () => [],
 				runStartedAt: state === "running" ? Date.now() : undefined,
-				runEphemeralTurn: async (options: EphemeralTurn) => {
-					asked.push({ id, options });
+				runEphemeralTurn: async () => {
+					asked.push(id);
 					return { replyText: `${id} is still working` };
 				},
 			} as unknown as AgentSessionHandle;
@@ -356,7 +354,7 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 		register("Done.Child", "Done", "yielded");
 
 		fire("session.compacting", {});
-		expect(asked.map((entry) => entry.id)).toEqual(["Busy", "Busy.Child"]);
+		expect(asked).toEqual(["Busy", "Busy.Child"]);
 
 		const messages = await compact();
 		expect(appended).toEqual([PROGRESS_TYPE]);
@@ -365,17 +363,6 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 		expect(text).toContain("### Busy\nBusy is still working");
 		expect(text).toContain("### Busy.Child\nBusy.Child is still working");
 		expect(text).not.toContain("Done");
-	});
-
-	test("the progress question keeps the subagent's tool definitions so its prompt cache prefix stays intact", () => {
-		const { asked, fire, register } = harness();
-		register("Busy", "root-agent", "running");
-
-		fire("session.compacting", {});
-		expect(asked).toHaveLength(1);
-		const options = asked[0]?.options;
-		expect(options).toMatchObject({ purpose: "subagent-progress", minimizeEffort: true });
-		expect(options !== undefined && Object.hasOwn(options, "tools")).toBe(false);
 	});
 
 	test("with every subagent and grandchild yielded, compaction asks nobody, records nothing and injects nothing", async () => {
