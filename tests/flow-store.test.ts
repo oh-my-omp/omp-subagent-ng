@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -23,8 +23,26 @@ const agent = (name: string, definition: string, model: string): Record<string, 
 	[modelKey(name)]: model,
 });
 
+function foldMismatch(store: Store, log: readonly Action[]): string[] {
+	const rebuilt = new Store([...log], () => {});
+	return [
+		...(Bun.deepEquals(replay(log), store.state) ? [] : ["replay(log)"]),
+		...(Bun.deepEquals(rebuilt.state, store.state) ? [] : ["new Store(log).state"]),
+		...(Bun.deepEquals(rebuilt.everything(), store.everything()) ? [] : ["new Store(log).everything()"]),
+	];
+}
+
+const opened = new Map<Action[], Store>();
+
+afterEach(() => {
+	const stores = [...opened];
+	opened.clear();
+	for (const [log, store] of stores) expect(foldMismatch(store, log)).toEqual([]);
+});
+
 function open(log: Action[] = []) {
 	const store = new Store(log, (action) => log.push(action));
+	opened.set(log, store);
 	store.observe({ ...agent("task:low", "low-1", "cheap"), ...agent("task:mid", "mid-1", "middle") });
 	const keys = (firings: readonly Firing[]): string[] => firings.map((firing) => `${firing.key}@${firing.attempt}`);
 	return { store, log, keys, fire: () => keys(store.advance()) };
@@ -84,14 +102,19 @@ describe("scheduling", () => {
 		expect(flow.fire()).toEqual(["work#1@1"]);
 	});
 
-	test("the state is the fold of the log and nothing else", () => {
-		const flow = fanned();
-		flow.store.settle("work#0", 1, done({ n: 0 }));
-		flow.store.settle("work#1", 1, failed("timeout"));
-		const rebuilt = new Store(flow.log, () => {});
-		expect(rebuilt.state).toEqual(flow.store.state);
-		expect(replay(flow.log)).toEqual(flow.store.state);
-		expect(rebuilt.everything()).toEqual(flow.store.everything());
+	test("the state is the fold of the log: a store that moves without logging the action is caught", () => {
+		const log: Action[] = [];
+		const store = new Store(log, (action) => {
+			if (action.kind !== "settled") log.push(action);
+		});
+		store.observe({ ...agent("task:low", "low-1", "cheap"), ...agent("task:mid", "mid-1", "middle") });
+		store.submit({ kind: "define", boxes: { scout: SCOUT, work: WORK, gate: GATE } });
+		store.submit({ kind: "supply", name: "issue", value: "#1" });
+		store.submit({ kind: "run" });
+		expect(foldMismatch(store, log)).toEqual([]);
+		store.advance();
+		store.settle("scout", 1, done({ slices: ["a", "b"] }));
+		expect(foldMismatch(store, log)).toEqual(["replay(log)", "new Store(log).state", "new Store(log).everything()"]);
 	});
 
 	test("after a restart no session of the earlier process is alive: running items end cancelled and fire again on resume", () => {
@@ -476,7 +499,9 @@ describe("checks", () => {
 		flow.store.settle("check#1", 1, reject("still no"));
 		expect(flow.store.state.mode).toMatchObject({ kind: "stopped", cause: { kind: "exception", key: "check#1", name: "bound_exceeded" } });
 		expect(flow.store.state.items["work#1"]?.phase.kind).toBe("done");
-		expect(flow.store.state.items["check#1"]?.phase).toMatchObject({ kind: "failed", reason: expect.stringContaining("still no") });
+		const phase = flow.store.state.items["check#1"]?.phase;
+		expect(phase?.kind).toBe("failed");
+		expect(phase?.kind === "failed" ? phase.reason : "").toContain("still no");
 	});
 
 	test("a check that could not run raises `exit` like any command: `handle.exit` runs it again, and nothing is reopened", () => {
