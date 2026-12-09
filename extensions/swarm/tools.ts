@@ -1,4 +1,4 @@
-export const SWARM_TOOL = "subagent_swarm";
+import { SWARM_TOOL } from "../_shared/orchestrator.ts";
 
 export const SWARM_MESSAGE_TOOL = "swarm_message";
 

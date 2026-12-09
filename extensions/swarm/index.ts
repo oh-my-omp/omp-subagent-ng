@@ -17,14 +17,14 @@ import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
-import { ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
+import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
 import { evaluateToolCallBoundary } from "./boundary.ts";
 import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
 import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
 import { readDelegation } from "./settings.ts";
-import { type Delegation, mainToolSet, orchestrationRoom, orchestratorToolSet, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "./tools.ts";
+import { type Delegation, mainToolSet, orchestrationRoom, orchestratorToolSet, SWARM_MESSAGE_TOOL } from "./tools.ts";
 import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, registerSwarmTopics } from "./topics.ts";
 
 type SwarmState = {
