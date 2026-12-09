@@ -13,11 +13,15 @@ afterEach(async () => {
 	await fs.rm(dir, { recursive: true, force: true });
 });
 
-const REQUEST = {
-	model: { provider: "p", id: "m", api: "openai-completions" },
-	context: { systemPrompt: ["sys"], messages: [{ role: "user", content: "hi" }], tools: [{ name: "read" }] },
-	options: { reasoning: "high" },
-} as unknown as Replica["request"];
+const REQUEST: Replica["request"] = {
+	model: { provider: "p", id: "m" },
+	context: {
+		systemPrompt: ["sys"],
+		messages: [{ role: "user", content: "hi", timestamp: 1 }],
+		tools: [{ name: "read", description: "Read a file", parameters: { type: "object" } }],
+	},
+	options: { disableReasoning: false, serviceTier: "priority", cacheRetention: "long" },
+};
 
 const CONTEXT_FILES = [{ path: "/w/AGENTS.md", text: "<file>rules</file>" }];
 
@@ -59,6 +63,21 @@ describe("replica copies", () => {
 		const bad = path.join(dir, "bad.json");
 		await fs.writeFile(bad, JSON.stringify({ request: REQUEST }));
 		await expect(readReplicaFile(bad)).rejects.toThrow();
+	});
+
+	test("a saved request with a message, tool or option the host would not accept is refused", async () => {
+		const file = path.join(dir, "tampered.json");
+		const write = (request: unknown) => fs.writeFile(file, JSON.stringify({ ...replica({ kind: "own" }), request }));
+		await write({ ...REQUEST, context: { ...REQUEST.context, messages: [{ role: "narrator", content: "hi", timestamp: 1 }] } });
+		await expect(readReplicaFile(file)).rejects.toThrow("messages is malformed");
+		await write({ ...REQUEST, context: { ...REQUEST.context, tools: [{ name: "read" }] } });
+		await expect(readReplicaFile(file)).rejects.toThrow("tools is malformed");
+		await write({ ...REQUEST, options: { serviceTier: "turbo" } });
+		await expect(readReplicaFile(file)).rejects.toThrow("serviceTier is malformed");
+		await write({ ...REQUEST, options: { reasoning: "turbo" } });
+		await expect(readReplicaFile(file)).rejects.toThrow("reasoning is malformed");
+		await write({ ...REQUEST, options: { reasoning: "high" } });
+		expect(String((await readReplicaFile(file))?.request.options.reasoning)).toBe("high");
 	});
 
 	test("a child's copy lives in that child's own session artifacts directory", () => {

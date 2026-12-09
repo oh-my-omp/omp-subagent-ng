@@ -6,13 +6,15 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { readOptional } from "../_shared/session-files.ts";
 import { parkedFilePath, parsePortableSource } from "./replica-file.ts";
 
+type ModelKey = Pick<Model, "provider" | "id">;
+
 /**
  * Plain data only: the agent loop hands providers spread copies of
  * the live AgentTools, whose execute closures and session fields would keep a
  * disposed session reachable for as long as the snapshot lives.
  */
-type RequestSnapshot = {
-	readonly model: Model;
+export type RequestSnapshot = {
+	readonly model: ModelKey;
 	readonly context: Pick<Context, "systemPrompt" | "messages" | "tools">;
 	readonly options: Pick<
 		SimpleStreamOptions,
@@ -123,7 +125,7 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 	session.agent.streamFn = (model, context, options) => {
 		const latest: ObservedRequest = {
 			request: {
-				model,
+				model: { provider: model.provider, id: model.id },
 				context: {
 					systemPrompt: context.systemPrompt,
 					messages: context.messages,
@@ -263,8 +265,6 @@ function replicatedMessages(session: AgentSession, replay: Replay, source: reado
 		}
 	}
 }
-
-type ModelKey = Pick<Model, "provider" | "id">;
 
 function sameModel(a: ModelKey, b: ModelKey): boolean {
 	return a.provider === b.provider && a.id === b.id;

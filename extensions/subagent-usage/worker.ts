@@ -1,9 +1,9 @@
 // Pure fs/JSON: host packages are not importable from a worker; type imports are erased.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Usage } from "@oh-my-pi/pi-ai";
-import type { CustomEntry, ModelChangeEntry, ModelUsageEntry, SessionInitEntry, SessionMessageEntry } from "@oh-my-pi/pi-coding-agent";
+import type { ModelUsageEntry, SessionEntryBase, SessionInitEntry } from "@oh-my-pi/pi-coding-agent";
 import { errorText } from "../_shared/errors.ts";
+import { isRecord, type Json } from "../_shared/guards.ts";
 import { HOUR_MS, modelKey } from "./keys.ts";
 import type { DispatchRecord, ScannedDispatch, ScanRequest, ScanResult } from "./records.ts";
 
@@ -20,13 +20,7 @@ type FileAggregate = {
 	readonly spend: readonly (readonly [string, number, number])[];
 	readonly dispatch: DispatchRecord | null;
 };
-type Cache = { readonly version: number; readonly files: Readonly<Record<string, unknown>> };
-
-type Json = Readonly<Record<string, unknown>>;
-
-function isRecord(value: unknown): value is Json {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+type Cache = { readonly version: number; readonly files: Json };
 
 function isSpend(value: unknown): value is readonly [string, number, number] {
 	return (
@@ -70,40 +64,67 @@ function isCache(value: unknown): value is Cache {
 	return isRecord(value) && value.version === CACHE_VERSION && isRecord(value.files);
 }
 
-type WantedEntry = SessionMessageEntry | ModelUsageEntry | SessionInitEntry | ModelChangeEntry | CustomEntry;
+type Spent = Pick<ModelUsageEntry, "provider" | "model"> & {
+	readonly timestamp: SessionEntryBase["timestamp"] | undefined;
+	readonly cost: number;
+};
 
-function parseEntry(line: string): WantedEntry | undefined {
+type Folded =
+	| { readonly kind: "assistant"; readonly spent: Spent }
+	| { readonly kind: "usage"; readonly spent: Spent }
+	| { readonly kind: "init"; readonly init: Pick<SessionInitEntry, "agent" | "resolvedModel"> }
+	| { readonly kind: "fallback" }
+	| { readonly kind: "exit" };
+
+function costOf(usage: unknown): number {
+	if (!isRecord(usage) || !isRecord(usage.cost)) return 0;
+	const { total } = usage.cost;
+	return typeof total === "number" && Number.isFinite(total) ? total : 0;
+}
+
+function spentOf(entry: Json, source: Json): Spent | undefined {
+	const { provider, model } = source;
+	if (typeof provider !== "string" || typeof model !== "string") return undefined;
+	const { timestamp } = entry;
+	return { provider, model, timestamp: typeof timestamp === "string" ? timestamp : undefined, cost: costOf(source.usage) };
+}
+
+function parseEntry(line: string): Folded | undefined {
 	let value: unknown;
 	try {
 		value = JSON.parse(line);
 	} catch {
 		return undefined;
 	}
-	if (!isRecord(value) || typeof value.type !== "string") return undefined;
+	if (!isRecord(value)) return undefined;
 	switch (value.type) {
-		case "message":
-			// SAFETY: isWantedHead admits only lines starting `{"type":"message"` with `"message":{"role":"assistant"`; fold type-checks every other field it reads.
-			return value as unknown as SessionMessageEntry;
-		case "model_usage":
-			// SAFETY: fold type-checks provider, model, timestamp and usage cost before using them.
-			return value as unknown as ModelUsageEntry;
-		case "session_init":
-			// SAFETY: fold type-checks agent and resolvedModel before using them.
-			return value as unknown as SessionInitEntry;
+		case "message": {
+			const { message } = value;
+			if (!isRecord(message) || message.role !== "assistant") return undefined;
+			const spent = spentOf(value, message);
+			return spent === undefined ? undefined : { kind: "assistant", spent };
+		}
+		case "model_usage": {
+			const spent = spentOf(value, value);
+			return spent === undefined ? undefined : { kind: "usage", spent };
+		}
+		case "session_init": {
+			const { agent, resolvedModel } = value;
+			return {
+				kind: "init",
+				init: {
+					agent: typeof agent === "string" ? agent : undefined,
+					resolvedModel: typeof resolvedModel === "string" ? resolvedModel : undefined,
+				},
+			};
+		}
 		case "model_change":
-			// SAFETY: fold reads only resolvedModelIsFallback, compared with `=== true`.
-			return value as unknown as ModelChangeEntry;
+			return value.resolvedModelIsFallback === true ? { kind: "fallback" } : undefined;
 		case "custom":
-			// SAFETY: customType is checked here and fold reads no other field of a custom entry.
-			return value.customType === "session_exit" ? (value as unknown as CustomEntry) : undefined;
+			return value.customType === "session_exit" ? { kind: "exit" } : undefined;
 		default:
 			return undefined;
 	}
-}
-
-function costOf(usage: Usage | undefined): number {
-	const total = usage?.cost?.total;
-	return typeof total === "number" && Number.isFinite(total) ? total : 0;
 }
 
 function listTranscripts(dir: string, out: string[]): void {
@@ -256,9 +277,9 @@ function stateOf(cached: FileAggregate | undefined): Aggregate {
 	};
 }
 
-function charge(state: Aggregate, provider: string, model: string, timestamp: unknown, cost: number): void {
+function charge(state: Aggregate, { provider, model, timestamp, cost }: Spent): void {
 	if (!(cost > 0)) return;
-	const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN;
+	const at = timestamp === undefined ? Number.NaN : Date.parse(timestamp);
 	if (Number.isFinite(at)) {
 		const key = `${modelKey({ provider, id: model })}\t${Math.floor(at / HOUR_MS)}`;
 		state.spend.set(key, (state.spend.get(key) ?? 0) + cost);
@@ -269,29 +290,22 @@ function charge(state: Aggregate, provider: string, model: string, timestamp: un
 function fold(line: string, state: Aggregate): void {
 	const entry = parseEntry(line);
 	if (entry === undefined) return;
-	switch (entry.type) {
-		case "message": {
-			const { message } = entry;
-			if (message.role !== "assistant") return;
-			const { provider, model } = message;
-			if (typeof provider !== "string" || typeof model !== "string") return;
-			if (state.agent !== undefined) state.models.add(modelKey({ provider, id: model }));
-			charge(state, provider, model, entry.timestamp, costOf(message.usage));
+	switch (entry.kind) {
+		case "assistant":
+			if (state.agent !== undefined) state.models.add(modelKey({ provider: entry.spent.provider, id: entry.spent.model }));
+			charge(state, entry.spent);
 			return;
-		}
-		case "model_usage":
-			if (typeof entry.provider === "string" && typeof entry.model === "string") {
-				charge(state, entry.provider, entry.model, entry.timestamp, costOf(entry.usage));
-			}
+		case "usage":
+			charge(state, entry.spent);
 			return;
-		case "session_init":
-			if (typeof entry.agent === "string") state.agent = entry.agent;
-			if (typeof entry.resolvedModel === "string") state.resolvedModel = entry.resolvedModel;
+		case "init":
+			if (entry.init.agent !== undefined) state.agent = entry.init.agent;
+			if (entry.init.resolvedModel !== undefined) state.resolvedModel = entry.init.resolvedModel;
 			return;
-		case "model_change":
-			if (entry.resolvedModelIsFallback === true) state.fallback = true;
+		case "fallback":
+			state.fallback = true;
 			return;
-		case "custom":
+		case "exit":
 			state.exited = true;
 			return;
 	}
