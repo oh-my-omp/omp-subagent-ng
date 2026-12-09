@@ -32,7 +32,14 @@ type ToolCallHandler = (
 	ctx: ExtensionContext,
 ) => Promise<{ block?: boolean; reason?: string } | undefined>;
 
-function setup(todoResponse?: { readonly mode: "none" } | { readonly mode: "reply"; readonly value: unknown }) {
+type ToolOutput = { readonly name: string; readonly args: Record<string, string>; readonly text: string };
+
+const EDIT_OUTPUT: readonly ToolOutput[] = [{ name: "edit", args: { path: "src/x.ts" }, text: "edited" }];
+
+function setup(
+	todoResponse?: { readonly mode: "none" } | { readonly mode: "reply"; readonly value: unknown },
+	outputs: readonly ToolOutput[] = EDIT_OUTPUT,
+) {
 	let toolCall: ToolCallHandler | undefined;
 	const warnings: string[] = [];
 	const pi = {
@@ -72,22 +79,24 @@ function setup(todoResponse?: { readonly mode: "none" } | { readonly mode: "repl
 			getCwd: () => "/repo",
 			getBranch: () => [
 				{ type: "session_init", task: "Implement feature X and run tests" },
-				{
-					type: "message",
-					message: {
-						role: "assistant",
-						content: [{ type: "toolCall", id: "tc-1", name: "edit", arguments: { path: "src/x.ts" } }],
+				...outputs.flatMap((output, index) => [
+					{
+						type: "message",
+						message: {
+							role: "assistant",
+							content: [{ type: "toolCall", id: `tc-${index + 1}`, name: output.name, arguments: output.args }],
+						},
 					},
-				},
-				{
-					type: "message",
-					message: {
-						role: "toolResult",
-						toolCallId: "tc-1",
-						isError: false,
-						content: [{ type: "text", text: "edited" }],
+					{
+						type: "message",
+						message: {
+							role: "toolResult",
+							toolCallId: `tc-${index + 1}`,
+							isError: false,
+							content: [{ type: "text", text: output.text }],
+						},
 					},
-				},
+				]),
 			],
 		},
 	} as unknown as ExtensionContext;
@@ -131,6 +140,58 @@ describe("task-completion-judge", () => {
 		const bad = setup({ mode: "reply", value: { kind: "bogus" } });
 		expect((await bad.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, bad.ctx))?.block).toBe(true);
 		expect(bad.warnings.length).toBeGreaterThan(0);
+	});
+
+	test("a 1.5 KB tool result and a 10 KB report reach the judge whole", async () => {
+		const record = JSON.stringify(
+			{
+				id: "20261208T191324Z-ab12cd",
+				capture: { command: "bash -x install.sh", cwd: "/tmp/t23" },
+				startedAt: "2026-12-08T19:13:24.155Z",
+				endedAt: "2026-12-08T19:13:46.458Z",
+				exit: { kind: "exited", code: 0 },
+				stdout: Array.from({ length: 16 }, (_, line) => `line ${line + 1}: community.proxmox resolved from /tmp/t23/fresh-collections-2`),
+			},
+			null,
+			2,
+		);
+		expect(record.length).toBeGreaterThan(1_400);
+		const report = Array.from(
+			{ length: 160 },
+			(_, n) => `Finding ${n + 1}: Vdm.java:${170 + n} keeps fieldRead recursion for case ${n}.`,
+		).join("\n");
+		expect(report.length).toBeGreaterThan(10_000);
+		const { toolCall, ctx } = setup({ mode: "none" }, [{ name: "read", args: { path: "record.json" }, text: record }]);
+
+		await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report } } }, ctx);
+
+		expect(seenPrompts[0]).toContain(record);
+		expect(seenPrompts[0]).toContain(JSON.stringify({ report }));
+		expect(seenPrompts[0]).not.toContain("chars omitted");
+	});
+
+	test("a 40,000-character output reaches the judge with only its middle 24,000 characters omitted", async () => {
+		const output = "x".repeat(40_000);
+		const { toolCall, ctx } = setup({ mode: "none" }, [{ name: "bash", args: { command: "cat big.log" }, text: output }]);
+
+		await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "read big.log" } } }, ctx);
+
+		expect(seenPrompts[0]).toContain("\n…[24000 chars omitted]…\n");
+	});
+
+	test("a dozen 12 KB code outputs all fit the judge's 60k-token budget", async () => {
+		const outputs = Array.from({ length: 12 }, (_, n) => ({
+			name: "read",
+			args: { path: `src/module-${n}.ts` },
+			text: Array.from({ length: 300 }, (_, line) => `export const value${n}_${line} = compute(${line}, "${n}");`)
+				.join("\n")
+				.slice(0, 12_000),
+		}));
+		const { toolCall, ctx } = setup({ mode: "none" }, outputs);
+
+		await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "read every module" } } }, ctx);
+
+		expect(seenPrompts[0]).toContain('<tool-calls shown="12" total="12">');
 	});
 
 	test("bounces DONE once when omp-todo-ng reports open items", async () => {
