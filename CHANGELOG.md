@@ -15,6 +15,7 @@
 - `task-completion-judge` lets a terminal `yield` through without another judge call once it has bounced the subagent for completeness and no todo reminder is still owed, instead of spending a judge request whose verdict could only pass ([#111](https://github.com/oh-my-omp/omp-subagent-ng/issues/111))
 - `task-completion-judge` audits a subagent's tool calls from the first `session_init` of its current task, so a `session_init` the host re-records for the same task mid-run (for example when the system prompt changes at an idle reminder) no longer hides the earlier calls and gets the `yield` bounced for "0 tool calls" ([#103](https://github.com/oh-my-omp/omp-subagent-ng/issues/103))
 - `task-completion-judge` shows the judge a backgrounded call's settled output from the host's `job_result` entry (marked as an error when the job failed) instead of only the `[backgrounded as …]` placeholder, so a `yield` that cites a finished background verification is no longer bounced for missing evidence ([#105](https://github.com/oh-my-omp/omp-subagent-ng/issues/105))
+- `task-completion-judge` judges review, audit and evidence-check assignments by their findings: a subagent that covered its scope and reports, from what its tool calls read, that the reviewed work has a gap or is unproven now passes on its first `yield` instead of being bounced and told to fix the reviewed work or run its missing checks ([#106](https://github.com/oh-my-omp/omp-subagent-ng/issues/106))
 
 ## [0.7.4] - 2026-12-08
 
