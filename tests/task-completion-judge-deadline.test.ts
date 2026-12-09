@@ -38,7 +38,6 @@ mock.module("../extensions/_shared/agent-definition.ts", () => ({
 
 const { default: taskCompletionJudge } = await import("../extensions/task-completion-judge/index.ts");
 
-const HOST_TIMEOUT_MS = 30_000;
 const DEADLINE_MS = 25_000;
 
 type Outcome = { block?: boolean; reason?: string } | undefined;
@@ -128,7 +127,6 @@ describe("task-completion-judge deadline", () => {
 		vi.advanceTimersByTime(1);
 		await flush();
 		expect(first.settled()).toBe(true);
-		expect(DEADLINE_MS).toBeLessThan(HOST_TIMEOUT_MS);
 		expect(await first.promise).toBeUndefined();
 
 		declaration.resolve(true);
