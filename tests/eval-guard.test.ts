@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { inspectEval, type Load, type LoadTarget } from "../extensions/flow/eval-guard.ts";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { inspectEval, type Load, type LoadTarget, registerEvalGuard } from "../extensions/flow/eval-guard.ts";
 
 const DISPATCH_PY = 'for key in keys:\n    handles[key] = agent(brief, agent="task:free1", label=key)';
 
@@ -14,8 +15,8 @@ function files(entries: Record<string, string>): { load: Load; asked: LoadTarget
 }
 
 const none = files({}).load;
-const py = (code: string, load: Load = none) => inspectEval("eval", { language: "py", code }, load);
-const js = (code: string, load: Load = none) => inspectEval("eval", { language: "js", code }, load);
+const py = (code: string, load: Load = none) => inspectEval("eval", { language: "py", code }, load, "flow");
+const js = (code: string, load: Load = none) => inspectEval("eval", { language: "js", code }, load, "flow");
 
 describe("eval guard: calls in the cell", () => {
 	test("the reported Python dispatch cell is refused, naming agent() and help://flow/eval", async () => {
@@ -119,8 +120,8 @@ describe("eval guard: calls in the cell", () => {
 	});
 
 	test("other tools and malformed eval input are not inspected", async () => {
-		expect(await inspectEval("bash", { language: "py", code: "agent('x')" }, none)).toBeNull();
-		expect(await inspectEval("eval", { code: "agent('x')" }, none)).toBeNull();
+		expect(await inspectEval("bash", { language: "py", code: "agent('x')" }, none, "flow")).toBeNull();
+		expect(await inspectEval("eval", { code: "agent('x')" }, none, "flow")).toBeNull();
 	});
 });
 
@@ -156,5 +157,80 @@ describe("eval guard: scripts included with %load", () => {
 		const f = files({ "a.py": "%load b.py", "b.py": "%load a.py" });
 		expect(await py("%load a.py", f.load)).toBeNull();
 		expect(await py("%load missing.py\nprint(1)", f.load)).toBeNull();
+	});
+});
+
+type ToolCallVerdict = { readonly block: true; readonly reason: string } | undefined;
+
+function guardedSession(activeTools: readonly string[]): (language: "js" | "py", code: string) => Promise<ToolCallVerdict> {
+	let handler: ((event: { toolName: string; input: unknown }, ctx: ExtensionContext) => Promise<ToolCallVerdict>) | undefined;
+	const pi = {
+		on: (event: string, registered: typeof handler) => {
+			if (event === "tool_call") handler = registered;
+		},
+		getActiveTools: () => [...activeTools],
+		logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+	} as unknown as ExtensionAPI;
+	registerEvalGuard(pi);
+	const ctx = { cwd: "/repo" } as unknown as ExtensionContext;
+	return async (language, code) => {
+		if (handler === undefined) throw new Error("the eval guard registered no tool_call handler");
+		return handler({ toolName: "eval", input: { language, code } }, ctx);
+	};
+}
+
+const SWARM_MAIN = ["read", "bash", "eval", "subagent_swarm", "swarm_message"];
+const DIRECT_MAIN = ["read", "bash", "eval", "task", "fork_task", "flow"];
+
+describe("eval guard: the refusal follows the session's delegation tools", () => {
+	test("in swarm mode JavaScript agent() and workpool() cells are refused toward subagent_swarm, never the flow tool", async () => {
+		const run = guardedSession(SWARM_MAIN);
+		for (const code of ['const h = await agent("review PR 670");', 'const p = await workpool("task:low", { name: "p" });']) {
+			const verdict = await run("js", code);
+			expect(verdict?.block).toBe(true);
+			expect(verdict?.reason).toContain("`subagent_swarm` tool");
+			expect(verdict?.reason.split("\n").at(-1)).toBe("help://subagent_swarm/brief");
+			expect(verdict?.reason).not.toContain("through the flow tool");
+			expect(verdict?.reason).not.toContain("help://flow/eval");
+		}
+	});
+
+	test("in swarm mode Python agent(), workpool() and tool.flow() cells are refused toward subagent_swarm without sending them to a JavaScript flow call", async () => {
+		const run = guardedSession(SWARM_MAIN);
+		for (const code of [DISPATCH_PY, 'p = workpool("task:low")', 'r = await tool.flow({"op": "status"})']) {
+			const verdict = await run("py", code);
+			expect(verdict?.block).toBe(true);
+			expect(verdict?.reason).toContain("`subagent_swarm` tool");
+			expect(verdict?.reason).not.toContain("help://flow/eval");
+			expect(verdict?.reason).not.toContain("JavaScript eval cell");
+			expect(verdict?.reason.split("\n").slice(1)).toEqual(["help://subagent_swarm/brief"]);
+		}
+		const mixed = await run("py", 'h = agent("x")\nprint(await judge(s, q))');
+		expect(mixed?.reason).toContain("Make `judge()` calls from a JavaScript eval cell.");
+		expect(mixed?.reason.split("\n").slice(1)).toEqual(["help://subagent_swarm/brief", "help://eval/judge"]);
+	});
+
+	test("in direct mode the refusals still send subagent calls to the flow tool, word for word", async () => {
+		const run = guardedSession(DIRECT_MAIN);
+		expect((await run("js", 'const h = await agent("x");'))?.reason).toBe(
+			"This eval cell was not run: it calls `agent()` from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted; start them through the flow tool instead:\nhelp://flow/eval",
+		);
+		expect((await run("py", 'p = workpool("task:low")'))?.reason).toBe(
+			"This Python eval cell was not run: it calls `workpool()`. Python eval cells only compute and do not call models or the flow; make these calls from a JavaScript eval cell instead:\nhelp://flow/eval",
+		);
+	});
+
+	test("Python judge(), judge_batch() and completion() cells get the same help://eval/judge refusal in either mode", async () => {
+		const code = "h = completion('x')\nb = judge_batch(states, q)\nprint(await judge(s, q))";
+		const expected =
+			"This Python eval cell was not run: it calls `judge()`, `judge_batch()` and `completion()`. Python eval cells only compute and do not call models or the flow; make these calls from a JavaScript eval cell instead:\nhelp://eval/judge";
+		expect((await guardedSession(SWARM_MAIN)("py", code))?.reason).toBe(expected);
+		expect((await guardedSession(DIRECT_MAIN)("py", code))?.reason).toBe(expected);
+	});
+
+	test("a session with neither flow nor subagent_swarm is refused without pointing at a tool it lacks", async () => {
+		const verdict = await guardedSession(["read", "eval"])("js", 'await agent("x");');
+		expect(verdict?.reason).toContain("This session has no flow tool to start subagents through.");
+		expect(verdict?.reason).not.toContain("help://");
 	});
 });

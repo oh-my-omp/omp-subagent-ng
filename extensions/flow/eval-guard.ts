@@ -10,6 +10,7 @@ import { parseCommandArgs } from "@oh-my-pi/pi-coding-agent/utils/command-args";
 import { astMatch } from "@oh-my-pi/pi-natives";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
+import { SWARM_TOOL } from "../swarm/tools.ts";
 
 export type Refused = "agent" | "workpool" | "judge" | "judge_batch" | "completion" | "tool.flow";
 
@@ -22,7 +23,7 @@ const REFUSED: Readonly<Record<Language, readonly Refused[]>> = {
 	py: ["agent", "workpool", "judge", "judge_batch", "completion", "tool.flow"],
 };
 
-type Topic = "help://flow/eval" | "help://eval/judge";
+type Topic = "help://flow/eval" | "help://eval/judge" | "help://subagent_swarm/brief";
 
 const TOPICS: readonly Topic[] = ["help://flow/eval", "help://eval/judge"];
 
@@ -34,6 +35,24 @@ const TOPIC: Readonly<Record<Refused, Topic>> = {
 	judge_batch: "help://eval/judge",
 	completion: "help://eval/judge",
 };
+
+export type Delegator = "flow" | typeof SWARM_TOOL | "none";
+
+type FlowlessDelegator = Exclude<Delegator, "flow">;
+
+const FLOWLESS: Readonly<Record<FlowlessDelegator, { readonly sentence: string; readonly topics: readonly Topic[] }>> = {
+	[SWARM_TOOL]: {
+		sentence: `This session delegates in swarm mode, where the flow tool is not available: hand subagent work to an orchestrator with the \`${SWARM_TOOL}\` tool.`,
+		topics: ["help://subagent_swarm/brief"],
+	},
+	none: { sentence: "This session has no flow tool to start subagents through.", topics: [] },
+};
+
+export function delegatorOf(activeTools: readonly string[]): Delegator {
+	if (activeTools.includes("flow")) return "flow";
+	if (activeTools.includes(SWARM_TOOL)) return SWARM_TOOL;
+	return "none";
+}
 
 export type Script = { readonly path: string; readonly code: string };
 
@@ -243,7 +262,32 @@ const listed = (names: readonly Refused[]): string => {
 	return shown.length < 3 ? shown.join(" and ") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 };
 
-export function refusal(language: Language, names: readonly Refused[]): string {
+function flowlessRefusal(language: Language, names: readonly Refused[], delegator: FlowlessDelegator): string {
+	const { sentence, topics } = FLOWLESS[delegator];
+	switch (language) {
+		case "js":
+			return [
+				`This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted. ${sentence}`,
+				...topics,
+			].join("\n");
+		case "py": {
+			const lead = `This Python eval cell was not run: it calls ${listed(names)}. Python eval cells only compute and do not call models or start subagents. ${sentence}`;
+			const models = names.filter((name) => TOPIC[name] === "help://eval/judge");
+			return models.length === 0
+				? [lead, ...topics].join("\n")
+				: [`${lead} Make ${listed(models)} calls from a JavaScript eval cell.`, ...topics, "help://eval/judge"].join("\n");
+		}
+		default: {
+			const unreachable: never = language;
+			return unreachable;
+		}
+	}
+}
+
+export function refusal(language: Language, names: readonly Refused[], delegator: Delegator): string {
+	if (delegator !== "flow" && names.some((name) => TOPIC[name] === "help://flow/eval")) {
+		return flowlessRefusal(language, names, delegator);
+	}
 	switch (language) {
 		case "js":
 			return [
@@ -262,12 +306,12 @@ export function refusal(language: Language, names: readonly Refused[]): string {
 	}
 }
 
-export async function inspectEval(toolName: string, input: unknown, load: Load): Promise<string | null> {
+export async function inspectEval(toolName: string, input: unknown, load: Load, delegator: Delegator): Promise<string | null> {
 	if (toolName !== "eval") return null;
 	const cell = cellSchema.safeParse(input);
 	if (!cell.success) return null;
 	const names = await refusedCalls(cell.data.language, cell.data.code, load);
-	return names.length === 0 ? null : refusal(cell.data.language, names);
+	return names.length === 0 ? null : refusal(cell.data.language, names, delegator);
 }
 
 function resolveContext(ctx: ExtensionContext): ResolveContext {
@@ -314,7 +358,7 @@ const loader =
 export function registerEvalGuard(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		try {
-			const reason = await inspectEval(event.toolName, event.input, loader(ctx));
+			const reason = await inspectEval(event.toolName, event.input, loader(ctx), delegatorOf(pi.getActiveTools()));
 			return reason === null ? undefined : { block: true, reason };
 		} catch (error) {
 			pi.logger.warn("flow: the eval guard skipped a cell", { error: errorText(error) });
