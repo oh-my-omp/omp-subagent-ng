@@ -97,7 +97,11 @@ export async function completeRoleChain(
 						failures.push(`${modelLabel(model)}: ${reply.errorMessage ?? "error"}`);
 						continue;
 					case "aborted":
-						if (budget.kind === "whole") return { kind: "aborted" };
+						if (budget.kind === "whole") {
+							return signal.reason instanceof DOMException && signal.reason.name === "TimeoutError"
+								? { kind: "deadline" }
+								: { kind: "aborted" };
+						}
 						if (signal.aborted || (isLast && attempt.aborted)) return { kind: "deadline" };
 						failures.push(`${modelLabel(model)}: attempt timeout`);
 						continue;

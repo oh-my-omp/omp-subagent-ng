@@ -135,6 +135,24 @@ describe("completeRoleChain whole budget", () => {
 		expect(seen.map((call) => call.id)).toEqual(["a"]);
 	});
 
+	test("a caller signal that timed out ends the pass as deadline", async () => {
+		outcomes.set("a", "hang");
+		const signal = AbortSignal.timeout(50);
+		const reply = await completeRoleChain(ctx, ["default"], "sys", "p", EFFORT, signal, { kind: "whole" }, ACCEPT_ALL);
+		expect(signal.reason).toBeInstanceOf(DOMException);
+		expect(reply).toEqual({ kind: "deadline" });
+		expect(seen.map((call) => call.id)).toEqual(["a"]);
+	});
+
+	test("an external abort of the caller signal ends the pass as aborted", async () => {
+		outcomes.set("a", "hang");
+		const controller = new AbortController();
+		setTimeout(() => controller.abort(), 20);
+		const reply = await completeRoleChain(ctx, ["default"], "sys", "p", EFFORT, controller.signal, { kind: "whole" }, ACCEPT_ALL);
+		expect(reply).toEqual({ kind: "aborted" });
+		expect(seen.map((call) => call.id)).toEqual(["a"]);
+	});
+
 	test("an error reply records a failure line and moves on", async () => {
 		outcomes.set("a", "error");
 		const reply = await completeRoleChain(
