@@ -48,9 +48,11 @@
 		}
 	},
 	"scripts": {
-		"check": "biome check . && tsc --noEmit",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"check": "bun run lint && bun run typecheck",
 		"format": "biome check --write .",
-		"test": "bun test --isolate"
+		"test": "bun test"
 	},
 	"peerDependencies": {
 		"@oh-my-pi/omptype": "*",
@@ -58,6 +60,7 @@
 		"@oh-my-pi/pi-ai": "*",
 		"@oh-my-pi/pi-catalog": "*",
 		"@oh-my-pi/pi-coding-agent": "*",
+		"@oh-my-pi/pi-natives": "*",
 		"@oh-my-pi/pi-tui": "*",
 		"@oh-my-pi/pi-utils": "*"
 	},
@@ -68,6 +71,7 @@
 		"@oh-my-pi/pi-ai": "latest",
 		"@oh-my-pi/pi-catalog": "latest",
 		"@oh-my-pi/pi-coding-agent": "latest",
+		"@oh-my-pi/pi-natives": "latest",
 		"@oh-my-pi/pi-tui": "latest",
 		"@oh-my-pi/pi-utils": "latest",
 		"@types/bun": "latest",
