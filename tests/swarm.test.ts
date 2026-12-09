@@ -323,6 +323,7 @@ describe("multi-orchestrator conflict probe", () => {
 			{
 				asyncJobManager: {
 					getJob: () => ({ status: "running" }),
+					getRunningJobs: () => [{ id: "OrchHung", type: "task", agentId: "OrchHung", ownerId: "Main", status: "running" }],
 					cancel: (id: string) => {
 						cancelled.push(id);
 						return true;
@@ -407,6 +408,7 @@ describe("typed swarm_message", () => {
 			sessionManager: { getSessionFile: () => undefined },
 			asyncJobManager: {
 				getJob: (id: string) => ({ status: id === "OrchLive" ? "running" : "completed" }),
+				getRunningJobs: () => [{ id: "OrchLive", type: "task", agentId: "OrchLive", ownerId: "Main", status: "running" }],
 				cancel: (id: string) => {
 					cancelled.push(id);
 					return true;

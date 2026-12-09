@@ -7,6 +7,7 @@ import { errorText } from "../_shared/errors.ts";
 import { isOrchestratorRef } from "../_shared/orchestrator.ts";
 import { completeRoleChain } from "../_shared/role-chain.ts";
 import { type Brief, briefSummary } from "./brief.ts";
+import { stopOrchestrator } from "./stop.ts";
 
 export const PROBE_TIMEOUT_MS = 25_000;
 const BOOT_GRACE_MS = 12_000;
@@ -232,18 +233,6 @@ async function probeOneOrchestrator(
 	}
 }
 
-export async function killDeadOrchestrator(
-	parent: Pick<AgentSession, "asyncJobManager">,
-	ref: AgentRef,
-	briefs: Map<string, Brief> | undefined,
-): Promise<void> {
-	briefs?.delete(ref.id);
-	parent.asyncJobManager?.cancel(ref.id);
-	try {
-		await ref.session?.abort({ reason: "swarm conflict probe timed out or failed; treated as dead" });
-	} catch {}
-}
-
 export async function evaluateOrchestratorConflicts(
 	ctx: ExtensionContext,
 	parent: Pick<AgentSession, "asyncJobManager">,
@@ -274,7 +263,7 @@ export async function evaluateOrchestratorConflicts(
 				related.push(verdict);
 				break;
 			case "dead":
-				await killDeadOrchestrator(parent, target.ref, briefs);
+				await stopOrchestrator(parent, target.ref.id, briefs, registry);
 				killed.push(verdict);
 				break;
 			default: {
