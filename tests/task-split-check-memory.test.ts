@@ -14,9 +14,13 @@ const prompts: string[] = [];
 const seenRoles: (readonly string[])[] = [];
 
 mock.module("../extensions/_shared/role-chain.ts", () => ({
-	completeRoleChain: async (
+	resolveRoles: (_ctx: unknown, roles: readonly string[]) => {
+		seenRoles.push(roles);
+		return { kind: "resolved", purpose: roles[0] ?? "", models: chain };
+	},
+	completeResolvedRoles: async (
 		_ctx: unknown,
-		roles: readonly string[],
+		_roles: unknown,
 		_systemPrompt: string,
 		prompt: string,
 		_effort: unknown,
@@ -26,7 +30,6 @@ mock.module("../extensions/_shared/role-chain.ts", () => ({
 	) => {
 		judgeCalls += 1;
 		prompts.push(prompt);
-		seenRoles.push(roles);
 		for (const [fragment, line] of answers) {
 			if (prompt.includes(fragment)) {
 				return {

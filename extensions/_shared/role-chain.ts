@@ -26,9 +26,34 @@ export type RoleChainReply =
 
 export type AttemptBudget = { readonly kind: "whole" } | { readonly kind: "split"; readonly deadlineAt: number };
 
+export type ResolvedRoles =
+	| { readonly kind: "resolved"; readonly purpose: string; readonly models: readonly RoleModel[] }
+	| { readonly kind: "unresolved"; readonly error: unknown };
+
+export function resolveRoles(ctx: ExtensionContext, roles: readonly string[]): ResolvedRoles {
+	try {
+		return { kind: "resolved", purpose: roleName(roles[0] ?? ""), models: roleModels(ctx, roles) };
+	} catch (error) {
+		return { kind: "unresolved", error };
+	}
+}
+
 export async function completeRoleChain(
 	ctx: ExtensionContext,
 	roles: readonly string[],
+	systemPrompt: string,
+	prompt: string,
+	effort: (typeof THINKING_EFFORTS)[number],
+	signal: AbortSignal,
+	budget: AttemptBudget,
+	accepts: (stopReason: AnswerStopReason) => boolean,
+): Promise<RoleChainReply> {
+	return completeResolvedRoles(ctx, resolveRoles(ctx, roles), systemPrompt, prompt, effort, signal, budget, accepts);
+}
+
+export async function completeResolvedRoles(
+	ctx: ExtensionContext,
+	roles: ResolvedRoles,
 	systemPrompt: string,
 	prompt: string,
 	effort: (typeof THINKING_EFFORTS)[number],
@@ -40,9 +65,9 @@ export async function completeRoleChain(
 	try {
 		const session = callerSession(ctx);
 		if (session === undefined) throw new Error("role chain: current OMP session is not registered");
-		const models = roleModels(ctx, roles);
+		if (roles.kind === "unresolved") return signal.aborted ? { kind: "deadline" } : { kind: "error", error: roles.error };
+		const { purpose, models } = roles;
 		if (models.length === 0) return { kind: "no-model" };
-		const purpose = roleName(roles[0] ?? "");
 		const registry = session.modelRegistry;
 		const sessionId = session.sessionId;
 		const telemetry = resolveTelemetry(session.agent.telemetry, sessionId);
