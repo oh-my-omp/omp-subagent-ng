@@ -90,11 +90,11 @@ function descendsFrom(registry: AgentRegistryApi, ref: AgentRef, rootId: string)
 	return false;
 }
 
-function liveSubagents(rootId: string, rootFile: string | undefined): Subagent[] {
+function inFlightSubagents(rootId: string, rootFile: string | undefined): Subagent[] {
 	const registry = AgentRegistry.global();
 	return registry.list().flatMap((ref) => {
 		const session = ref.session;
-		if (ref.kind !== "sub" || (ref.status !== "running" && ref.status !== "idle")) return [];
+		if (ref.kind !== "sub" || !registry.isRunning(ref)) return [];
 		if (session === null || !isAgentViewSession(session) || !descendsFrom(registry, ref, rootId)) return [];
 		if (rootFile !== undefined && (ref.sessionFile === null || !sessionFileBelongsToRoot(ref.sessionFile, rootFile))) return [];
 		return [
@@ -104,7 +104,6 @@ function liveSubagents(rootId: string, rootFile: string | undefined): Subagent[]
 					(
 						await session.runEphemeralTurn({
 							promptText: QUESTION,
-							tools: false,
 							minimizeEffort: true,
 							purpose: "subagent-progress",
 							signal,
@@ -169,7 +168,7 @@ export function registerSubagentProgress(pi: ExtensionAPI, warn: (message: strin
 				"`omp-subagent-ng` (`<subagent-progress>`) confirms zero in-flight subagents at compaction — NEVER report historical prefix subagents as still running or write subagent status rosters/tables.",
 			captureState(compactCtx) {
 				const extCtx = compactCtx.extensionCtx;
-				const subagents = extCtx ? liveSubagents(extCtx.agent.id, extCtx.sessionManager.getSessionFile()) : [];
+				const subagents = extCtx ? inFlightSubagents(extCtx.agent.id, extCtx.sessionManager.getSessionFile()) : [];
 				const running = extCtx ? stateOf(extCtx.sessionManager).running : undefined;
 				if (subagents.length === 0 && running === undefined) return null;
 				return {
@@ -188,7 +187,7 @@ export function registerSubagentProgress(pi: ExtensionAPI, warn: (message: strin
 	pi.on("session.compacting", (_event, ctx) => {
 		const state = stateOf(ctx.sessionManager);
 		state.running?.stop();
-		const subagents = liveSubagents(ctx.agent.id, ctx.sessionManager.getSessionFile());
+		const subagents = inFlightSubagents(ctx.agent.id, ctx.sessionManager.getSessionFile());
 		if (subagents.length === 0) return undefined;
 		const inquiry = startInquiry(
 			subagents.map((subagent) => ({
