@@ -10,7 +10,7 @@ import { parseCommandArgs } from "@oh-my-pi/pi-coding-agent/utils/command-args";
 import { astMatch } from "@oh-my-pi/pi-natives";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
-import { SWARM_TOOL } from "../swarm/tools.ts";
+import { SWARM_TOOL } from "../_shared/orchestrator.ts";
 
 export type Refused = "agent" | "workpool" | "judge" | "judge_batch" | "completion" | "tool.flow";
 
