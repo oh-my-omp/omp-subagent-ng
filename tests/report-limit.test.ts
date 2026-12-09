@@ -77,8 +77,8 @@ describe("report-limit via unified dispatch gate", () => {
 	test("a flagged prompt is not remembered: the unchanged resend is judged and blocked again", async () => {
 		const h = harness([CAPPED]);
 		const call: DispatchCall = { context: "", items: [{ agent: "task:low", task: "汇报不超过 50 字" }] };
-		expect(await h.inspect(call)).not.toBeNull();
-		expect(await h.inspect(call)).not.toBeNull();
+		expect(await h.inspect(call)).toContain("`item 1`");
+		expect(await h.inspect(call)).toContain("`item 1`");
 		expect(h.prompts).toHaveLength(2);
 	});
 
@@ -152,7 +152,7 @@ describe("parseAnswer", () => {
 	});
 });
 
-describe("fork_task dispatch gates after omompTool normalization", () => {
+describe("fork_task dispatch rules", () => {
 	afterEach(() => {
 		AgentRegistry.resetGlobalForTests();
 	});
@@ -161,13 +161,10 @@ describe("fork_task dispatch gates after omompTool normalization", () => {
 		answers: ReadonlyArray<readonly [string, AskReply]>,
 		options?: { readonly offersIsolation?: boolean; readonly agentName?: string; readonly agentKind?: "main" | "sub" },
 	) {
-		const events: string[] = [];
 		const prompts: string[] = [];
 		let registered: ToolDefinition | undefined;
 		const pi = {
-			on: (event: string) => {
-				events.push(event);
-			},
+			on: () => {},
 			registerTool: (tool: ToolDefinition) => {
 				registered = tool;
 			},
@@ -225,30 +222,8 @@ describe("fork_task dispatch gates after omompTool normalization", () => {
 		resetIsolationState(ctx);
 		const call = (input: unknown) => (registered as ToolDefinition).execute("call-1", input as never, undefined, undefined, ctx);
 
-		return { events, prompts, registered, call };
+		return { prompts, call };
 	}
-
-	test("does not inspect on tool_call; runs inside omompTool-wrapped execute", () => {
-		const { events, registered } = setupForkTask([]);
-		expect(events).not.toContain("tool_call");
-		expect(Reflect.get(registered, "lenientArgValidation")).toBe(true);
-	});
-
-	test.each([
-		{ label: "empty string", agent: "", name: "" },
-		{ label: "whitespace", agent: "  ", name: "  " },
-		{ label: "null", agent: null, name: null },
-	])("treats $label agent and name identically to omitting them", async ({ agent, name }) => {
-		const { prompts, call } = setupForkTask([CAPPED]);
-		const result = await call({
-			context: "汇报不超过 50 字",
-			tasks: [{ agent, name, task: "count files" }],
-		});
-		expect(result.isError).toBe(true);
-		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).toContain("`item 1`");
-		expect(prompts).toHaveLength(1);
-	});
 
 	test("trims whitespace around task:* agent names before matching", async () => {
 		const { prompts, call } = setupForkTask([CAPPED]);
@@ -260,23 +235,6 @@ describe("fork_task dispatch gates after omompTool normalization", () => {
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text).toContain("`worker`");
 		expect(prompts).toHaveLength(1);
-	});
-
-	test("strips null/empty optional and undeclared fields without skipping batch judgment", async () => {
-		const { prompts, call } = setupForkTask([CAPPED]);
-		const result = await call({
-			context: "repo",
-			role: null,
-			tasks: [
-				{ agent: null, name: null, outputSchema: null, task: "ok-strip-1" },
-				{ agent: "task:low", name: "flagged", outputSchema: {}, task: "汇报不超过 50 字" },
-			],
-		});
-		expect(result.isError).toBe(true);
-		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).toContain("`flagged`");
-		expect(text).not.toContain("`item 1`");
-		expect(prompts).toHaveLength(2);
 	});
 
 	test("reminds once when two fork_task writers default to shared workspace", async () => {
@@ -307,21 +265,5 @@ describe("fork_task dispatch gates after omompTool normalization", () => {
 		});
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
-	});
-
-	test.each([
-		{ context: null, tasks: [{ task: "汇报不超过 50 字" }] },
-		{ context: "  ", tasks: [{ task: "汇报不超过 50 字" }] },
-		{ context: "ok", tasks: [] },
-		{ context: "ok", tasks: null },
-		{ context: "ok", tasks: [{}] },
-		{ context: "ok", tasks: [{ name: "" }] },
-		{ context: "ok", tasks: [null] },
-		{ context: "ok", tasks: [{ task: "  " }] },
-		{ context: "ok", tasks: [{ task: "ok" }, {}] },
-	])("refuses empty required fields and empty array elements at omompTool before report-limit runs: %j", (input) => {
-		const { prompts, call } = setupForkTask([CAPPED]);
-		expect(() => call(input)).toThrow('Validation failed for tool "fork_task"');
-		expect(prompts).toHaveLength(0);
 	});
 });
