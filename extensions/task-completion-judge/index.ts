@@ -292,6 +292,9 @@ const beforeDeadline = async <T>(work: Promise<T>, signal: AbortSignal): Promise
 
 type Outcome = { block: true; reason: string } | undefined;
 
+const passesWithoutReview = (round: OpenRound, todo: ReviewTodo): boolean =>
+	round.bounced && (round.todoPrompted || todo.openItems.length === 0);
+
 const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo): Decision => {
 	switch (verdict.kind) {
 		case "unknown":
@@ -377,6 +380,16 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 		const todo = todoOrEmpty(readTodos(pi.events, ctx.agent.id), (error) => {
 			pi.logger.warn("task-completion-judge continuing without todo state", { agentName, error });
 		});
+		if (passesWithoutReview(round, todo)) {
+			pi.logger.info("task-completion-judge passed a yield it already bounced without another review", {
+				agent,
+				agentName,
+				todoPrompted: round.todoPrompted,
+				openItems: todo.openItems.length,
+			});
+			rounds.set(sessionFile, SETTLED);
+			return undefined;
+		}
 		const submission =
 			call.kind === "text"
 				? truncate(textOf(transcript.calls.find((record) => record.id === toolCallId)?.message.content ?? []), SUBMISSION_CHAR_LIMIT)

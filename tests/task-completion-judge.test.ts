@@ -4,6 +4,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
 
 let judgeReply = "DONE\nAll verified.";
+let declared = true;
 const seenRoles: (readonly string[])[] = [];
 const seenPrompts: string[] = [];
 
@@ -22,7 +23,7 @@ mock.module("../extensions/_shared/role-chain.ts", () => ({
 }));
 
 mock.module("../extensions/_shared/agent-definition.ts", () => ({
-	declaresFlag: () => Promise.resolve(true),
+	declaresFlag: () => Promise.resolve(declared),
 }));
 
 const { default: taskCompletionJudge } = await import("../extensions/task-completion-judge/index.ts");
@@ -35,6 +36,16 @@ type ToolCallHandler = (
 type ToolOutput = { readonly name: string; readonly args: Record<string, string>; readonly text: string };
 
 const EDIT_OUTPUT: readonly ToolOutput[] = [{ name: "edit", args: { path: "src/x.ts" }, text: "edited" }];
+
+const todoWith = (openItems: readonly { phase: string; title: string; explanation: string | null }[]) => ({
+	mode: "reply" as const,
+	value: {
+		kind: "ok",
+		goal: null,
+		openItems,
+		counts: { pending: openItems.length, in_progress: 0, completed: 1, abandoned: 0 },
+	},
+});
 
 function setup(
 	todoResponse?: { readonly mode: "none" } | { readonly mode: "reply"; readonly value: unknown },
@@ -107,6 +118,7 @@ function setup(
 describe("task-completion-judge", () => {
 	beforeEach(() => {
 		judgeReply = "DONE\nAll verified.";
+		declared = true;
 		seenRoles.length = 0;
 		seenPrompts.length = 0;
 	});
@@ -212,5 +224,71 @@ describe("task-completion-judge", () => {
 
 		const second = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "done" } } }, ctx);
 		expect(second).toBeUndefined();
+	});
+
+	test("a terminal yield after a NOT_DONE bounce passes without another judge call when no todo item is open", async () => {
+		judgeReply = "NOT_DONE\nTests were not run.";
+		const { toolCall, ctx } = setup(todoWith([]));
+		const first = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
+		expect(first?.block).toBe(true);
+
+		const second = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "done again" } } }, ctx);
+		const third = await toolCall({ toolName: "yield", toolCallId: "y-3", input: { data: { report: "done once more" } } }, ctx);
+		expect(second).toBeUndefined();
+		expect(third).toBeUndefined();
+		expect(seenPrompts).toHaveLength(1);
+	});
+
+	test("a terminal yield after a NOT_DONE bounce that followed the todo reminder passes without another judge call", async () => {
+		const { toolCall, ctx } = setup(todoWith([{ phase: "Verify", title: "Run bun test", explanation: null }]));
+		judgeReply = "DONE\nAll code changes verified.";
+		const reminded = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
+		expect(reminded?.reason).toContain("Verify: Run bun test");
+		judgeReply = "NOT_DONE\nTests were not run.";
+		const bounced = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "done" } } }, ctx);
+		expect(bounced?.reason).toContain("Tests were not run.");
+
+		const third = await toolCall({ toolName: "yield", toolCallId: "y-3", input: { data: { report: "done" } } }, ctx);
+		expect(third).toBeUndefined();
+		expect(seenPrompts).toHaveLength(2);
+	});
+
+	test("a yield after a NOT_DONE bounce is still judged while an open todo item was never reminded", async () => {
+		const openTodo = todoWith([{ phase: "Verify", title: "Run bun test", explanation: null }]);
+		judgeReply = "NOT_DONE\nTests were not run.";
+		const reminded = setup(openTodo);
+		expect((await reminded.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, reminded.ctx))?.block).toBe(
+			true,
+		);
+		judgeReply = "DONE\nAll code changes verified.";
+		const reminder = await reminded.toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "x" } } }, reminded.ctx);
+		expect(reminder?.block).toBe(true);
+		expect(reminder?.reason).toContain("Verify: Run bun test");
+		expect(seenPrompts).toHaveLength(2);
+
+		seenPrompts.length = 0;
+		judgeReply = "NOT_DONE\nTests were not run.";
+		const passed = setup(openTodo);
+		expect((await passed.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, passed.ctx))?.block).toBe(
+			true,
+		);
+		expect(await passed.toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "x" } } }, passed.ctx)).toBeUndefined();
+		expect(await passed.toolCall({ toolName: "yield", toolCallId: "y-3", input: { data: { report: "x" } } }, passed.ctx)).toBeUndefined();
+		expect(seenPrompts).toHaveLength(2);
+	});
+
+	test("non-terminal yields and agents that do not declare completionJudge pass without a judge call", async () => {
+		judgeReply = "NOT_DONE\nTests were not run.";
+		const { toolCall, ctx } = setup({ mode: "none" });
+		expect(
+			await toolCall({ toolName: "yield", toolCallId: "y-1", input: { type: ["findings"], data: { findings: "x" } } }, ctx),
+		).toBeUndefined();
+		expect(
+			await toolCall({ toolName: "yield", toolCallId: "y-2", input: { error: "blocked on missing credentials" } }, ctx),
+		).toBeUndefined();
+
+		declared = false;
+		expect(await toolCall({ toolName: "yield", toolCallId: "y-3", input: { data: { report: "done" } } }, ctx)).toBeUndefined();
+		expect(seenPrompts).toEqual([]);
 	});
 });
