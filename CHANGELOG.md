@@ -9,6 +9,7 @@
 ### Fixed
 
 - Compaction asks only subagents whose run is still open for `<subagent-progress>`: subagents and grandchildren that already yielded and only wait to be disposed are no longer asked or injected, and the side question keeps the subagent's tool definitions so it reads its warm prompt cache instead of rewriting it ([#110](https://github.com/oh-my-omp/omp-subagent-ng/issues/110))
+- A role-chain call on a whole budget whose model reply was cut by the caller's timeout signal now ends as `deadline` instead of `aborted`, so `task-completion-judge` logs its 25 s timeouts as `why: "deadline"` and keeps `why: "aborted"` for external cancellation ([#113](https://github.com/oh-my-omp/omp-subagent-ng/issues/113))
 
 ## [0.7.4] - 2026-12-08
 
