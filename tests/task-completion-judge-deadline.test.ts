@@ -136,16 +136,30 @@ describe("task-completion-judge deadline", () => {
 	});
 
 	test("the deadline aborts the judge request it shares the budget with, and a late reply leaves no verdict or bounce behind", async () => {
-		declaration.resolve(true);
 		const { yieldCall, verdicts } = setup();
 		const first = yieldCall("y-1");
+
+		const lookupElapsedMs = 20_000;
+		vi.advanceTimersByTime(lookupElapsedMs);
+		await flush();
+		expect(first.settled()).toBe(false);
+		expect(judgeCalls).toEqual([]);
+
+		declaration.resolve(true);
 		await flush();
 		expect(judgeCalls).toHaveLength(1);
-
-		vi.advanceTimersByTime(DEADLINE_MS);
-		await flush();
-		expect(await first.promise).toBeUndefined();
 		const signal = judgeCalls[0]?.signal;
+		expect(signal?.aborted).toBe(false);
+
+		vi.advanceTimersByTime(DEADLINE_MS - lookupElapsedMs - 1);
+		await flush();
+		expect(first.settled()).toBe(false);
+		expect(signal?.aborted).toBe(false);
+
+		vi.advanceTimersByTime(1);
+		await flush();
+		expect(first.settled()).toBe(true);
+		expect(await first.promise).toBeUndefined();
 		expect(signal?.aborted).toBe(true);
 		expect(signal?.reason).toBeInstanceOf(DOMException);
 		expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
