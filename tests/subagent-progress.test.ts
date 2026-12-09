@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import type { AgentSessionHandle, AgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import {
 	finishInquiry,
 	GRACE_MS,
@@ -253,6 +253,7 @@ describe("registerSubagentProgress compact handoff", () => {
 
 		const mockSession = {
 			activeToolExecutionUpdates: () => [],
+			runStartedAt: Date.now(),
 			runEphemeralTurn: async () => ({ replyText: "working" }),
 		} as unknown as AgentSessionHandle;
 
@@ -284,5 +285,122 @@ describe("registerSubagentProgress compact handoff", () => {
 		expect(handoff?.claim).toContain("Worker-1");
 		expect(handoff?.claim).toContain("<subagent-progress>");
 		expect(handoff?.injection).toEqual({ source: PROGRESS_TYPE, delivery: "plugin-managed" });
+	});
+});
+
+type EphemeralTurn = Parameters<AgentViewSession["runEphemeralTurn"]>[0];
+type Asked = { readonly id: string; readonly options: EphemeralTurn };
+type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+
+describe("registerSubagentProgress asks only in-flight subagents", () => {
+	afterEach(() => {
+		AgentRegistry.resetGlobalForTests();
+	});
+
+	function harness() {
+		const handlers = new Map<string, Handler>();
+		const appended: string[] = [];
+		const pi = {
+			on: (event: string, handler: Handler) => handlers.set(event, handler),
+			appendEntry: (customType: string) => appended.push(customType),
+			events: {},
+			logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+		} as unknown as ExtensionAPI;
+		registerSubagentProgress(pi, () => {});
+		const asked: Asked[] = [];
+		const sessionManager = { getSessionFile: () => undefined, getBranch: () => [] };
+		const ctx = { agent: { id: "root-agent" }, sessionManager } as unknown as ExtensionContext;
+		const fire = (event: string, payload: unknown): unknown => {
+			const handler = handlers.get(event);
+			if (handler === undefined) throw new Error(`no ${event} handler`);
+			return handler(payload, ctx);
+		};
+		const register = (id: string, parentId: string, state: "running" | "yielded") => {
+			const session = {
+				activeToolExecutionUpdates: () => [],
+				runStartedAt: state === "running" ? Date.now() : undefined,
+				runEphemeralTurn: async (options: EphemeralTurn) => {
+					asked.push({ id, options });
+					return { replyText: `${id} is still working` };
+				},
+			} as unknown as AgentSessionHandle;
+			const at = Date.now();
+			AgentRegistry.global().register({
+				id,
+				displayName: id,
+				kind: "sub",
+				parentId,
+				status: state === "running" ? "running" : "idle",
+				session,
+				sessionFile: null,
+				lifecycle: state === "running" ? undefined : { responseAt: at, acceptedAt: at, terminalAt: at },
+			});
+		};
+		const compact = async (): Promise<AgentMessage[] | undefined> => {
+			const timestamp = new Date().toISOString();
+			fire("session_compact", { fromExtension: false, compactionEntry: { id: "compaction-1", timestamp } });
+			const summary: AgentMessage = { role: "compactionSummary", summary: "s", tokensBefore: 10, timestamp: Date.parse(timestamp) };
+			const result = (await fire("context", { messages: [summary, { role: "user", content: "next", timestamp: 2 }] })) as
+				| { messages: AgentMessage[] }
+				| undefined;
+			return result?.messages;
+		};
+		return { asked, appended, fire, register, compact };
+	}
+
+	test("a compaction asks running subagents and their running children, never the yielded ones waiting for disposal", async () => {
+		const { asked, appended, fire, register, compact } = harness();
+		register("Busy", "root-agent", "running");
+		register("Busy.Child", "Busy", "running");
+		register("Done", "root-agent", "yielded");
+		register("Done.Child", "Done", "yielded");
+
+		fire("session.compacting", {});
+		expect(asked.map((entry) => entry.id)).toEqual(["Busy", "Busy.Child"]);
+
+		const messages = await compact();
+		expect(appended).toEqual([PROGRESS_TYPE]);
+		const block = messages?.find((message) => message.role === "custom" && message.customType === PROGRESS_TYPE);
+		const text = block?.role === "custom" && typeof block.content === "string" ? block.content : "";
+		expect(text).toContain("### Busy\nBusy is still working");
+		expect(text).toContain("### Busy.Child\nBusy.Child is still working");
+		expect(text).not.toContain("Done");
+	});
+
+	test("the progress question keeps the subagent's tool definitions so its prompt cache prefix stays intact", () => {
+		const { asked, fire, register } = harness();
+		register("Busy", "root-agent", "running");
+
+		fire("session.compacting", {});
+		expect(asked).toHaveLength(1);
+		const options = asked[0]?.options;
+		expect(options).toMatchObject({ purpose: "subagent-progress", minimizeEffort: true });
+		expect(options !== undefined && Object.hasOwn(options, "tools")).toBe(false);
+	});
+
+	test("with every subagent and grandchild yielded, compaction asks nobody, records nothing and injects nothing", async () => {
+		const { asked, appended, fire, register, compact } = harness();
+		register("Done", "root-agent", "yielded");
+		register("Done.Child", "Done", "yielded");
+
+		const snapshot = getSharedCompactCoordinator().prepareSnapshot(
+			{
+				cwd: "/repo",
+				branchEntries: [],
+				messagesToSummarize: [],
+				extensionCtx: {
+					agent: { id: "root-agent" },
+					sessionManager: { getSessionFile: () => undefined },
+				} as unknown as ExtensionContext,
+			},
+			EMPTY_PRUNE_REPORT,
+		);
+		expect(snapshot.inactiveStatefulPluginIds).toContain("omp-subagent-ng");
+		expect(snapshot.activeHandoffs.some((handoff) => handoff.pluginId === "omp-subagent-ng")).toBe(false);
+
+		fire("session.compacting", {});
+		expect(asked).toEqual([]);
+		expect(await compact()).toBeUndefined();
+		expect(appended).toEqual([]);
 	});
 });

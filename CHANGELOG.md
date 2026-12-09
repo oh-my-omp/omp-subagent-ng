@@ -6,6 +6,10 @@
 
 - Updated the shared copy of `context-delta.ts` to oh-my-omp/shared@488ca92.
 
+### Fixed
+
+- Compaction asks only subagents whose run is still open for `<subagent-progress>`: subagents and grandchildren that already yielded and only wait to be disposed are no longer asked or injected, and the side question keeps the subagent's tool definitions so it reads its warm prompt cache instead of rewriting it ([#110](https://github.com/oh-my-omp/omp-subagent-ng/issues/110))
+
 ## [0.7.4] - 2026-12-08
 
 ### Changed
