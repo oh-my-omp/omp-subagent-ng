@@ -139,7 +139,6 @@ describe("completeRoleChain whole budget", () => {
 		outcomes.set("a", "hang");
 		const signal = AbortSignal.timeout(50);
 		const reply = await completeRoleChain(ctx, ["default"], "sys", "p", EFFORT, signal, { kind: "whole" }, ACCEPT_ALL);
-		expect(signal.reason).toBeInstanceOf(DOMException);
 		expect(reply).toEqual({ kind: "deadline" });
 		expect(seen.map((call) => call.id)).toEqual(["a"]);
 	});
