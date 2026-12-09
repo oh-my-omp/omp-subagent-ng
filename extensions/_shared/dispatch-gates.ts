@@ -106,9 +106,11 @@ export type Verdict =
 
 type Memory = "pass-repeats" | "skip-clear";
 
+export type DeclaresFlag = (ctx: ExtensionContext, agent: string, key: string) => Promise<boolean>;
+
 type Check = {
 	readonly id: string;
-	readonly covers: (ctx: ExtensionContext, agent: string | undefined) => Promise<boolean>;
+	readonly covers: (ctx: ExtensionContext, agent: string | undefined, declares: DeclaresFlag) => Promise<boolean>;
 	readonly question: string;
 	readonly memory: Memory;
 	readonly reason: (labels: string) => string;
@@ -119,13 +121,15 @@ const cwdOf = (ctx: ExtensionContext): string => ctx.sessionManager?.getCwd?.() 
 const sessionIdOf = (ctx: ExtensionContext): string =>
 	ctx.sessionManager?.getSessionId?.() ?? callerSession(ctx)?.sessionId ?? ctx.agent.id;
 
+const hostDeclaresFlag: DeclaresFlag = (ctx, agent, key) => declaresFlag(callerSession(ctx), cwdOf(ctx), agent, key);
+
 const CHECKS: readonly Check[] = [
 	{
 		id: "split",
-		covers: (ctx, agent) => {
+		covers: (ctx, agent, declares) => {
 			const trimmed = agent?.trim();
 			return ctx.agent.name === ORCHESTRATOR_AGENT && trimmed !== undefined && trimmed !== ""
-				? declaresFlag(callerSession(ctx), cwdOf(ctx), trimmed, SPLIT_CHECK_KEY)
+				? declares(ctx, trimmed, SPLIT_CHECK_KEY)
 				: Promise.resolve(false);
 		},
 		question: [
@@ -234,6 +238,7 @@ export type DispatchJudgeOptions = {
 	readonly roles?: readonly string[];
 	readonly memory?: BoundedSet;
 	readonly ask?: DispatchAsk;
+	readonly declares?: DeclaresFlag;
 };
 
 export function createRoleAsk(log: DispatchLogger, logPrefix: string, roles: readonly string[] = DISPATCH_JUDGE_ROLES): DispatchAsk {
@@ -284,6 +289,7 @@ export type DispatchJudge = {
 export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudge {
 	const memory = options.memory ?? sharedMemory;
 	const ask = options.ask ?? createRoleAsk(options.log, options.logPrefix, options.roles);
+	const declares = options.declares ?? hostDeclaresFlag;
 
 	const judgeItem = async (
 		ctx: ExtensionContext,
@@ -327,7 +333,9 @@ export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudg
 			const judged: ItemVerdicts[] = (
 				await Promise.all(
 					call.items.map(async (item, index): Promise<ItemVerdicts | undefined> => {
-						const covered = (await Promise.all(CHECKS.map(async (check) => ((await check.covers(ctx, item.agent)) ? [check] : [])))).flat();
+						const covered = (
+							await Promise.all(CHECKS.map(async (check) => ((await check.covers(ctx, item.agent, declares)) ? [check] : [])))
+						).flat();
 						if (covered.length === 0) return undefined;
 						const trimmedName = item.name?.trim();
 						const label = `\`${trimmedName ? trimmedName : `item ${index + 1}`}\``;

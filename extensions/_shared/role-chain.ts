@@ -26,6 +26,10 @@ export type RoleChainReply =
 
 export type AttemptBudget = { readonly kind: "whole" } | { readonly kind: "split"; readonly deadlineAt: number };
 
+export type RoleChainPorts = { readonly complete: typeof instrumentedCompleteSimple };
+
+const HOST_PORTS: RoleChainPorts = { complete: instrumentedCompleteSimple };
+
 export type ResolvedRoles =
 	| { readonly kind: "resolved"; readonly purpose: string; readonly models: readonly RoleModel[] }
 	| { readonly kind: "unresolved"; readonly error: unknown };
@@ -60,6 +64,7 @@ export async function completeResolvedRoles(
 	signal: AbortSignal,
 	budget: AttemptBudget,
 	accepts: (stopReason: AnswerStopReason) => boolean,
+	ports: RoleChainPorts = HOST_PORTS,
 ): Promise<RoleChainReply> {
 	const failures: string[] = [];
 	try {
@@ -90,7 +95,7 @@ export async function completeResolvedRoles(
 				const apiKey = registry.resolver(model, sessionId);
 				// Must follow getApiKey: earlier metadata misses the session-sticky credential getApiKey records.
 				const metadata = session.agent.metadataForProvider(model.provider);
-				const reply = await instrumentedCompleteSimple(
+				const reply = await ports.complete(
 					model,
 					{
 						systemPrompt: [systemPrompt],

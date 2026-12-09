@@ -1,44 +1,21 @@
-import { afterEach, beforeEach, describe, expect, mock, test, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { type CompletionJudgePorts, installTaskCompletionJudge, type JudgeReply } from "../extensions/task-completion-judge/index.ts";
 
 type JudgeCall = { readonly signal: AbortSignal; readonly answer: (text: string) => void };
 
 const judgeCalls: JudgeCall[] = [];
 let declaration = Promise.withResolvers<boolean>();
 
-mock.module("../extensions/_shared/role-chain.ts", () => ({
-	completeRoleChain: (
-		_ctx: unknown,
-		_roles: readonly string[],
-		_systemPrompt: string,
-		_prompt: string,
-		_effort: string,
-		signal: AbortSignal,
-	) => {
-		const reply = Promise.withResolvers<unknown>();
-		judgeCalls.push({
-			signal,
-			answer: (text) =>
-				reply.resolve({
-					kind: "text",
-					text,
-					stopReason: "stop",
-					model: { role: "default", model: { provider: "p", id: "judge" }, level: undefined },
-					failures: [],
-				}),
-		});
+const ports: CompletionJudgePorts = {
+	complete: (_ctx, _roles, _prompt, signal) => {
+		const reply = Promise.withResolvers<JudgeReply>();
+		judgeCalls.push({ signal, answer: (text) => reply.resolve({ kind: "text", text }) });
 		return reply.promise;
 	},
-	resolveRoles: () => ({ kind: "resolved", purpose: "default", models: [] }),
-	completeResolvedRoles: async () => ({ kind: "no-model" }),
-}));
-
-mock.module("../extensions/_shared/agent-definition.ts", () => ({
-	declaresFlag: () => declaration.promise,
-}));
-
-const { default: taskCompletionJudge } = await import("../extensions/task-completion-judge/index.ts");
+	declaresJudge: () => declaration.promise,
+};
 
 const DEADLINE_MS = 25_000;
 
@@ -69,7 +46,7 @@ function setup() {
 		events: { emit: () => {} },
 		logger: { info: record, warn: record },
 	} as unknown as ExtensionAPI;
-	taskCompletionJudge(pi);
+	installTaskCompletionJudge(pi, ports);
 	if (!toolCall) throw new Error("task-completion-judge did not register a tool_call handler");
 
 	const sessionFile = `/tmp/completion-judge-deadline-${crypto.randomUUID()}.jsonl`;
