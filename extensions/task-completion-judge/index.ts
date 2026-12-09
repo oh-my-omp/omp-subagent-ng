@@ -273,6 +273,25 @@ const judge = async (ctx: ExtensionContext, prompt: string, signal: AbortSignal)
 	}
 };
 
+type Timed<T> = { readonly kind: "in_time"; readonly value: T } | { readonly kind: "past_deadline" };
+
+const PAST_DEADLINE: Timed<never> = { kind: "past_deadline" };
+const DEADLINE_VERDICT: Verdict = { kind: "unknown", why: "deadline" };
+
+const beforeDeadline = async <T>(work: Promise<T>, signal: AbortSignal): Promise<Timed<T>> => {
+	const expired = Promise.withResolvers<Timed<T>>();
+	const onAbort = () => expired.resolve(PAST_DEADLINE);
+	if (signal.aborted) onAbort();
+	else signal.addEventListener("abort", onAbort, { once: true });
+	try {
+		return await Promise.race([work.then((value): Timed<T> => ({ kind: "in_time", value })), expired.promise]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
+};
+
+type Outcome = { block: true; reason: string } | undefined;
+
 const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo): Decision => {
 	switch (verdict.kind) {
 		case "unknown":
@@ -314,6 +333,7 @@ const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo): Decision 
 
 export default function taskCompletionJudge(pi: ExtensionAPI): void {
 	const rounds = new Map<string, Round>();
+	const inFlight = new Map<string, Promise<Outcome>>();
 	registerCompactHandoff(
 		pi,
 		defineStatelessNoiseGuard({
@@ -324,26 +344,29 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 	);
 
 	const review = async (
+		sessionFile: string,
+		round: OpenRound,
 		toolCallId: string,
-		rawInput: unknown,
+		input: YieldInput,
+		call: Exclude<YieldCall, { kind: "not_terminal" }>,
 		ctx: ExtensionContext,
-	): Promise<{ block: true; reason: string } | undefined> => {
-		if (ctx.agent.kind !== "sub") return undefined;
-		const sessionFile = ctx.sessionManager.getSessionFile();
-		if (sessionFile === undefined) return undefined;
-		const round = rounds.get(sessionFile) ?? FIRST_ROUND;
-		if (round.kind === "settled") return undefined;
-		const parsedInput = yieldInputSchema.safeParse(rawInput);
-		if (!parsedInput.success) return undefined;
-		const input = parsedInput.data;
-		const call = classifyYield(input);
-		if (call.kind === "not_terminal") return undefined;
+		signal: AbortSignal,
+	): Promise<Outcome> => {
 		const ref = AgentRegistry.global()
 			.list()
 			.find((candidate) => candidate.sessionFile === sessionFile);
 		if (ref === undefined) return undefined;
 		const agentName = ref.displayName;
-		if (!(await declaresFlag(callerSession(ctx), ctx.sessionManager.getCwd(), agentName, "completionJudge"))) return undefined;
+		const agent = basename(sessionFile, ".jsonl");
+		const declared = await beforeDeadline(
+			declaresFlag(callerSession(ctx), ctx.sessionManager.getCwd(), agentName, "completionJudge"),
+			signal,
+		);
+		if (declared.kind === "past_deadline") {
+			pi.logger.warn("task-completion-judge passed a yield at its deadline", { agent, agentName, stage: "agent definition" });
+			return undefined;
+		}
+		if (!declared.value) return undefined;
 
 		const transcript = readTranscript(ctx);
 		if (transcript === undefined) {
@@ -358,9 +381,10 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 			call.kind === "text"
 				? truncate(textOf(transcript.calls.find((record) => record.id === toolCallId)?.message.content ?? []), SUBMISSION_CHAR_LIMIT)
 				: truncate(stringify(input.data), SUBMISSION_CHAR_LIMIT);
-		const verdict = await judge(ctx, renderPrompt(ctx, transcript, toolCallId, submission, todo), AbortSignal.timeout(DEADLINE_MS));
+		const judged = await beforeDeadline(judge(ctx, renderPrompt(ctx, transcript, toolCallId, submission, todo), signal), signal);
+		const verdict = judged.kind === "in_time" ? judged.value : DEADLINE_VERDICT;
 		pi.logger.info("task-completion-judge verdict", {
-			agent: basename(sessionFile, ".jsonl"),
+			agent,
 			agentName,
 			bounced: round.bounced,
 			todoPrompted: round.todoPrompted,
@@ -381,14 +405,43 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 		}
 	};
 
+	const failOpen = (error: unknown): undefined => {
+		pi.logger.warn("task-completion-judge skipped a yield", { error: errorText(error) });
+		return undefined;
+	};
+
 	// A throwing tool_call handler blocks the tool, so every failure lets the yield run.
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "yield") return undefined;
 		try {
-			return await review(event.toolCallId, event.input, ctx);
+			if (ctx.agent.kind !== "sub") return undefined;
+			const sessionFile = ctx.sessionManager.getSessionFile();
+			if (sessionFile === undefined) return undefined;
+			const parsedInput = yieldInputSchema.safeParse(event.input);
+			if (!parsedInput.success) return undefined;
+			const input = parsedInput.data;
+			const call = classifyYield(input);
+			if (call.kind === "not_terminal") return undefined;
+			const pending = inFlight.get(sessionFile);
+			if (pending !== undefined) return await pending;
+			const round = rounds.get(sessionFile) ?? FIRST_ROUND;
+			if (round.kind === "settled") return undefined;
+
+			const deadline = new AbortController();
+			const timer = setTimeout(
+				() => deadline.abort(new DOMException(`task-completion-judge reached its ${DEADLINE_MS} ms deadline`, "TimeoutError")),
+				DEADLINE_MS,
+			);
+			const outcome = review(sessionFile, round, event.toolCallId, input, call, ctx, deadline.signal)
+				.catch(failOpen)
+				.finally(() => {
+					clearTimeout(timer);
+					inFlight.delete(sessionFile);
+				});
+			inFlight.set(sessionFile, outcome);
+			return await outcome;
 		} catch (error) {
-			pi.logger.warn("task-completion-judge skipped a yield", { error: errorText(error) });
-			return undefined;
+			return failOpen(error);
 		}
 	});
 
