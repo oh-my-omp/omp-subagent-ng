@@ -3,9 +3,9 @@ import type { AgentToolResult, AgentToolUpdateCallback, ExtensionContext } from 
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
-import { isOrchestratorRef } from "../_shared/orchestrator.ts";
+import { isOrchestratorRef, SWARM_TOOL } from "../_shared/orchestrator.ts";
 import type { Brief } from "./brief.ts";
-import { SWARM_MESSAGE_TOOL, SWARM_TOOL } from "./tools.ts";
+import { SWARM_MESSAGE_TOOL } from "./tools.ts";
 
 const MESSAGE_KINDS = ["answer", "scope_change", "fact", "stop"] as const;
 
