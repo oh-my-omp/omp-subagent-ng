@@ -11,7 +11,7 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { JUDGE_SHARED_ROLE } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import { textOf } from "../_shared/messages.ts";
-import { completeRoleChain } from "../_shared/role-chain.ts";
+import { completeRoleChain, type RoleChainReply } from "../_shared/role-chain.ts";
 
 const ROLE = basename(import.meta.dir);
 const JUDGE_ROLES: readonly string[] = [ROLE, JUDGE_SHARED_ROLE, "default"];
@@ -277,8 +277,21 @@ const parseAnswer = (text: string): Verdict => {
 	return match[1] === "DONE" ? { kind: "done", reason } : { kind: "not_done", reason };
 };
 
-const judge = async (ctx: ExtensionContext, prompt: string, signal: AbortSignal): Promise<Verdict> => {
-	const reply = await completeRoleChain(ctx, JUDGE_ROLES, SYSTEM_PROMPT, prompt, EFFORT, signal, { kind: "whole" }, () => true);
+export type JudgeReply = Pick<Extract<RoleChainReply, { kind: "text" }>, "kind" | "text"> | Exclude<RoleChainReply, { kind: "text" }>;
+
+export type CompletionJudgePorts = {
+	readonly complete: (ctx: ExtensionContext, roles: readonly string[], prompt: string, signal: AbortSignal) => Promise<JudgeReply>;
+	readonly declaresJudge: (ctx: ExtensionContext, agentName: string) => Promise<boolean>;
+};
+
+const HOST_PORTS: CompletionJudgePorts = {
+	complete: (ctx, roles, prompt, signal) =>
+		completeRoleChain(ctx, roles, SYSTEM_PROMPT, prompt, EFFORT, signal, { kind: "whole" }, () => true),
+	declaresJudge: (ctx, agentName) => declaresFlag(callerSession(ctx), ctx.sessionManager.getCwd(), agentName, "completionJudge"),
+};
+
+const judge = async (ports: CompletionJudgePorts, ctx: ExtensionContext, prompt: string, signal: AbortSignal): Promise<Verdict> => {
+	const reply = await ports.complete(ctx, JUDGE_ROLES, prompt, signal);
 	switch (reply.kind) {
 		case "text":
 			return parseAnswer(reply.text);
@@ -361,6 +374,10 @@ const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo): Decision 
 };
 
 export default function taskCompletionJudge(pi: ExtensionAPI): void {
+	installTaskCompletionJudge(pi, HOST_PORTS);
+}
+
+export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJudgePorts): void {
 	const rounds = new Map<string, Round>();
 	const inFlight = new Map<string, Promise<Outcome>>();
 	registerCompactHandoff(
@@ -387,10 +404,7 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 		if (ref === undefined) return undefined;
 		const agentName = ref.displayName;
 		const agent = basename(sessionFile, ".jsonl");
-		const declared = await beforeDeadline(
-			declaresFlag(callerSession(ctx), ctx.sessionManager.getCwd(), agentName, "completionJudge"),
-			signal,
-		);
+		const declared = await beforeDeadline(ports.declaresJudge(ctx, agentName), signal);
 		if (declared.kind === "past_deadline") {
 			pi.logger.warn("task-completion-judge passed a yield at its deadline", { agent, agentName, stage: "agent definition" });
 			return undefined;
@@ -420,7 +434,7 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 			call.kind === "text"
 				? truncate(textOf(transcript.calls.find((record) => record.id === toolCallId)?.message.content ?? []), SUBMISSION_CHAR_LIMIT)
 				: truncate(stringify(input.data), SUBMISSION_CHAR_LIMIT);
-		const judged = await beforeDeadline(judge(ctx, renderPrompt(ctx, transcript, toolCallId, submission, todo), signal), signal);
+		const judged = await beforeDeadline(judge(ports, ctx, renderPrompt(ctx, transcript, toolCallId, submission, todo), signal), signal);
 		const verdict = judged.kind === "in_time" ? judged.value : DEADLINE_VERDICT;
 		pi.logger.info("task-completion-judge verdict", {
 			agent,

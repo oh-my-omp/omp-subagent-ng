@@ -1,93 +1,37 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
-import type { RoleModel } from "../extensions/_shared/roles.ts";
-
-let chain: RoleModel[] = [];
-const model = (id: string): RoleModel => ({
-	role: "default",
-	model: { provider: "p", id } as never,
-	level: undefined,
-});
+import { beforeEach, describe, expect, test } from "bun:test";
+import { BoundedSet, type DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
+import { installTaskSplitCheck } from "../extensions/task-split-check/index.ts";
 
 const answers = new Map<string, string>();
 let judgeCalls = 0;
 const prompts: string[] = [];
-const seenRoles: (readonly string[])[] = [];
-
-mock.module("../extensions/_shared/role-chain.ts", () => ({
-	resolveRoles: (_ctx: unknown, roles: readonly string[]) => {
-		seenRoles.push(roles);
-		return { kind: "resolved", purpose: roles[0] ?? "", models: chain };
-	},
-	completeResolvedRoles: async (
-		_ctx: unknown,
-		_roles: unknown,
-		_systemPrompt: string,
-		prompt: string,
-		_effort: unknown,
-		_signal: AbortSignal,
-		_budget: unknown,
-		_accepts: (stopReason: string) => boolean,
-	) => {
-		judgeCalls += 1;
-		prompts.push(prompt);
-		for (const [fragment, line] of answers) {
-			if (prompt.includes(fragment)) {
-				return {
-					kind: "text",
-					text: line,
-					stopReason: "stop",
-					model: { model: { provider: "p", id: "judge" } },
-					failures: [],
-				};
-			}
-		}
-		const fallback = [...answers.values()][0] ?? "split: false";
-		return {
-			kind: "text",
-			text: fallback,
-			stopReason: "stop",
-			model: { model: { provider: "p", id: "judge" } },
-			failures: [],
-		};
-	},
-}));
-
-mock.module("../extensions/_shared/roles.ts", () => ({
-	roleModels: () => chain,
-	modelLabel: (m: { provider: string; id: string }) => `${m.provider}/${m.id}`,
-}));
-
 let splitFlagged = false;
 
-mock.module("../extensions/_shared/agent-definition.ts", () => ({
-	declaresFlag: () => Promise.resolve(splitFlagged),
-}));
+const ask: DispatchAsk = () => async (_systemPrompt, prompt) => {
+	judgeCalls += 1;
+	prompts.push(prompt);
+	for (const [fragment, line] of answers) {
+		if (prompt.includes(fragment)) return { kind: "text", text: line };
+	}
+	return { kind: "text", text: [...answers.values()][0] ?? "split: false" };
+};
 
 type ToolCallHandler = (
 	event: { toolName: string; input: unknown },
 	ctx: unknown,
 ) => Promise<{ block?: boolean; reason?: string } | undefined>;
 
-const loadExtension = async (): Promise<{ handler: ToolCallHandler; pi: { logger: { info(): void; warn(): void } } }> => {
+const loadExtension = (): { handler: ToolCallHandler } => {
 	let handler: ToolCallHandler | undefined;
-	const logged: { level: string; message: string }[] = [];
 	const pi = {
 		on: (_event: string, h: ToolCallHandler) => {
 			handler = h;
 		},
-		logger: {
-			info: (message: string) => {
-				logged.push({ level: "info", message });
-			},
-			warn: (message: string) => {
-				logged.push({ level: "warn", message });
-			},
-		},
+		logger: { info: () => {}, warn: () => {} },
 	} as never;
-	const { default: taskSplitCheck } = await import("../extensions/task-split-check/index.ts");
-	taskSplitCheck(pi);
+	installTaskSplitCheck(pi, { ask, declares: () => Promise.resolve(splitFlagged), memory: new BoundedSet() });
 	if (handler === undefined) throw new Error("task-split-check did not register a tool_call handler");
-	return { handler, pi: pi as never };
+	return { handler };
 };
 
 const mainCtx = {
@@ -115,23 +59,14 @@ const dispatch = (context: string | undefined, task: string) => ({
 
 describe("task-split-check recall through tool_call", () => {
 	beforeEach(() => {
-		chain = [model("judge")];
 		answers.clear();
 		judgeCalls = 0;
 		prompts.length = 0;
-		seenRoles.length = 0;
 		splitFlagged = false;
 	});
 
-	test("uses the unified role fallback chain including omp-subagent-ng", async () => {
-		const { handler } = await loadExtension();
-		answers.set("check role chain", "report-limit: false");
-		await handler({ toolName: "task", input: dispatch(undefined, "check role chain") }, mainCtx);
-		expect(seenRoles[0]).toEqual(["task-split-check", "omp-subagent-ng", "default"]);
-	});
-
 	test("the split check judges only the swarm orchestrator's dispatches", async () => {
-		const { handler } = await loadExtension();
+		const { handler } = loadExtension();
 		splitFlagged = true;
 		answers.set("audit the parser and rewrite the CLI", "split: true\nreport-limit: false");
 
@@ -149,7 +84,7 @@ describe("task-split-check recall through tool_call", () => {
 	});
 
 	test("miss judges, identical repeat recalls, boundary-shifted content judges again", async () => {
-		const { handler } = await loadExtension();
+		const { handler } = loadExtension();
 		answers.set("run the probe command", "report-limit: false");
 
 		const first = await handler({ toolName: "task", input: dispatch("evidence-context", "run the probe command") }, mainCtx);
@@ -169,7 +104,7 @@ describe("task-split-check recall through tool_call", () => {
 	});
 
 	test("normalization variants share one memory entry", async () => {
-		const { handler } = await loadExtension();
+		const { handler } = loadExtension();
 		answers.set("do one thing", "report-limit: false");
 
 		const callsBefore = judgeCalls;

@@ -1,32 +1,20 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { JOB_RESULT_CUSTOM_TYPE, type JobResultData } from "@oh-my-pi/pi-coding-agent/session/transcript/tool-execution";
+import { type CompletionJudgePorts, installTaskCompletionJudge } from "../extensions/task-completion-judge/index.ts";
 
 const seenPrompts: string[] = [];
 
-mock.module("../extensions/_shared/role-chain.ts", () => ({
-	completeRoleChain: async (_ctx: unknown, _roles: readonly string[], _systemPrompt: string, prompt: string) => {
+const ports: CompletionJudgePorts = {
+	complete: async (_ctx, _roles, prompt) => {
 		seenPrompts.push(prompt);
-		return {
-			kind: "text",
-			text: "DONE\nVerified.",
-			stopReason: "stop",
-			model: { role: "default", model: { provider: "p", id: "judge" }, level: undefined },
-			failures: [],
-		};
+		return { kind: "text", text: "DONE\nVerified." };
 	},
-	resolveRoles: () => ({ kind: "resolved", purpose: "default", models: [] }),
-	completeResolvedRoles: async () => ({ kind: "no-model" }),
-}));
-
-mock.module("../extensions/_shared/agent-definition.ts", () => ({
-	declaresFlag: () => Promise.resolve(true),
-}));
-
-const { default: taskCompletionJudge } = await import("../extensions/task-completion-judge/index.ts");
+	declaresJudge: () => Promise.resolve(true),
+};
 
 type ToolCallHandler = (
 	event: { toolName: string; toolCallId: string; input: unknown },
@@ -110,7 +98,7 @@ function yieldOn(manager: SessionManager): () => Promise<{ block?: boolean; reas
 		events: { emit: () => {} },
 		logger: { info: () => {}, warn: () => {} },
 	} as unknown as ExtensionAPI;
-	taskCompletionJudge(pi);
+	installTaskCompletionJudge(pi, ports);
 	const handler = toolCall;
 	if (!handler) throw new Error("task-completion-judge did not register a tool_call handler");
 

@@ -1,35 +1,66 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import type { AssistantMessage, StopReason } from "@oh-my-pi/pi-ai";
+import { getBundledModel, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import {
+	type AnswerStopReason,
+	type AttemptBudget,
+	completeResolvedRoles,
+	type RoleChainPorts,
+	type RoleChainReply,
+} from "../extensions/_shared/role-chain.ts";
 import type { RoleModel } from "../extensions/_shared/roles.ts";
 
 type Outcome = "hang" | "error" | "aborted-reply" | "length" | "toolUse" | "answer";
 const outcomes = new Map<string, Outcome>();
 const seen: { id: string; signal: AbortSignal | undefined }[] = [];
 
-const usage = { cost: { total: 0 } };
-mock.module("@oh-my-pi/pi-agent-core", () => ({
-	resolveTelemetry: () => undefined,
-	instrumentedCompleteSimple: async (model: { id: string }, _context: unknown, options: { signal?: AbortSignal }) => {
-		seen.push({ id: model.id, signal: options.signal });
-		const outcome = outcomes.get(model.id) ?? "answer";
-		if (outcome === "hang") {
-			await new Promise<void>((resolve) => options.signal?.addEventListener("abort", () => resolve(), { once: true }));
-			return { stopReason: "aborted", content: [], usage };
-		}
-		if (outcome === "aborted-reply") return { stopReason: "aborted", content: [], usage };
-		if (outcome === "error") return { stopReason: "error", errorMessage: "boom", content: [], usage };
-		if (outcome === "length" || outcome === "toolUse") {
-			return {
-				stopReason: outcome === "length" ? "length" : "toolUse",
-				content: [{ type: "text", text: `cut from ${model.id}` }],
-				usage,
-			};
-		}
-		return { stopReason: "stop", content: [{ type: "text", text: `answer from ${model.id}` }], usage };
+const BASE_MODEL = getBundledModel("anthropic", "claude-haiku-4-5");
+
+const reply = (id: string, stopReason: StopReason, text?: string, errorMessage?: string): AssistantMessage => ({
+	role: "assistant",
+	content: text === undefined ? [] : [{ type: "text", text }],
+	api: BASE_MODEL.api,
+	provider: "p",
+	model: id,
+	usage: {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	},
-}));
+	stopReason,
+	errorMessage,
+	timestamp: Date.now(),
+});
+
+const ports: RoleChainPorts = {
+	complete: async (model, _context, options) => {
+		const signal = options?.signal;
+		seen.push({ id: model.id, signal });
+		const outcome = outcomes.get(model.id) ?? "answer";
+		switch (outcome) {
+			case "hang": {
+				const aborted = Promise.withResolvers<void>();
+				signal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+				await aborted.promise;
+				return reply(model.id, "aborted");
+			}
+			case "aborted-reply":
+				return reply(model.id, "aborted");
+			case "error":
+				return reply(model.id, "error", undefined, "boom");
+			case "length":
+			case "toolUse":
+				return reply(model.id, outcome, `cut from ${model.id}`);
+			case "answer":
+				return reply(model.id, "stop", `answer from ${model.id}`);
+		}
+	},
+};
 
 const keyless = new Set<string>();
 let refusal: Error | undefined;
@@ -58,23 +89,19 @@ AgentRegistry.global().register({
 afterAll(() => AgentRegistry.resetGlobalForTests());
 
 let chain: RoleModel[] = [];
-mock.module("../extensions/_shared/roles.ts", () => ({
-	roleModels: () => chain,
-	roleName: (value: string) => value,
-	modelLabel: (model: { provider: string; id: string }) => `${model.provider}/${model.id}`,
-}));
-
-const { completeRoleChain } = await import("../extensions/_shared/role-chain.ts");
 
 const model = (id: string): RoleModel => ({
 	role: "default",
-	model: { provider: "p", id } as never,
+	model: { ...BASE_MODEL, provider: "p", id },
 	level: undefined,
 });
 const EFFORT = THINKING_EFFORTS[0] as (typeof THINKING_EFFORTS)[number];
 const ACCEPT_ALL = () => true;
-const ACCEPT_STOP = (stopReason: string) => stopReason === "stop";
+const ACCEPT_STOP = (stopReason: AnswerStopReason) => stopReason === "stop";
 const ctx = { agent: { id: "chain" } } as never;
+
+const run = (signal: AbortSignal, budget: AttemptBudget, accepts: (stopReason: AnswerStopReason) => boolean): Promise<RoleChainReply> =>
+	completeResolvedRoles(ctx, { kind: "resolved", purpose: "default", models: chain }, "sys", "p", EFFORT, signal, budget, accepts, ports);
 
 beforeEach(() => {
 	outcomes.clear();
@@ -87,32 +114,14 @@ beforeEach(() => {
 describe("completeRoleChain per-attempt admission", () => {
 	test("a model without credentials records a failure and the next model answers", async () => {
 		keyless.add("a");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_ALL,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toMatchObject({ kind: "text", text: "answer from b", failures: ["p/a: no API key"] });
 		expect(seen.map((call) => call.id)).toEqual(["b"]);
 	});
 
 	test("a cost-cap refusal ends the chain with that refusal, sending nothing", async () => {
 		refusal = new Error("session cost cap reached");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_ALL,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toEqual({ kind: "error", error: refusal });
 		expect(seen).toEqual([]);
 	});
@@ -121,16 +130,7 @@ describe("completeRoleChain per-attempt admission", () => {
 describe("completeRoleChain whole budget", () => {
 	test("a provider aborted reply ends the pass as aborted, without trying the next model", async () => {
 		outcomes.set("a", "aborted-reply");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_ALL,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toEqual({ kind: "aborted" });
 		expect(seen.map((call) => call.id)).toEqual(["a"]);
 	});
@@ -138,7 +138,7 @@ describe("completeRoleChain whole budget", () => {
 	test("a caller signal that timed out ends the pass as deadline", async () => {
 		outcomes.set("a", "hang");
 		const signal = AbortSignal.timeout(50);
-		const reply = await completeRoleChain(ctx, ["default"], "sys", "p", EFFORT, signal, { kind: "whole" }, ACCEPT_ALL);
+		const reply = await run(signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toEqual({ kind: "deadline" });
 		expect(seen.map((call) => call.id)).toEqual(["a"]);
 	});
@@ -147,29 +147,20 @@ describe("completeRoleChain whole budget", () => {
 		outcomes.set("a", "hang");
 		const controller = new AbortController();
 		setTimeout(() => controller.abort(), 20);
-		const reply = await completeRoleChain(ctx, ["default"], "sys", "p", EFFORT, controller.signal, { kind: "whole" }, ACCEPT_ALL);
+		const reply = await run(controller.signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toEqual({ kind: "aborted" });
 		expect(seen.map((call) => call.id)).toEqual(["a"]);
 	});
 
 	test("an error reply records a failure line and moves on", async () => {
 		outcomes.set("a", "error");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_ALL,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toMatchObject({ kind: "text", text: "answer from b", failures: ["p/a: boom"] });
 	});
 
 	test("attempts run under the caller's signal alone", async () => {
 		const signal = new AbortController().signal;
-		await completeRoleChain(ctx, ["default"], "sys", "p", EFFORT, signal, { kind: "whole" }, ACCEPT_ALL);
+		await run(signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(seen[0]?.signal).toBe(signal);
 	});
 });
@@ -178,12 +169,7 @@ describe("completeRoleChain split budget", () => {
 	test("a hanging model costs its share of the budget and the chain answers from the next model", async () => {
 		outcomes.set("a", "hang");
 		const started = Date.now();
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
+		const reply = await run(
 			new AbortController().signal,
 			{
 				kind: "split",
@@ -202,12 +188,7 @@ describe("completeRoleChain split budget", () => {
 		outcomes.set("b", "hang");
 		outcomes.set("c", "hang");
 		const signal = AbortSignal.timeout(150);
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
+		const reply = await run(
 			signal,
 			{
 				kind: "split",
@@ -220,12 +201,7 @@ describe("completeRoleChain split budget", () => {
 
 	test("a provider aborted reply with the outer signal live is an attempt failure, not an abort", async () => {
 		outcomes.set("a", "aborted-reply");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
+		const reply = await run(
 			new AbortController().signal,
 			{
 				kind: "split",
@@ -238,12 +214,7 @@ describe("completeRoleChain split budget", () => {
 
 	test("an empty chain is no-model", async () => {
 		chain = [];
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
+		const reply = await run(
 			new AbortController().signal,
 			{
 				kind: "split",
@@ -258,47 +229,20 @@ describe("completeRoleChain split budget", () => {
 describe("completeRoleChain stop reasons", () => {
 	test("the caller that accepts length gets the cut answer with its stop reason", async () => {
 		outcomes.set("a", "length");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_ALL,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_ALL);
 		expect(reply).toMatchObject({ kind: "text", text: "cut from a", stopReason: "length", failures: [] });
 		expect(seen.map((call) => call.id)).toEqual(["a"]);
 	});
 
 	test("a rejected length reply records a failure line and moves to the next model", async () => {
 		outcomes.set("a", "length");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_STOP,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_STOP);
 		expect(reply).toMatchObject({ kind: "text", text: "answer from b", stopReason: "stop", failures: ["p/a: length"] });
 	});
 
 	test("a rejected toolUse reply records a failure line and moves to the next model", async () => {
 		outcomes.set("a", "toolUse");
-		const reply = await completeRoleChain(
-			ctx,
-			["default"],
-			"sys",
-			"p",
-			EFFORT,
-			new AbortController().signal,
-			{ kind: "whole" },
-			ACCEPT_STOP,
-		);
+		const reply = await run(new AbortController().signal, { kind: "whole" }, ACCEPT_STOP);
 		expect(reply).toMatchObject({ kind: "text", text: "answer from b", failures: ["p/a: toolUse"] });
 	});
 });

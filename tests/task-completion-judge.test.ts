@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { type CompletionJudgePorts, installTaskCompletionJudge } from "../extensions/task-completion-judge/index.ts";
 import { TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
 
 let judgeReply = "DONE\nAll verified.";
@@ -8,27 +9,14 @@ let declared = true;
 const seenRoles: (readonly string[])[] = [];
 const seenPrompts: string[] = [];
 
-mock.module("../extensions/_shared/role-chain.ts", () => ({
-	completeRoleChain: async (_ctx: unknown, roles: readonly string[], _systemPrompt: string, prompt: string) => {
+const ports: CompletionJudgePorts = {
+	complete: async (_ctx, roles, prompt) => {
 		seenRoles.push(roles);
 		seenPrompts.push(prompt);
-		return {
-			kind: "text",
-			text: judgeReply,
-			stopReason: "stop",
-			model: { role: "default", model: { provider: "p", id: "judge" }, level: undefined },
-			failures: [],
-		};
+		return { kind: "text", text: judgeReply };
 	},
-	resolveRoles: () => ({ kind: "resolved", purpose: "default", models: [] }),
-	completeResolvedRoles: async () => ({ kind: "no-model" }),
-}));
-
-mock.module("../extensions/_shared/agent-definition.ts", () => ({
-	declaresFlag: () => Promise.resolve(declared),
-}));
-
-const { default: taskCompletionJudge } = await import("../extensions/task-completion-judge/index.ts");
+	declaresJudge: () => Promise.resolve(declared),
+};
 
 type ToolCallHandler = (
 	event: { toolName: string; toolCallId: string; input: unknown },
@@ -71,7 +59,7 @@ function setup(
 		},
 	} as unknown as ExtensionAPI;
 
-	taskCompletionJudge(pi);
+	installTaskCompletionJudge(pi, ports);
 	if (!toolCall) throw new Error("task-completion-judge did not register a tool_call handler");
 
 	const sessionFile = `/tmp/completion-judge-${crypto.randomUUID()}.jsonl`;
