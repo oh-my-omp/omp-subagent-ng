@@ -22,8 +22,8 @@ const DEADLINE_MS = 25_000;
 const JUDGE_CONTEXT_TOKENS = 64_000;
 const JUDGE_RESERVED_TOKENS = 4_000;
 const ARGS_CHAR_LIMIT = 800;
-const RESULT_CHAR_LIMIT = 800;
-const SUBMISSION_CHAR_LIMIT = 6_000;
+const RESULT_CHAR_LIMIT = 16_000;
+const SUBMISSION_CHAR_LIMIT = 24_000;
 
 const SYSTEM_PROMPT = [
 	"You audit whether a worker agent actually completed the assignment it was given.",
@@ -33,6 +33,7 @@ const SYSTEM_PROMPT = [
 	"DONE: everything the assignment asks for was delivered, and the tool calls show it (the edits or artifacts exist, the required commands ran, the required verification ran and passed).",
 	"NOT_DONE: a required part is missing or only stubbed; the scope was quietly narrowed; required verification was skipped; a failure or error in the results was ignored; or the submitted result claims work the tool calls do not show.",
 	"Only the last tool calls are shown; earlier work may exist. Do not answer NOT_DONE only because early steps are not visible, but the end state the assignment requires must be supported by what is shown or by the submitted result consistently with it.",
+	"Long tool arguments, tool results and the submitted result are abridged for this audit only: a `…[N chars omitted]…` marker shows where the audit cut N characters out of the middle of text the worker did receive or write in full. It is neither a failed tool call nor a sign that the worker skipped reading. Never answer NOT_DONE because text sits inside an omitted span, or because a line, field or claim the worker cites falls there; judge the call status and what is shown, and whether the visible parts agree with the submitted result.",
 	"A worker that honestly reports a blocker it could not get past has not completed the assignment: answer NOT_DONE and name the blocker.",
 	"Answer format: the first line is exactly `DONE` or `NOT_DONE`. The following lines give one short paragraph in Chinese with the concrete evidence; for NOT_DONE, name exactly what is missing.",
 ].join("\n");
@@ -95,9 +96,13 @@ const stringify = (value: unknown): string => {
 };
 
 const estimateTokens = (text: string): number => {
-	let tokens = 0;
-	for (const char of text) tokens += char.charCodeAt(0) < 128 ? 1 : 2;
-	return tokens;
+	let ascii = 0;
+	let other = 0;
+	for (const char of text) {
+		if (char.charCodeAt(0) < 128) ascii++;
+		else other++;
+	}
+	return Math.ceil(ascii / 3) + other;
 };
 
 const EMPTY_TODO: ReviewTodo = {
