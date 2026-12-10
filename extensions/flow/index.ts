@@ -23,7 +23,6 @@ import {
 	cfgTaskIsolationApply,
 	cfgTaskIsolationEnabled,
 } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { Shell } from "@oh-my-pi/pi-natives";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { type AgentRow, type AgentStatus, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
@@ -808,8 +807,8 @@ async function executeFlow(
 			}
 			case "command": {
 				const command = request.value.command;
-				if (command.kind === "run" && cfgAsyncEnabled.get(parent.settings) !== true) {
-					return refuse(["a flow runs as a background job; this session has `async.enabled` off"]);
+				if (command.kind === "run" && !parent.asyncJobManager) {
+					return refuse(["a flow runs as a background job; this session has no background job manager"]);
 				}
 				const verdict = store.submit(command);
 				if (!verdict.accepted) return refuse(verdict.refusals, verdict.lines);
