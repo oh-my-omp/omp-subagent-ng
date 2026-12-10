@@ -103,6 +103,44 @@ describe("task-split-check recall through tool_call", () => {
 		expect(prompts[1]).toBe("<shared-context>\nevidence-contex\n</shared-context>\n<assignment>\ntrun the probe command\n</assignment>");
 	});
 
+	test("an explicit outputSchema turns the item strict unless the caller chose a schemaMode", async () => {
+		const { handler } = await loadSplitCheck();
+		answers.set("<assignment>", "report-limit: false");
+		const schema = { type: "object", properties: { report: { type: "string" } } };
+		const batch = await handler(
+			{
+				toolName: "task",
+				input: {
+					context: "ctx",
+					tasks: [
+						{ name: "typed", agent: "task:low1", task: "one", outputSchema: schema },
+						{ name: "loose", agent: "task:low1", task: "two", outputSchema: '{"type":"object"}', schemaMode: "permissive" },
+						{ name: "plain", agent: "task:low1", task: "three" },
+						{ name: "open", agent: "task:low1", task: "four", outputSchema: true },
+					],
+				},
+			},
+			mainCtx,
+		);
+		expect(batch?.block).toBeUndefined();
+		expect(batch?.input).toEqual({
+			context: "ctx",
+			tasks: [
+				{ name: "typed", agent: "task:low1", task: "one", outputSchema: schema, schemaMode: "strict" },
+				{ name: "loose", agent: "task:low1", task: "two", outputSchema: '{"type":"object"}', schemaMode: "permissive" },
+				{ name: "plain", agent: "task:low1", task: "three" },
+				{ name: "open", agent: "task:low1", task: "four", outputSchema: true },
+			],
+		});
+
+		const flat = await handler(
+			{ toolName: "task", input: { agent: "task:low1", task: "one", outputSchema: '{"type":"object"}' } },
+			mainCtx,
+		);
+		expect(flat?.input).toEqual({ agent: "task:low1", task: "one", outputSchema: '{"type":"object"}', schemaMode: "strict" });
+		expect(await handler({ toolName: "task", input: { agent: "task:low1", task: "five" } }, mainCtx)).toBeUndefined();
+	});
+
 	test("normalization variants share one memory entry", async () => {
 		const { handler } = await loadSplitCheck();
 		answers.set("do one thing", "report-limit: false");

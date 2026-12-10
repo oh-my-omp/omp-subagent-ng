@@ -148,11 +148,12 @@ describe("a stopped orchestrator leaves the live agent set for good", () => {
 		expect(registry.get(stopped.id)?.sessionFile).toBe(stopped.sessionFile);
 	});
 
-	test("the conflict probe stops a dead orchestrator the same way and drops its brief", async () => {
-		const { registry, manager, parent, ctx, briefs, spawn } = swarmSession();
+	test("the conflict probe stops an orchestrator whose job row is gone the same way and drops its brief", async () => {
+		const { registry, ctx, briefs, spawn } = swarmSession();
 		const hung = await spawn("OrchHung", "Main", "swarm:orchestrator");
+		const jobRowGone = { asyncJobManager: new AsyncJobManager({}) };
 
-		const decision = await evaluateOrchestratorConflicts(ctx, parent, BRIEF, briefs, undefined, {
+		const decision = await evaluateOrchestratorConflicts(ctx, jobRowGone, BRIEF, briefs, undefined, {
 			timeoutMs: 30,
 			probeSession: (_ref, _prompt, signal) => {
 				const reply = Promise.withResolvers<string>();
@@ -161,9 +162,8 @@ describe("a stopped orchestrator leaves the live agent set for good", () => {
 			},
 		});
 
-		expect(decision).toMatchObject({ kind: "allow", killed: [{ kind: "dead", id: hung.id }] });
+		expect(decision).toEqual({ kind: "allow", killed: [{ id: hung.id, reason: "conflict probe timed out after 30ms" }] });
 		expect(hung.calls).toEqual(["abort", "dispose"]);
-		expect(manager.getJob(hung.id)?.status).toBe("cancelled");
 		expect(registry.get(hung.id)?.status).toBe("aborted");
 		expect(registry.get(hung.id)?.session).toBeNull();
 		expect(briefs.has(hung.id)).toBe(false);
