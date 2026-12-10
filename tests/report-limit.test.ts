@@ -2,7 +2,8 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
+import type { AgentTool } from "@oh-my-pi/pi-agent-core";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -17,7 +18,7 @@ import {
 import { resetIsolationState } from "../extensions/_shared/isolation-gate.ts";
 import { registerForkTask } from "../extensions/fork-task/index.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { loadExtension } from "./extension-harness.ts";
+import { hostSessions, loadExtension } from "./extension-harness.ts";
 
 type Logged = { readonly level: "info" | "warn"; readonly message: string; readonly data: Record<string, unknown> | undefined };
 
@@ -25,6 +26,8 @@ const VERDICTS_LOG = "omp-subagent-ng fork_task verdicts";
 
 const sessionsDir = mkdtempSync(join(tmpdir(), "report-limit-"));
 afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
+const sessions = hostSessions();
+afterAll(() => sessions.close());
 const mainCtx = stubExtensionContext({
 	agent: { kind: "main", id: "caller", name: "main", depth: 0 },
 	sessionManager: SessionManager.inMemory("/repo"),
@@ -50,6 +53,14 @@ function harness(answers: ReadonlyArray<readonly [string, AskReply]>) {
 	});
 	return { logs, prompts, inspect: (call: DispatchCall, ctx = mainCtx) => judge.inspect(call, ctx) };
 }
+
+const TASK_TOOL: AgentTool = {
+	name: "task",
+	label: "Task",
+	description: "Delegate tasks",
+	parameters: { type: "object", properties: {} },
+	execute: async () => ({ content: [{ type: "text", text: "dispatched" }] }),
+};
 
 const CAPPED: readonly [string, AskReply] = ["不超过 50 字", { kind: "text", text: "report-limit: true" }];
 
@@ -161,8 +172,9 @@ describe("parseAnswer", () => {
 });
 
 describe("fork_task dispatch rules", () => {
-	afterEach(() => {
+	afterEach(async () => {
 		AgentRegistry.resetGlobalForTests();
+		await sessions.disposeAll();
 	});
 
 	async function setupForkTask(
@@ -194,14 +206,12 @@ describe("fork_task dispatch rules", () => {
 		const registered = loaded.tool("fork_task");
 		const sessionManager = SessionManager.create(process.cwd(), sessionsDir);
 
-		const session = {
-			sessionId: sessionManager.getSessionId(),
+		const session = sessions.create({
 			settings: Settings.isolated({ "async.enabled": true, "task.maxRecursionDepth": 2 }),
-			asyncJobManager: {},
-			getToolByName: (name: string) => (name === "task" ? {} : undefined),
-			getPlanModeState: () => ({ enabled: false }),
+			asyncJobManager: new AsyncJobManager({}),
 			sessionManager,
-		} as unknown as AgentSession;
+		});
+		session.getToolByName = (name) => (name === "task" ? TASK_TOOL : undefined);
 
 		AgentRegistry.global().register({
 			id: "caller",

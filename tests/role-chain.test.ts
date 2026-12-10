@@ -1,7 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { AssistantMessage, StopReason } from "@oh-my-pi/pi-ai";
 import { getBundledModel, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
@@ -13,7 +12,7 @@ import {
 } from "../extensions/_shared/role-chain.ts";
 import type { RoleModel } from "../extensions/_shared/roles.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { MAIN_AGENT } from "./extension-harness.ts";
+import { hostSessions, MAIN_AGENT } from "./extension-harness.ts";
 
 type Outcome = "hang" | "error" | "aborted-reply" | "length" | "toolUse" | "answer";
 const outcomes = new Map<string, Outcome>();
@@ -67,28 +66,23 @@ const ports: RoleChainPorts = {
 
 const keyless = new Set<string>();
 let refusal: Error | undefined;
-const sessionManager = SessionManager.inMemory("/repo");
+const sessions = hostSessions();
+afterAll(async () => {
+	await sessions.disposeAll();
+	sessions.close();
+});
+sessions.modelRegistry.getApiKey = async (model) => (keyless.has(model.id) ? undefined : "key");
+const session = sessions.create({ sessionManager: SessionManager.inMemory("/repo") });
+session.costGate.admit = () => {
+	if (refusal !== undefined) throw refusal;
+};
 AgentRegistry.global().register({
 	id: "chain",
 	displayName: "chain",
 	kind: "main",
 	status: "running",
 	sessionFile: "/tmp/role-chain-session.jsonl",
-	session: {
-		sessionId: sessionManager.getSessionId(),
-		sessionManager,
-		modelRegistry: {
-			getApiKey: async (model: { id: string }) => (keyless.has(model.id) ? undefined : "key"),
-			resolver: () => undefined,
-		},
-		costGate: {
-			admit: () => {
-				if (refusal !== undefined) throw refusal;
-			},
-			record: () => {},
-		},
-		agent: { telemetry: undefined, metadataForProvider: () => undefined },
-	} as unknown as AgentSession,
+	session,
 });
 afterAll(() => AgentRegistry.resetGlobalForTests());
 
