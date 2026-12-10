@@ -39,10 +39,11 @@ The plugin ships one agent per role a flow usually needs. Each has its own syste
 | \`flow:guardian\` | Read-only. Judges once, at the end, whether what was built is what the request asked for. |
 | \`flow:verifier\` | Carries out one acceptance step as written and reports what it observed; never repairs. |
 
-A command box runs one shell command per item, in POSIX syntax. Its result is the command's output text:
+A command box runs one shell command per item, in POSIX syntax. Its result is the command's output text, or the value \`parse\` reads from it:
 
 \`\`\`json
 { "command": "printf %s {{files}} | wc -c", "in": { "files": "scout.files" }, "handle": { "exit": 1 } }
+{ "command": "git diff --name-only main -- src", "parse": "lines", "out": { "type": "array", "minItems": 1 } }
 \`\`\`
 
 | Field | Box | Meaning |
@@ -52,7 +53,8 @@ A command box runs one shell command per item, in POSIX syntax. Its result is th
 | \`brief\` | agent | The assignment. \`{{name}}\` is replaced by the input's text: a string as it is, anything else as JSON. |
 | \`command\` | command | The command line. \`{{name}}\` is replaced by the input's text as one quoted shell word. |
 | \`in\` | both | Input name → reference (below). |
-| \`out\` | agent | JSON Schema of the result. |
+| \`out\` | both | JSON Schema of the result: required for an agent box; for a command box, optional and checked against the value \`parse\` produced. |
+| \`parse\` | command | How the output of a command that exited 0 becomes the result: \`"json"\` reads it as one JSON document, \`"lines"\` makes an array of its non-blank lines with surrounding whitespace removed. Absent: the output text with trailing whitespace removed. |
 | \`raises\` | agent | Exception types a session may raise instead of returning a result. A session is offered a type only while its item has sessions left under \`bound\`, and under \`noEscape\` only while some box answers it. |
 | \`handle\` | both | Runtime exception name → how many times the item fires again before that exception stops the flow. Under \`noEscape\`, a \`session\`, \`timeout\`, \`protocol\` or \`schema\` failure it does not name fires the item once more (see \`help://flow/lifecycle\`). |
 | \`limit\` | both | Most items of the box in flight at once. Unlimited when absent. |
@@ -137,7 +139,8 @@ A worktree holds no ignored files of your checkout (installed dependencies, buil
 | \`spawn\` | The session could not be started. |
 | \`workspace\` | The changes an earlier session of the item left cannot be carried into the new session, or a session yielded and OMP reported that its changes did not reach your checkout (the reason quotes OMP). |
 | \`session\` | The session failed, aborted itself, or ended without yielding; or its \`prepare\` command failed. |
-| \`schema\` | The yielded result does not match \`out\`. |
+| \`schema\` | The yielded result, or a command box's parsed output, does not match \`out\`. |
+| \`parse\` | A command box with \`parse: "json"\` exited 0 with output that is not JSON. |
 | \`protocol\` | The yielded object is not a result, a raise the session was offered, a \`reject\` from a box that \`checks\` another with non-empty \`feedback\`, or a split you agreed to within what \`splits\` allows. |
 | \`bound_exceeded\` | A check rejected the result of an item's last allowed session. A last session is offered no raise, so a raise from it is \`protocol\`. |
 | \`exit\` | A command exited non-zero; for a check, with a code not in its \`rejects\`. |
@@ -182,7 +185,7 @@ A runtime exception that its box does not \`handle\` stops the whole flow: nothi
 
 Cancelled items fire again on \`run\` without further action.
 
-Under \`noEscape\`, \`session\`, \`timeout\`, \`protocol\` and \`schema\` failures fire the item once more before they stop the flow, unless the box's \`handle\` names them; \`spawn\`, \`workspace\`, \`exit\`, \`host\` and \`bound_exceeded\` get no such retry.
+Under \`noEscape\`, \`session\`, \`timeout\`, \`protocol\` and \`schema\` failures fire the item once more before they stop the flow, unless the box's \`handle\` names them; \`spawn\`, \`workspace\`, \`exit\`, \`parse\`, \`host\` and \`bound_exceeded\` get no such retry.
 
 ## noEscape
 

@@ -212,6 +212,42 @@ describe("command boxes", () => {
 		expect(commandOutcome(typed, run(0))).toEqual({ kind: "done", value: "out", handoff: null });
 	});
 
+	test("`parse` reads the output of a command that exited 0, and `out` checks what it read", () => {
+		const flow = open();
+		const boxOf = (data: Json) => {
+			const verdict = flow.store.submit({ kind: "define", boxes: { probe: data } });
+			expect(verdict.refusals).toEqual([]);
+			const box = flow.store.state.boxes.probe;
+			if (box?.kind !== "command") throw new Error("probe is a command box");
+			return box;
+		};
+		const exited = (output: string) => ({ exitCode: 0, timedOut: false, cancelled: false, output });
+		const json = boxOf({ command: "gh pr list --json number", parse: "json", out: { type: "array", items: { type: "object" } } });
+		expect(commandOutcome(json, exited('[{"number":1}]\n'))).toEqual({ kind: "done", value: [{ number: 1 }], handoff: null });
+		expect(commandOutcome(json, exited("{nope"))).toMatchObject({ kind: "failed", name: "parse" });
+		const mismatch = commandOutcome(json, exited("[1]"));
+		expect(mismatch).toMatchObject({ kind: "failed", name: "schema" });
+		expect(mismatch.kind === "failed" && mismatch.reason).toStartWith("the parsed output does not match `out`: 0:");
+		const lines = boxOf({ command: "git ls-files", parse: "lines", out: { type: "array", minItems: 1 } });
+		expect(commandOutcome(lines, exited("  a.ts\n\nb.ts  \n"))).toEqual({ kind: "done", value: ["a.ts", "b.ts"], handoff: null });
+		expect(commandOutcome(lines, exited("\n"))).toMatchObject({ kind: "failed", name: "schema" });
+		const text = boxOf({ command: "date" });
+		expect(commandOutcome(text, exited("today \n"))).toEqual({ kind: "done", value: "today", handoff: null });
+	});
+
+	test("a command box refuses an unknown `parse` and an `out` that is not a usable schema", () => {
+		const flow = open();
+		const verdict = flow.store.submit({
+			kind: "define",
+			boxes: { a: { command: "true", parse: "yaml" }, b: { command: "true", out: "string" }, c: { command: "true", out: { type: 3 } } },
+		});
+		expect(verdict.refusals).toEqual([
+			"a: `parse` is `json` or `lines`",
+			"b: `out` is the JSON Schema of the result",
+			"c: `out` is not a usable JSON Schema: invalid JSON schema",
+		]);
+	});
+
 	test("an input reaches the command the omp shell runs as one word, whatever characters it holds", async () => {
 		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "flow-command-"));
 		try {

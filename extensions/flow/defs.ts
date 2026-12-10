@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { buildOutputValidator } from "@oh-my-pi/pi-coding-agent/tools/output-schema-validator";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 export type JsonObject = { readonly [key: string]: Json };
@@ -42,9 +43,13 @@ export type AgentBox = Common & {
 	readonly checks: Check | undefined;
 };
 
+export type CommandParse = "text" | "json" | "lines";
+
 export type CommandBox = Common & {
 	readonly kind: "command";
 	readonly command: string;
+	readonly parse: CommandParse;
+	readonly out: JsonObject | undefined;
 	readonly checks: CommandCheck | undefined;
 };
 
@@ -146,7 +151,16 @@ const AGENT_KEYS: Record<string, true> = {
 	splits: true,
 	checks: true,
 };
-const COMMAND_KEYS: Record<string, true> = { command: true, in: true, handle: true, limit: true, checks: true, rejects: true };
+const COMMAND_KEYS: Record<string, true> = {
+	command: true,
+	in: true,
+	handle: true,
+	limit: true,
+	checks: true,
+	rejects: true,
+	parse: true,
+	out: true,
+};
 const DEFAULT_REJECTS: readonly number[] = [1];
 const isRejectCode = (value: Json): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 125;
 
@@ -237,12 +251,20 @@ export function parseBox(name: string, raw: Json): Result<Box> {
 			else if (!isArray(rejectsRaw) || rejectsRaw.length === 0 || !rejectsRaw.every(isRejectCode))
 				say("`rejects` is a non-empty array of exit codes from 1 to 125");
 		}
+		const parseRaw = raw.parse;
+		const parse: CommandParse = parseRaw === "json" || parseRaw === "lines" ? parseRaw : "text";
+		if (parseRaw !== undefined && parse === "text") say("`parse` is `json` or `lines`");
+		const outRaw = raw.out;
+		const out = outRaw !== undefined && isObject(outRaw) ? outRaw : undefined;
+		if (outRaw !== undefined && out === undefined) say("`out` is the JSON Schema of the result");
+		const unusable = out === undefined ? undefined : buildOutputValidator(out).error;
+		if (unusable !== undefined) say(`\`out\` is not a usable JSON Schema: ${unusable}`);
 		if (problems.length > 0) return { ok: false, problems };
 		const checks: CommandCheck | undefined =
 			check === undefined
 				? undefined
 				: { ...check, rejects: rejectsRaw !== undefined && isArray(rejectsRaw) ? rejectsRaw.filter(isRejectCode) : DEFAULT_REJECTS };
-		return { ok: true, value: { kind: "command", command: template, checks, inputs, handle, limit, fingerprint } };
+		return { ok: true, value: { kind: "command", command: template, parse, out, checks, inputs, handle, limit, fingerprint } };
 	}
 
 	const agent = text("agent");

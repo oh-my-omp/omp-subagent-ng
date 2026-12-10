@@ -1,4 +1,16 @@
-import { type AgentBox, type CommandBox, fill, isObject, type Json, type JsonObject, textOf } from "./defs.ts";
+import { buildOutputValidator, formatAllValidationIssues } from "@oh-my-pi/pi-coding-agent/tools/output-schema-validator";
+import {
+	type AgentBox,
+	type CommandBox,
+	type CommandParse,
+	fill,
+	isObject,
+	type Json,
+	type JsonObject,
+	parseJson,
+	type Result,
+	textOf,
+} from "./defs.ts";
 import { type Firing, handlerOf } from "./plan.ts";
 import { SPLIT_TOOL } from "./split.ts";
 import type { Continuation, Outcome, State } from "./state.ts";
@@ -157,11 +169,47 @@ export type CommandRun = {
 const clipOutput = (text: string): string =>
 	text.length > 8000 ? `${text.slice(0, 2000)}\n… ${text.length - 8000} characters left out …\n${text.slice(-6000)}` : text;
 
+function parsedOutput(parse: CommandParse, output: string): Result<Json> {
+	switch (parse) {
+		case "text":
+			return { ok: true, value: output.trimEnd() };
+		case "json":
+			return parseJson(output);
+		case "lines":
+			return {
+				ok: true,
+				value: output
+					.split("\n")
+					.map((line) => line.trim())
+					.filter((line) => line.length > 0),
+			};
+		default: {
+			const unreachable: never = parse;
+			return unreachable;
+		}
+	}
+}
+
+function resultOf(box: CommandBox, output: string): Outcome {
+	const parsed = parsedOutput(box.parse, output);
+	if (!parsed.ok) return { kind: "failed", name: "parse", reason: `${parsed.problems.join("; ")}:\n${clipOutput(output.trim())}` };
+	const validator = box.out === undefined ? undefined : buildOutputValidator(box.out).validator;
+	const checked = validator?.validate(parsed.value);
+	if (checked !== undefined && !checked.success) {
+		return {
+			kind: "failed",
+			name: "schema",
+			reason: `the parsed output does not match \`out\`: ${formatAllValidationIssues(checked.issues)}:\n${clipOutput(output.trim())}`,
+		};
+	}
+	return { kind: "done", value: parsed.value, handoff: null };
+}
+
 export function commandOutcome(box: CommandBox, run: CommandRun): Outcome {
 	if (run.cancelled) return { kind: "cancelled" };
 	const output = clipOutput(run.output.trim());
 	if (run.timedOut) return { kind: "failed", name: "timeout", reason: output };
-	if (run.exitCode === 0) return { kind: "done", value: run.output.trimEnd(), handoff: null };
+	if (run.exitCode === 0) return resultOf(box, run.output);
 	const said = `exit code ${run.exitCode ?? "unknown"}:\n${output}`;
 	const rejected = box.checks !== undefined && run.exitCode !== undefined && box.checks.rejects.includes(run.exitCode);
 	return rejected ? { kind: "rejected", output: said } : { kind: "failed", name: "exit", reason: said };
