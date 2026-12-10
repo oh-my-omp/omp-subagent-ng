@@ -23,9 +23,9 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
+import { FORK_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../extensions/_shared/session-files.ts";
 import { registerForkTask } from "../extensions/fork-task/index.ts";
-import { FORK_AGENT } from "../extensions/fork-task/role.ts";
 import { stubExtensionApi } from "../omomp-shared/host-stub.ts";
 import { type LogRecord, recordingLogger } from "./extension-harness.ts";
 

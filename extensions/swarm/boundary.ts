@@ -1,10 +1,15 @@
 import { z } from "@oh-my-pi/omptype/zod";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { isOrchestratorRef, ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
-import { FORK_AGENT } from "../fork-task/role.ts";
+import {
+	DELEGATION_TOOLS,
+	FORK_AGENT,
+	isOrchestratorRef,
+	ORCHESTRATOR_AGENT,
+	SWARM_MESSAGE_TOOL,
+	SWARM_TOOL,
+} from "../_shared/orchestrator.ts";
 import { type CommandVerdict, classifyEvalCell, classifyShellCommand } from "./commands.ts";
-import { DELEGATION_TOOLS, SWARM_MESSAGE_TOOL } from "./tools.ts";
 
 const ALLOWED_ORCHESTRATOR_WRITE_SCHEMES = ["agent://", "proc://", "local://"] as const;
 const FORBIDDEN_ORCHESTRATOR_FILE_TOOLS = new Set(["edit", "ast_edit", "delete"]);

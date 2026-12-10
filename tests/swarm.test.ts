@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentRegistry, type RegisterInput } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { orchestrationRoom } from "../extensions/_shared/delegation-mode.ts";
 import {
 	checkMainSwarmWrite,
 	checkOrchestratorEval,
@@ -21,7 +22,7 @@ import {
 } from "../extensions/swarm/conflict.ts";
 import { executeSwarmMessage, formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "../extensions/swarm/preflight.ts";
-import { mainToolSet, orchestrationRoom, orchestratorToolSet } from "../extensions/swarm/tools.ts";
+import { mainToolSet, orchestratorToolSet } from "../extensions/swarm/tools.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, MAIN_AGENT } from "./extension-harness.ts";
 

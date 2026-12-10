@@ -14,16 +14,16 @@ import { applyActiveTools } from "../../omomp-shared/active-tools.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { type Delegation, depthProblem, mainMode, orchestrationRoom } from "../_shared/delegation-mode.ts";
 import { errorText } from "../_shared/errors.ts";
 import { claim, describeConflict, findConflict, type Leases, leasesFor, release, type Target } from "../_shared/leases.ts";
-import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
+import { ORCHESTRATOR_AGENT, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "../_shared/orchestrator.ts";
 import { checkOrchestratorEval, evaluateToolCallBoundary } from "./boundary.ts";
 import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
 import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
-import { depthProblem, mainMode } from "./settings.ts";
-import { type Delegation, mainToolSet, orchestrationRoom, orchestratorToolSet, SWARM_MESSAGE_TOOL } from "./tools.ts";
+import { mainToolSet, orchestratorToolSet } from "./tools.ts";
 import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, registerSwarmTopics } from "./topics.ts";
 
 type SwarmState = {
