@@ -1,52 +1,27 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { fill, type Json, shellWord } from "../extensions/flow/defs.ts";
-import { appendLog, readLog } from "../extensions/flow/journal.ts";
+import type { Json } from "../extensions/flow/defs.ts";
 import { type Firing, lookup } from "../extensions/flow/plan.ts";
-import { allowedOf, briefOf, commandOutcome, interpret, yieldSchema } from "../extensions/flow/session.ts";
-import { type Action, definitionKey, modelKey, type Outcome, replay } from "../extensions/flow/state.ts";
+import type { Action } from "../extensions/flow/state.ts";
 import { moves, Store } from "../extensions/flow/store.ts";
+import {
+	agent,
+	done,
+	expectOpenedStoresFold,
+	failed,
+	foldMismatch,
+	GATE,
+	HANDOFF,
+	OUT,
+	open,
+	rejected,
+	SCOUT,
+	SPLITTING,
+	split,
+	splitting,
+	WORK,
+} from "./flow-harness.ts";
 
-const HANDOFF: Json = { did: "work", decided: [], unverified: [] };
-const done = (value: Json): Outcome => ({ kind: "done", value, handoff: HANDOFF });
-const failed = (name: string): Outcome => ({ kind: "failed", name, reason: `${name} happened` });
-
-const OUT: Json = { type: "object" };
-const SCOUT: Json = { agent: "task:low", brief: "Slice {{issue}}", in: { issue: "input.issue" }, out: OUT };
-const WORK: Json = { agent: "task:low", brief: "Do {{slice}}", in: { slice: "scout.slices[]" }, out: OUT };
-const GATE: Json = { command: "check {{results}}", in: { results: "work" } };
-
-const agent = (name: string, definition: string, model: string): Record<string, string> => ({
-	[definitionKey(name)]: definition,
-	[modelKey(name)]: model,
-});
-
-function foldMismatch(store: Store, log: readonly Action[]): string[] {
-	const rebuilt = new Store([...log], () => {});
-	return [
-		...(Bun.deepEquals(replay(log), store.state) ? [] : ["replay(log)"]),
-		...(Bun.deepEquals(rebuilt.state, store.state) ? [] : ["new Store(log).state"]),
-		...(Bun.deepEquals(rebuilt.everything(), store.everything()) ? [] : ["new Store(log).everything()"]),
-	];
-}
-
-const opened = new Map<Action[], Store>();
-
-afterEach(() => {
-	const stores = [...opened];
-	opened.clear();
-	for (const [log, store] of stores) expect(foldMismatch(store, log)).toEqual([]);
-});
-
-function open(log: Action[] = []) {
-	const store = new Store(log, (action) => log.push(action));
-	opened.set(log, store);
-	store.observe({ ...agent("task:low", "low-1", "cheap"), ...agent("task:mid", "mid-1", "middle") });
-	const keys = (firings: readonly Firing[]): string[] => firings.map((firing) => `${firing.key}@${firing.attempt}`);
-	return { store, log, keys, fire: () => keys(store.advance()) };
-}
+afterEach(expectOpenedStoresFold);
 
 function fanned() {
 	const flow = open();
@@ -210,19 +185,7 @@ describe("runtime exceptions", () => {
 		expect(flow.store.state.items.scout?.attempt).toBe(1);
 	});
 
-	test("a named exception the box handles fires the item again, as many times as declared, without stopping", () => {
-		const flow = open();
-		flow.store.submit({ kind: "define", boxes: { gate: { command: "true", handle: { exit: 1 } } } });
-		flow.store.submit({ kind: "run" });
-		expect(flow.fire()).toEqual(["gate@1"]);
-		flow.store.settle("gate", 1, failed("exit"));
-		expect(flow.store.state.mode.kind).toBe("running");
-		expect(flow.fire()).toEqual(["gate@2"]);
-		flow.store.settle("gate", 2, failed("exit"));
-		expect(flow.store.state.mode.kind).toBe("stopped");
-	});
-
-	test("each handled exception name has its own count", () => {
+	test("a named exception the box handles fires the item again as many times as declared, each name counted on its own", () => {
 		const flow = open();
 		flow.store.submit({ kind: "define", boxes: { gate: { command: "true", handle: { exit: 1, timeout: 1 } } } });
 		flow.store.submit({ kind: "run" });
@@ -387,7 +350,7 @@ describe("definitions and values", () => {
 	test("a verdict reports what changed since the last one, not the whole state", () => {
 		const flow = open();
 		const first = flow.store.submit({ kind: "define", boxes: { scout: SCOUT } });
-		expect(first.lines.filter((line) => line.startsWith("+ "))).toHaveLength(1);
+		expect(first.lines.filter((line) => line.startsWith("+ "))).toEqual([expect.stringMatching(/^\+ box scout: definition /)]);
 		const second = flow.store.submit({ kind: "supply", name: "issue", value: "#1" });
 		expect(second.lines.filter((line) => /^[+~-] /.test(line))).toEqual(["+ input.issue: supplied (4 characters of JSON)"]);
 		expect(flow.store.changes().filter((line) => /^[+~-] /.test(line))).toEqual([]);
@@ -444,7 +407,6 @@ describe("checks", () => {
 	const CHECKED: Json = { agent: "task:low", brief: "Do {{slice}}", in: { slice: "input.slices[]" }, out: OUT, bound: 2 };
 	const CHECK: Json = { command: "check {{work}}", in: { work: "work[]" }, checks: "work" };
 	const AFTER: Json = { command: "sum {{checks}}", in: { checks: "check" } };
-	const reject = (output: string): Outcome => ({ kind: "rejected", output });
 
 	function checking(boxes: Readonly<Record<string, Json>> = { work: CHECKED, check: CHECK, after: AFTER }) {
 		const flow = open();
@@ -461,7 +423,7 @@ describe("checks", () => {
 	test("a check that rejects reopens the item it checks, which continues in a new session with the output", () => {
 		const flow = checking();
 		flow.store.settle("check#0", 1, done("ok"));
-		flow.store.settle("check#1", 1, reject("expected 3, got 2"));
+		flow.store.settle("check#1", 1, rejected("expected 3, got 2"));
 		expect(flow.store.state.mode.kind).toBe("running");
 
 		const again = flow.store.advance();
@@ -478,7 +440,7 @@ describe("checks", () => {
 	test("what was computed from the reopened item's result is gone and is produced again from the new one", () => {
 		const flow = checking();
 		flow.store.settle("check#0", 1, done("ok"));
-		flow.store.settle("check#1", 1, reject("no"));
+		flow.store.settle("check#1", 1, rejected("no"));
 		expect(Object.keys(flow.store.state.items).sort()).toEqual(["check#0", "work#0", "work#1"]);
 
 		flow.fire();
@@ -492,11 +454,11 @@ describe("checks", () => {
 
 	test("reopenings count towards the checked box's `bound`; a rejection of the last allowed session raises `bound_exceeded`", () => {
 		const flow = checking();
-		flow.store.settle("check#1", 1, reject("no"));
+		flow.store.settle("check#1", 1, rejected("no"));
 		flow.fire();
 		flow.store.settle("work#1", 2, done(2));
 		flow.fire();
-		flow.store.settle("check#1", 1, reject("still no"));
+		flow.store.settle("check#1", 1, rejected("still no"));
 		expect(flow.store.state.mode).toMatchObject({ kind: "stopped", cause: { kind: "exception", key: "check#1", name: "bound_exceeded" } });
 		expect(flow.store.state.items["work#1"]?.phase.kind).toBe("done");
 		const phase = flow.store.state.items["check#1"]?.phase;
@@ -511,25 +473,6 @@ describe("checks", () => {
 		flow.store.settle("check#1", 2, failed("exit"));
 		expect(flow.store.state.mode).toMatchObject({ kind: "stopped", cause: { kind: "exception", key: "check#1", name: "exit" } });
 		expect(flow.store.state.items["work#1"]?.phase).toMatchObject({ kind: "done", value: 1 });
-	});
-
-	test("only the exit codes in `rejects` reopen the checked item; any other non-zero exit is the `exit` exception", () => {
-		const flow = open();
-		const define = (rejects: Json | undefined) => {
-			flow.store.submit({ kind: "define", boxes: { work: CHECKED, check: { ...(CHECK as object), ...(rejects ? { rejects } : {}) } } });
-			const box = flow.store.state.boxes.check;
-			if (box?.kind !== "command") throw new Error("check is a command box");
-			return box;
-		};
-		const run = (exitCode: number) => ({ exitCode, timedOut: false, cancelled: false, output: "out" });
-		const usual = define(undefined);
-		expect(commandOutcome(usual, run(1))).toEqual({ kind: "rejected", output: "exit code 1:\nout" });
-		expect(commandOutcome(usual, run(2))).toMatchObject({ kind: "failed", name: "exit" });
-		expect(commandOutcome(usual, run(127))).toMatchObject({ kind: "failed", name: "exit" });
-		const typed = define([1, 2]);
-		expect(commandOutcome(typed, run(2))).toMatchObject({ kind: "rejected" });
-		expect(commandOutcome(typed, run(124))).toMatchObject({ kind: "failed", name: "exit" });
-		expect(commandOutcome(typed, run(0))).toEqual({ kind: "done", value: "out", handoff: null });
 	});
 
 	test("`rejects` belongs to a check and holds exit codes from 1 to 125", () => {
@@ -554,7 +497,7 @@ describe("checks", () => {
 		flow.fire();
 		flow.store.settle("work", 1, done({ files: ["a"] }));
 		flow.fire();
-		flow.store.settle("check", 1, reject("no"));
+		flow.store.settle("check", 1, rejected("no"));
 		expect(flow.fire()).toEqual(["work@2"]);
 	});
 
@@ -577,17 +520,8 @@ describe("checks", () => {
 		const flow = checking();
 		expect(flow.store.everything()).toContain("wire check ← work[] · exit 1 reopens work");
 		flow.store.changes();
-		flow.store.settle("check#1", 1, reject("expected 3,\n got 2"));
+		flow.store.settle("check#1", 1, rejected("expected 3,\n got 2"));
 		expect(flow.store.changes()).toContain("~ work#1: reopened after session 1 by check `check`: expected 3, got 2");
-	});
-
-	test("a log with a reopening folds to the same state", () => {
-		const flow = checking();
-		flow.store.settle("check#1", 1, reject("no"));
-		flow.fire();
-		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "flow-check-")), "flow.jsonl");
-		for (const action of flow.log) appendLog(file, action);
-		expect(replay(readLog(file))).toEqual(flow.store.state);
 	});
 });
 
@@ -633,7 +567,7 @@ describe("exceptions raised by a session", () => {
 		]);
 	});
 
-	test("sessions that failed do not count towards `bound`; only answered raises do", () => {
+	test("only answered raises count towards `bound`, failed sessions do not; a raise in the last allowed session is `bound_exceeded`", () => {
 		const flow = raising({
 			work: {
 				agent: "task:low",
@@ -658,14 +592,6 @@ describe("exceptions raised by a session", () => {
 		expect(flow.store.state.mode).toMatchObject({ kind: "stopped", cause: { key: "work#0", name: "bound_exceeded" } });
 	});
 
-	test("an item that raises in its last allowed session ends as the runtime exception `bound_exceeded`", () => {
-		const flow = raising({
-			work: { agent: "task:low", brief: "Do {{slice}}", in: { slice: "input.slices[]" }, out: OUT, raises: ["question"], bound: 1 },
-		});
-		flow.store.settle("work#0", 1, { kind: "raise", type: "question", detail: "again?", handoff: HANDOFF });
-		expect(flow.store.state.mode).toMatchObject({ kind: "stopped", cause: { key: "work#0", name: "bound_exceeded" } });
-	});
-
 	test("an input wired to a type the box does not raise is a definition problem", () => {
 		const flow = open();
 		flow.store.submit({ kind: "define", boxes: { work: { command: "true" }, answer: ANSWER } });
@@ -676,231 +602,6 @@ describe("exceptions raised by a session", () => {
 		const flow = open();
 		flow.store.submit({ kind: "define", boxes: { work: ASK, answer: ANSWER, second: ANSWER } });
 		expect(flow.store.submit({ kind: "run" }).refusals).toEqual(["work!question: answered by more than one box (answer, second)"]);
-	});
-});
-
-describe("command boxes", () => {
-	test("an input reaches the command as one word, whatever characters it holds", () => {
-		const nasty = 'it\'s "$HOME" `id` $(id) \\ ; rm -rf *\nsecond line';
-		const command = fill("printf %s {{text}}", { text: nasty }, shellWord);
-		const run = Bun.spawnSync(["sh", "-c", command]);
-		expect(run.stdout.toString()).toBe(nasty);
-		expect(run.exitCode).toBe(0);
-	});
-});
-
-describe("the log on disk", () => {
-	function eventful(file: string) {
-		const log: Action[] = [];
-		const store = new Store(log, (action) => {
-			log.push(action);
-			appendLog(file, action);
-		});
-		store.observe(agent("task:low", "low-1", "cheap"));
-		store.submit({
-			kind: "define",
-			boxes: {
-				work: { agent: "task:low", brief: "Do {{slice}}", in: { slice: "input.slices[]" }, out: OUT, raises: ["question"] },
-				gate: { command: "true", handle: { exit: 1 } },
-				solo: { command: "true" },
-			},
-		});
-		store.submit({ kind: "supply", name: "slices", value: ["a", "b", "c"] });
-		store.submit({ kind: "run" });
-		store.advance();
-		store.settle("solo", 1, done("out"));
-		store.spawned("work#0", 1, "FlowWork0");
-		store.settle("work#0", 1, done({ n: 0 }));
-		store.settle("work#1", 1, { kind: "raise", type: "question", detail: "which?", handoff: HANDOFF });
-		store.submit({ kind: "answer", key: "work#1", value: "this" });
-		store.advance();
-		store.settle("gate", 1, failed("exit"));
-		store.settle("work#2", 1, failed("session"));
-		store.settle("work#1", 2, { kind: "cancelled" });
-		store.submit({ kind: "retry", keys: ["work#2"] });
-		store.submit({ kind: "retract", keys: ["work#0"] });
-		store.submit({ kind: "run" });
-		store.advance();
-		store.submit({ kind: "stop", reason: "enough" });
-		store.observe(agent("task:low", "low-2", "cheap"));
-		store.submit({ kind: "define", boxes: { work: null, gate: null, solo: { command: "false" } } });
-		store.submit({ kind: "retract", keys: Object.keys(store.state.items).filter((key) => key !== "solo") });
-		store.submit({ kind: "keep", keys: ["solo"] });
-		store.submit({ kind: "run" });
-		store.advance();
-		return { store, log };
-	}
-
-	test("a store opened on the file holds the state the writing store had", () => {
-		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "flow-log-")), "nested", "flow.jsonl");
-		const { store, log } = eventful(file);
-		expect([...new Set(log.map((action) => action.kind))].sort()).toEqual([
-			"answered",
-			"defined",
-			"fired",
-			"halted",
-			"idled",
-			"kept",
-			"observed",
-			"resumed",
-			"retracted",
-			"retried",
-			"settled",
-			"spawned",
-			"started",
-			"supplied",
-		]);
-		expect(readLog(file)).toEqual(log);
-		expect(new Store(readLog(file), () => {}).state).toEqual(store.state);
-	});
-
-	test("a last line cut short is dropped; any other line that is not an action fails the read", () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-log-"));
-		const torn = path.join(dir, "torn.jsonl");
-		fs.writeFileSync(torn, `${JSON.stringify({ kind: "started" })}\n{"kind":"sup`);
-		expect(readLog(torn)).toEqual([{ kind: "started" }]);
-
-		const foreign = path.join(dir, "foreign.jsonl");
-		fs.writeFileSync(foreign, `${JSON.stringify({ kind: "settled", key: "a", attempt: 1 })}\n${JSON.stringify({ kind: "started" })}\n`);
-		expect(() => readLog(foreign)).toThrow("line 1 is not a flow action");
-	});
-});
-
-describe("what a session is told and hands back", () => {
-	const store = open().store;
-	store.submit({
-		kind: "define",
-		boxes: { work: { agent: "task:low", brief: "Do {{slice}}", in: { slice: "input.s" }, out: OUT, raises: ["question"] } },
-	});
-	const box = store.state.boxes.work;
-	if (box?.kind !== "agent") throw new Error("work is an agent box");
-	const first: Firing = {
-		key: "work",
-		box: "work",
-		attempt: 1,
-		inputs: { slice: "a" },
-		continuation: null,
-		earlier: undefined,
-		depth: 0,
-		chain: 1,
-	};
-	const allowed = allowedOf(store.state, box, first);
-
-	test("a continuation carries the earlier handoff and the answer, since the session itself is new", () => {
-		const firing: Firing = {
-			...first,
-			attempt: 2,
-			continuation: { kind: "answer", answer: "the second", previous: HANDOFF },
-			earlier: { session: "S1", yielded: true },
-			chain: 2,
-		};
-		const brief = briefOf(box, firing, allowedOf(store.state, box, firing), { board: "/notes/work.md", inherited: false });
-		expect(brief).toStartWith("Do a\n\n## Notes file\n`/notes/work.md`");
-		expect(brief).toContain(JSON.stringify(HANDOFF, null, 1));
-		expect(brief).toContain("the second");
-		expect(brief).not.toContain("## Earlier work");
-	});
-
-	test("a session reopened by a check is given the earlier handoff, the check's output and what the check was given", () => {
-		const reopened = (snapshot: Readonly<Record<string, Json>>): string => {
-			const firing: Firing = {
-				...first,
-				attempt: 2,
-				continuation: { kind: "check", check: "gate", output: "expected 3, got 2", snapshot, previous: HANDOFF },
-				earlier: { session: "S1", yielded: true },
-				chain: 2,
-			};
-			return briefOf(box, firing, allowedOf(store.state, box, firing), { board: "/notes/work.md", inherited: false });
-		};
-		const brief = reopened({ a: { n: 1 }, b: "partner result" });
-		expect(brief).toContain("the check `gate`");
-		expect(brief).toContain(JSON.stringify(HANDOFF, null, 1));
-		expect(brief).toContain("expected 3, got 2");
-		expect(brief).toContain(`### a\n${JSON.stringify({ n: 1 }, null, 1)}\n### b\npartner result`);
-		const old = reopened({});
-		expect(old).toContain("expected 3, got 2");
-		expect(old).not.toContain("was given in that round");
-	});
-
-	test("the result schema requires a handoff and offers only the declared raise types", () => {
-		const schema = yieldSchema(box, allowed);
-		expect(schema.required).toEqual(["status", "handoff"]);
-		expect(schema.properties).toMatchObject({ raise: { enum: ["question"] } });
-	});
-
-	test("yielded data outside the protocol is the runtime exception `protocol`", () => {
-		expect(interpret(box, allowed, { status: "done", value: 1 }, undefined)).toMatchObject({ kind: "failed", name: "protocol" });
-		expect(interpret(box, allowed, { status: "raise", raise: "other", detail: "", handoff: HANDOFF }, undefined)).toMatchObject({
-			kind: "failed",
-			name: "protocol",
-		});
-		expect(interpret(box, allowed, { status: "raise", raise: "question", detail: "which?", handoff: HANDOFF }, undefined)).toEqual({
-			kind: "raise",
-			type: "question",
-			detail: "which?",
-			handoff: HANDOFF,
-		});
-		expect(interpret(box, allowed, { status: "done", value: { n: 1 }, handoff: HANDOFF }, undefined)).toEqual(done({ n: 1 }));
-		expect(interpret(box, allowed, { status: "reject", feedback: "no", handoff: HANDOFF }, undefined)).toMatchObject({
-			kind: "failed",
-			name: "protocol",
-		});
-	});
-
-	test("an item's last allowed session is offered no raise, and a raise it yields anyway is `protocol`", () => {
-		const last = allowedOf(store.state, box, { ...first, attempt: 3, chain: 3 });
-		expect(last.raises).toEqual([]);
-		expect(yieldSchema(box, last).properties).toMatchObject({ status: { enum: ["done"] } });
-		expect(yieldSchema(box, last).properties).not.toHaveProperty("raise");
-		expect(briefOf(box, first, last, { board: "/notes/work.md", inherited: false })).not.toContain('"status": "raise"');
-		expect(interpret(box, last, { status: "raise", raise: "question", detail: "?", handoff: HANDOFF }, undefined)).toMatchObject({
-			kind: "failed",
-			name: "protocol",
-		});
-	});
-
-	test("with noEscape a session is offered only the raises a box of the flow answers", () => {
-		const flow = open();
-		const work: Json = { agent: "task:low", brief: "w", out: OUT, raises: ["question", "ask_user"] };
-		const answer: Json = { agent: "task:mid", brief: "{{r}}", in: { r: "work!question" }, out: OUT };
-		flow.store.submit({ kind: "define", boxes: { work, answer } });
-		const sealed = flow.store.state.boxes.work;
-		if (sealed?.kind !== "agent") throw new Error("work is an agent box");
-		const firing: Firing = { ...first, inputs: {} };
-		expect(allowedOf(flow.store.state, sealed, firing).raises).toEqual(["question", "ask_user"]);
-		flow.store.submit({ kind: "define", boxes: {}, noEscape: true });
-		const offered = allowedOf(flow.store.state, sealed, firing);
-		expect(offered.raises).toEqual(["question"]);
-		expect(yieldSchema(sealed, offered).properties).toMatchObject({ raise: { enum: ["question"] } });
-		expect(interpret(sealed, offered, { status: "raise", raise: "ask_user", detail: "?", handoff: HANDOFF }, undefined)).toMatchObject({
-			kind: "failed",
-			name: "protocol",
-		});
-		flow.store.submit({ kind: "define", boxes: { answer: null } });
-		const none = allowedOf(flow.store.state, sealed, firing);
-		expect(yieldSchema(sealed, none).properties).toMatchObject({ status: { enum: ["done"] } });
-		expect(yieldSchema(sealed, none).properties).not.toHaveProperty("detail");
-	});
-
-	test("an agent box that checks others may reject with feedback, which reopens what it checks", () => {
-		const flow = open();
-		const work: Json = { agent: "task:low", brief: "w {{x}}", in: { x: "input.xs[]" }, out: OUT };
-		const review: Json = { agent: "task:mid", brief: "r {{w}}", in: { w: "work[]" }, out: OUT, checks: "work" };
-		flow.store.submit({ kind: "define", boxes: { work, review } });
-		const gate = flow.store.state.boxes.review;
-		if (gate?.kind !== "agent") throw new Error("review is an agent box");
-		const firing: Firing = { ...first, key: "review#0", box: "review", inputs: { w: 1 } };
-		const offered = allowedOf(flow.store.state, gate, firing);
-		expect(yieldSchema(gate, offered).properties).toMatchObject({ status: { enum: ["done", "reject"] }, feedback: { type: "string" } });
-		expect(briefOf(gate, firing, offered, { board: "/notes/r.md", inherited: false })).toContain('{"status": "reject", "feedback": "…"');
-		expect(interpret(gate, offered, { status: "reject", feedback: "the sum is off", handoff: HANDOFF }, undefined)).toEqual({
-			kind: "rejected",
-			output: "the sum is off",
-		});
-		expect(interpret(gate, offered, { status: "reject", feedback: " ", handoff: HANDOFF }, undefined)).toMatchObject({
-			kind: "failed",
-			name: "protocol",
-		});
 	});
 });
 
@@ -1028,7 +729,6 @@ describe("checks of several boxes", () => {
 	const A: Json = { agent: "task:low", brief: "A {{x}}", in: { x: "input.xs[]" }, out: OUT, bound: 2 };
 	const B: Json = { agent: "task:low", brief: "B {{x}}", in: { x: "input.xs[]" }, out: OUT, bound: 3 };
 	const REVIEW: Json = { command: "review {{a}} {{b}}", in: { a: "a[]", b: "b[]" }, checks: ["a", "b"] };
-	const rejected = (output: string): Outcome => ({ kind: "rejected", output });
 
 	function reviewing(review: Json = REVIEW) {
 		const flow = open();
@@ -1106,34 +806,31 @@ describe("checks of several boxes", () => {
 		expect(flow.store.state.items["b#0"]?.phase.kind).toBe("done");
 	});
 
-	test("an agent box checks like a command does, and its rejection survives the log on disk", () => {
+	test("an agent box checks like a command does: its rejection reopens every checked item at its path, and the report says so", () => {
 		const flow = reviewing({ agent: "task:low", brief: "{{a}} {{b}}", in: { a: "a[]", b: "b[]" }, out: OUT, checks: ["a", "b"] });
 		expect(flow.store.everything()).toContain("wire review ← a[], b[] · reject reopens a, b");
 		flow.store.settle("review#0", 1, rejected("disagree"));
-		flow.fire();
-		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "flow-checks-")), "flow.jsonl");
-		for (const action of flow.log) appendLog(file, action);
-		expect(replay(readLog(file))).toEqual(flow.store.state);
+		expect(flow.store.state.mode.kind).toBe("running");
+		expect(flow.store.advance().map((firing) => [firing.key, firing.attempt, firing.continuation?.kind])).toEqual([
+			["a#0", 2, "check"],
+			["b#0", 2, "check"],
+		]);
 	});
 });
 
 describe("noEscape", () => {
 	const WORK: Json = { agent: "task:low", brief: "Do {{x}} {{y}}", in: { x: "input.x", y: "input.y" }, out: OUT };
 
-	test("`define` turns it on alone, the log keeps it, and a log without it replays it off", () => {
+	test("`define` turns it on alone, the log keeps it, and a later `define` without it leaves it on", () => {
 		const flow = open();
 		flow.store.submit({ kind: "define", boxes: { work: WORK } });
 		expect(flow.store.state.noEscape).toBe(false);
 		const verdict = flow.store.submit({ kind: "define", boxes: { work: WORK }, noEscape: true });
 		expect(verdict.lines).toContain("noEscape: on");
 		expect(flow.log.filter((action) => action.kind === "defined").map((action) => action.noEscape)).toEqual([undefined, true]);
-		flow.store.submit({ kind: "define", boxes: {} });
+		flow.store.submit({ kind: "define", boxes: { other: { command: "true" } } });
+		expect(flow.log.filter((action) => action.kind === "defined").map((action) => action.noEscape)).toEqual([undefined, true, undefined]);
 		expect(flow.store.state.noEscape).toBe(true);
-		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "flow-escape-")), "flow.jsonl");
-		for (const action of flow.log) appendLog(file, action);
-		expect(replay(readLog(file)).noEscape).toBe(true);
-		fs.writeFileSync(file, `${JSON.stringify({ kind: "defined", boxes: { work: WORK } })}\n`);
-		expect(replay(readLog(file)).noEscape).toBe(false);
 	});
 
 	test("`run` is refused while any input a box takes has no value", () => {
@@ -1172,29 +869,7 @@ describe("noEscape", () => {
 });
 
 describe("splitting", () => {
-	const SPLITTING: Json = {
-		agent: "task:low",
-		brief: "Do {{slice}} for {{issue}}",
-		in: { slice: "scout.slices[]", issue: "input.issue" },
-		out: OUT,
-		splits: 2,
-		isolated: true,
-	};
-	const CHECK: Json = { command: "check {{w}}", in: { w: "work[]" }, checks: "work" };
-	const REDUCE: Json = { command: "all {{all}}", in: { all: "work" } };
-	const split = (...parts: Json[]): Outcome => ({ kind: "split", parts, handoff: HANDOFF });
 	const inputsOf = (firings: readonly Firing[]) => firings.map((firing) => [firing.key, firing.inputs]);
-
-	function splitting() {
-		const flow = open();
-		flow.store.submit({ kind: "define", boxes: { scout: SCOUT, work: SPLITTING, check: CHECK, reduce: REDUCE } });
-		flow.store.submit({ kind: "supply", name: "issue", value: "#1" });
-		flow.store.submit({ kind: "run" });
-		flow.fire();
-		flow.store.settle("scout", 1, done({ slices: ["a", "b"] }));
-		flow.fire();
-		return flow;
-	}
 
 	test("a split item is replaced by its parts: each fires as an item of the same box, with the part in place of its element", () => {
 		const flow = splitting();
@@ -1315,49 +990,13 @@ describe("splitting", () => {
 		expect(flow.fire()).toEqual(["work#0@1"]);
 	});
 
-	test("a split is yielded only after the author approved its parts, within the depth `splits` allows; `splits` needs a `[]` input and isolation", () => {
-		const flow = splitting();
-		const box = flow.store.state.boxes.work;
-		if (box?.kind !== "agent") throw new Error("work is an agent box");
-		const at = (depth: number) =>
-			allowedOf(flow.store.state, box, {
-				key: "work#0",
-				box: "work",
-				attempt: 1,
-				inputs: {},
-				continuation: null,
-				earlier: undefined,
-				depth,
-				chain: 1,
-			});
-		expect(yieldSchema(box, at(1)).properties).toMatchObject({ status: { enum: ["done", "split"] } });
-		expect(yieldSchema(box, at(1)).properties).not.toHaveProperty("parts");
-		expect(yieldSchema(box, at(2)).properties).toMatchObject({ status: { enum: ["done"] } });
-		expect(interpret(box, at(2), { status: "split", handoff: HANDOFF }, ["x", "y"])).toMatchObject({ kind: "failed", name: "protocol" });
-		expect(interpret(box, at(0), { status: "split", handoff: HANDOFF }, undefined)).toMatchObject({ kind: "failed", name: "protocol" });
-		expect(interpret(box, at(0), { status: "split", handoff: HANDOFF }, ["x", "y"])).toEqual(split("x", "y"));
-		expect(interpret(box, at(0), { status: "done", value: { n: 1 }, handoff: HANDOFF }, ["x", "y"])).toEqual(done({ n: 1 }));
+	test("`splits` needs a `[]` input and isolation", () => {
+		const flow = open();
 		flow.store.submit({ kind: "define", boxes: { lone: { ...(SCOUT as object), splits: 1 } } });
 		expect(flow.store.survey().problems).toEqual([
 			"lone: `splits` needs a `[]` input; the parts of a split item take the place of its element",
 			"lone: `splits` needs `isolated: true`; the parts run as isolated forks of the splitting session",
 		]);
-	});
-
-	test("a part is the fork of the splitting session told which part it does, not told to resume unfinished work", () => {
-		const flow = splitting();
-		const box = flow.store.state.boxes.work;
-		if (box?.kind !== "agent") throw new Error("work is an agent box");
-		flow.store.settle("work#0", 1, split("a1", "a2"));
-		const [part] = flow.store.advance();
-		if (!part) throw new Error("a part fires");
-		const brief = briefOf(box, part, allowedOf(flow.store.state, box, part), { board: "/notes/work#0.0.md", inherited: true });
-		expect(brief).toStartWith("## Your part");
-		expect(brief).toContain("one of 2 forks of that session");
-		expect(brief).toContain("This fork is given part 1");
-		expect(brief).toContain("\n\nDo a1 for #1\n\n");
-		expect(brief).not.toContain("## Earlier work");
-		expect(brief).toContain("`flow_split`");
 	});
 
 	test("a box zipping several `[]` inputs may not split: a part takes the place of one element", () => {
@@ -1373,15 +1012,5 @@ describe("splitting", () => {
 		expect(flow.store.survey().problems).toEqual([
 			"both: `splits` needs exactly one `[]` input; a part takes the place of one element, not of a pair",
 		]);
-	});
-
-	test("a split and its parts survive the log on disk", () => {
-		const flow = splitting();
-		flow.store.settle("work#0", 1, split("a1", { nested: ["a2"] }));
-		flow.fire();
-		const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "flow-split-")), "flow.jsonl");
-		for (const action of flow.log) appendLog(file, action);
-		expect(readLog(file)).toEqual(flow.log);
-		expect(new Store(readLog(file), () => {}).state).toEqual(flow.store.state);
 	});
 });
