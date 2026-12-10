@@ -1,12 +1,41 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { Agent } from "@oh-my-pi/pi-agent-core";
+import { AgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
+import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+
+const tempDirs: string[] = [];
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const db = new Database(":memory:");
+const modelRegistry = new ModelRegistry(new AuthStorage(new SqliteAuthCredentialStore(db)));
+const sessions: AgentSession[] = [];
+function createSession(asyncJobManager?: AsyncJobManager) {
+	const session = new AgentSession({
+		agent: new Agent(),
+		settings: Settings.isolated(),
+		sessionManager: SessionManager.inMemory(process.cwd()),
+		modelRegistry,
+		asyncJobManager,
+	});
+	sessions.push(session);
+	return session;
+}
+afterEach(async () => {
+	for (const session of sessions.splice(0)) await session.dispose();
+});
+afterAll(() => db.close());
+
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentToolResult, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { AgentToolResult } from "@oh-my-pi/pi-coding-agent";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+
 import { type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
 import { executeSwarmMessage, type SwarmMessageKind } from "../extensions/swarm/messages.ts";
 
@@ -31,10 +60,11 @@ type Orchestrator = { readonly id: string; readonly calls: string[] };
 
 function swarmSession() {
 	const dir = mkdtempSync(join(tmpdir(), "swarm-stop-idle-"));
+	tempDirs.push(dir);
 	const manager = new AsyncJobManager({});
 	const registry = AgentRegistry.global();
-	const parent = { sessionManager: { getSessionFile: () => undefined }, asyncJobManager: manager };
-	registry.register({ id: "Main", displayName: "Main", kind: "main", status: "running", session: parent as unknown as AgentSessionHandle });
+	const parent = createSession(manager);
+	registry.register({ id: "Main", displayName: "Main", kind: "main", status: "running", session: parent });
 	const briefs = new Map<string, Brief>();
 	const briefsByParent = new WeakMap<object, Map<string, Brief>>([[parent, briefs]]);
 	const delivered: string[] = [];
@@ -45,13 +75,16 @@ function swarmSession() {
 		options: { readonly parentId?: string; readonly agent?: string } = {},
 	): Orchestrator => {
 		const calls: string[] = [];
-		const session = {
-			abort: async () => {
-				calls.push("abort");
-			},
-			dispose: async () => {
-				calls.push("dispose");
-			},
+		const session = createSession();
+		const abort = session.abort.bind(session);
+		session.abort = async (options) => {
+			calls.push("abort");
+			await abort(options);
+		};
+		const dispose = session.dispose.bind(session);
+		session.dispose = async (options) => {
+			calls.push("dispose");
+			await dispose(options);
 		};
 		const sessionFile = join(dir, `${id}.jsonl`);
 		writeFileSync(sessionFile, "");
@@ -62,7 +95,7 @@ function swarmSession() {
 			parentId: options.parentId ?? "Main",
 			status,
 			sessionFile,
-			session: status === "aborted" ? null : (session as unknown as AgentSessionHandle),
+			session: status === "aborted" ? null : session,
 		});
 		briefs.set(id, BRIEF);
 		return { id, calls };
@@ -76,7 +109,7 @@ function swarmSession() {
 			kind === "fact" ? { to, kind, content: "API returns 404", source: "curl" } : { to, kind, content: "PR 670 merged; release it." },
 			undefined,
 			undefined,
-			{ agent: { id: "Main", kind: caller, depth: 0, name: "Main" } } as unknown as ExtensionContext,
+			stubExtensionContext({ agent: { id: "Main", kind: caller, depth: 0, name: "Main" } }),
 			{
 				send: async (target) => {
 					delivered.push(target);

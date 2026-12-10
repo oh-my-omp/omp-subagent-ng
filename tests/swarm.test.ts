@@ -1,8 +1,34 @@
-import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { Agent } from "@oh-my-pi/pi-agent-core";
+import { AgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
+import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+
+const db = new Database(":memory:");
+const modelRegistry = new ModelRegistry(new AuthStorage(new SqliteAuthCredentialStore(db)));
+const sessions: AgentSession[] = [];
+function createSession(asyncJobManager?: AsyncJobManager) {
+	const session = new AgentSession({
+		agent: new Agent(),
+		settings: Settings.isolated(),
+		sessionManager: SessionManager.inMemory(process.cwd()),
+		modelRegistry,
+		asyncJobManager,
+	});
+	sessions.push(session);
+	return session;
+}
+afterEach(async () => {
+	for (const session of sessions.splice(0)) await session.dispose();
+});
+afterAll(() => db.close());
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRef, AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
+import { AgentRegistry, type RegisterInput } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import {
 	checkMainSwarmWrite,
 	checkOrchestratorToolCall,
@@ -20,6 +46,7 @@ import {
 import { executeSwarmMessage, formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "../extensions/swarm/preflight.ts";
 import { mainToolSet, orchestrationRoom, orchestratorToolSet } from "../extensions/swarm/tools.ts";
+import { MAIN_AGENT } from "./extension-harness.ts";
 
 const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "swarm_message", "flow_split"]);
 
@@ -200,42 +227,55 @@ describe("swarm preflight", () => {
 	});
 });
 
-function fakeRegistry(refs: readonly AgentRef[]): AgentRegistryApi {
-	const map = new Map(refs.map((ref) => [ref.id, ref]));
-	return {
-		get: (id: string) => map.get(id),
-		list: () => [...map.values()],
-	} as unknown as AgentRegistryApi;
+function registryWith(inputs: readonly RegisterInput[]) {
+	const registry = new AgentRegistry();
+	for (const input of inputs) registry.register(input);
+	return registry;
 }
 
-function fakeRef(partial: {
+function orchestrator(input: {
 	readonly id: string;
-	readonly parentId?: string;
-	readonly kind?: "main" | "sub";
+	readonly parentId: string;
 	readonly name?: string;
-	readonly status?: "running" | "idle" | "parked";
+	readonly status?: "running" | "idle";
 	readonly createdAt?: number;
 	readonly aborted?: string[];
 	readonly hasSession?: boolean;
-}): AgentRef {
-	const session =
-		partial.hasSession === false
-			? null
-			: {
-					messages: [{ role: "user", content: "work" }],
-					abort: async (opts?: { reason?: string }) => {
-						partial.aborted?.push(opts?.reason ?? "abort");
-					},
-				};
+}): RegisterInput {
+	const session = input.hasSession === false ? null : createSession();
+	if (session) {
+		session.agent.replaceMessages([{ role: "user", content: "work", timestamp: 0 }]);
+		const abort = session.abort.bind(session);
+		session.abort = async (options) => {
+			input.aborted?.push(options?.reason ?? "abort");
+			await abort(options);
+		};
+	}
 	return {
-		id: partial.id,
-		parentId: partial.parentId,
-		kind: partial.kind ?? "sub",
-		displayName: partial.name ?? "swarm:orchestrator",
-		status: partial.status ?? "running",
-		createdAt: partial.createdAt ?? Date.now() - 30_000,
+		id: input.id,
+		parentId: input.parentId,
+		kind: "sub",
+		displayName: input.name ?? "swarm:orchestrator",
+		status: input.status ?? "running",
+		createdAt: input.createdAt ?? Date.now() - 30_000,
 		session,
-	} as unknown as AgentRef;
+	};
+}
+
+function withRunningJobs(...ids: string[]) {
+	const manager = new AsyncJobManager({});
+	for (const id of ids)
+		manager.register(
+			"task",
+			id,
+			({ signal }) => {
+				const { promise, resolve } = Promise.withResolvers<string>();
+				signal.addEventListener("abort", () => resolve("aborted"), { once: true });
+				return promise;
+			},
+			{ id, agentId: id, ownerId: "Main" },
+		);
+	return manager;
 }
 
 describe("multi-orchestrator conflict probe", () => {
@@ -260,18 +300,18 @@ describe("multi-orchestrator conflict probe", () => {
 
 	test("allows spawning Nth orchestrator when all N-1 running orchestrators report UNRELATED", async () => {
 		const brief = paramsSchema.parse(BRIEF);
-		const refA = fakeRef({ id: "OrchA", parentId: "Main" });
-		const refB = fakeRef({ id: "OrchB", parentId: "Main" });
-		const finished = fakeRef({ id: "OrchDone", parentId: "Main", status: "idle" });
+		const refA = orchestrator({ id: "OrchA", parentId: "Main" });
+		const refB = orchestrator({ id: "OrchB", parentId: "Main" });
+		const finished = orchestrator({ id: "OrchDone", parentId: "Main", status: "idle" });
 		const probed: string[] = [];
 		const decision = await evaluateOrchestratorConflicts(
-			{ agent: { id: "Main", kind: "main", depth: 0, name: "Main" } } as never,
-			{ asyncJobManager: { getJob: () => ({ status: "running" }), cancel: () => true } } as never,
+			stubExtensionContext({ agent: MAIN_AGENT }),
+			{ asyncJobManager: new AsyncJobManager({}) },
 			brief,
 			new Map(),
 			undefined,
 			{
-				registry: fakeRegistry([refA, refB, finished]),
+				registry: registryWith([refA, refB, finished]),
 				probeSession: async (ref) => {
 					probed.push(ref.id);
 					return "VERDICT: UNRELATED\nCURRENT_WORK: Disjoint subsystem\nREASON: No overlap";
@@ -284,16 +324,16 @@ describe("multi-orchestrator conflict probe", () => {
 
 	test("aggregates conflict reports from multiple running orchestrators and blocks spawn", async () => {
 		const brief = paramsSchema.parse(BRIEF);
-		const refA = fakeRef({ id: "OrchA", parentId: "Main" });
-		const refB = fakeRef({ id: "OrchB", parentId: "Main" });
+		const refA = orchestrator({ id: "OrchA", parentId: "Main" });
+		const refB = orchestrator({ id: "OrchB", parentId: "Main" });
 		const decision = await evaluateOrchestratorConflicts(
-			{ agent: { id: "Main", kind: "main", depth: 0, name: "Main" } } as never,
-			{ asyncJobManager: { getJob: () => ({ status: "running" }), cancel: () => true } } as never,
+			stubExtensionContext({ agent: MAIN_AGENT }),
+			{ asyncJobManager: new AsyncJobManager({}) },
 			brief,
 			new Map(),
 			undefined,
 			{
-				registry: fakeRegistry([refA, refB]),
+				registry: registryWith([refA, refB]),
 				probeSession: async (ref) => `VERDICT: RELATED\nCURRENT_WORK: ${ref.id} editing cache\nREASON: ${ref.id} owns src/cache`,
 			},
 		);
@@ -311,30 +351,21 @@ describe("multi-orchestrator conflict probe", () => {
 	test("treats timed-out or throwing orchestrator as dead, cancels it, and allows spawn when live peers are unrelated", async () => {
 		const brief = paramsSchema.parse(BRIEF);
 		const aborted: string[] = [];
-		const cancelled: string[] = [];
-		const refAlive = fakeRef({ id: "OrchAlive", parentId: "Main" });
-		const refHung = fakeRef({ id: "OrchHung", parentId: "Main", aborted });
+		const manager = withRunningJobs("OrchAlive", "OrchHung");
+		const refAlive = orchestrator({ id: "OrchAlive", parentId: "Main" });
+		const refHung = orchestrator({ id: "OrchHung", parentId: "Main", aborted });
 		const briefs = new Map<string, Brief>([
 			["OrchAlive", brief],
 			["OrchHung", brief],
 		]);
 		const decision = await evaluateOrchestratorConflicts(
-			{ agent: { id: "Main", kind: "main", depth: 0, name: "Main" } } as never,
-			{
-				asyncJobManager: {
-					getJob: () => ({ status: "running" }),
-					getRunningJobs: () => [{ id: "OrchHung", type: "task", agentId: "OrchHung", ownerId: "Main", status: "running" }],
-					cancel: (id: string) => {
-						cancelled.push(id);
-						return true;
-					},
-				},
-			} as never,
+			stubExtensionContext({ agent: MAIN_AGENT }),
+			{ asyncJobManager: manager },
 			brief,
 			briefs,
 			undefined,
 			{
-				registry: fakeRegistry([refAlive, refHung]),
+				registry: registryWith([refAlive, refHung]),
 				timeoutMs: 30,
 				probeSession: async (ref, _prompt, signal) => {
 					if (ref.id === "OrchHung") {
@@ -348,7 +379,7 @@ describe("multi-orchestrator conflict probe", () => {
 		);
 		expect(decision.kind).toBe("allow");
 		expect(decision.killed.map((k) => k.id)).toEqual(["OrchHung"]);
-		expect(cancelled).toEqual(["OrchHung"]);
+		expect(manager.getJob("OrchHung")?.status).toBe("cancelled");
 		expect(aborted.length).toBe(1);
 		expect(briefs.has("OrchHung")).toBe(false);
 		expect(formatKilledNotice(decision.killed)).toContain("OrchHung");
@@ -357,15 +388,15 @@ describe("multi-orchestrator conflict probe", () => {
 	test("booting same-turn orchestrator without attached session falls back to brief judge instead of being killed", async () => {
 		const briefA = paramsSchema.parse(BRIEF);
 		const briefB = paramsSchema.parse({ ...BRIEF, goal: "Also audit src/cache" });
-		const refBooting = fakeRef({ id: "OrchBoot", parentId: "Main", hasSession: false, createdAt: Date.now() });
+		const refBooting = orchestrator({ id: "OrchBoot", parentId: "Main", hasSession: false, createdAt: Date.now() });
 		const decision = await evaluateOrchestratorConflicts(
-			{ agent: { id: "Main", kind: "main", depth: 0, name: "Main" } } as never,
-			{ asyncJobManager: { getJob: () => ({ status: "running" }), cancel: () => true } } as never,
+			stubExtensionContext({ agent: MAIN_AGENT }),
+			{ asyncJobManager: new AsyncJobManager({}) },
 			briefB,
 			new Map([["OrchBoot", briefA]]),
 			undefined,
 			{
-				registry: fakeRegistry([refBooting]),
+				registry: registryWith([refBooting]),
 				judgeBootingBrief: async () => "VERDICT: RELATED\nCURRENT_WORK: Cache audit\nREASON: Duplicate cache audit",
 			},
 		);
@@ -400,38 +431,24 @@ describe("typed swarm_message", () => {
 	});
 
 	test("refuses finished orchestrators and cancels cleanly on stop", async () => {
-		const cancelled: string[] = [];
 		const aborted: string[] = [];
-		const liveRef = fakeRef({ id: "OrchLive", parentId: "Main", status: "running", aborted });
-		const idleRef = fakeRef({ id: "OrchDone", parentId: "Main", status: "idle" });
-		const parentSession = {
-			sessionManager: { getSessionFile: () => undefined },
-			asyncJobManager: {
-				getJob: (id: string) => ({ status: id === "OrchLive" ? "running" : "completed" }),
-				getRunningJobs: () => [{ id: "OrchLive", type: "task", agentId: "OrchLive", ownerId: "Main", status: "running" }],
-				cancel: (id: string) => {
-					cancelled.push(id);
-					return true;
-				},
-			},
-		};
-		const mainRef = { id: "Main", kind: "main", session: parentSession } as unknown as AgentRef;
-		const registry = fakeRegistry([mainRef, liveRef, idleRef]);
-
-		const origGet = (await import("@oh-my-pi/pi-coding-agent/registry/agent-registry")).AgentRegistry.global;
-		const ctx = { agent: { id: "Main", kind: "main", depth: 0, name: "Main" } } as never;
-		void origGet;
+		const liveRef = orchestrator({ id: "OrchLive", parentId: "Main", status: "running", aborted });
+		const idleRef = orchestrator({ id: "OrchDone", parentId: "Main", status: "idle" });
+		const manager = withRunningJobs("OrchLive");
+		manager.register("task", "OrchDone", async () => "done", { id: "OrchDone", agentId: "OrchDone", ownerId: "Main" });
+		await manager.getJob("OrchDone")?.promise;
+		const parentSession = createSession(manager);
+		const registry = registryWith([liveRef, idleRef]);
+		registry.register({ id: "Main", displayName: "Main", kind: "main", session: parentSession });
+		const ctx = stubExtensionContext({ agent: MAIN_AGENT });
 
 		const sent: { to: string; message: string }[] = [];
 		const briefs = new WeakMap<object, Map<string, Brief>>();
 		const map = new Map<string, Brief>([["OrchLive", paramsSchema.parse(BRIEF)]]);
 		briefs.set(parentSession, map);
 
-		const globalReg = (await import("@oh-my-pi/pi-coding-agent/registry/agent-registry")).AgentRegistry.global();
-		const prevMain = globalReg.get("Main");
-		if (!prevMain) {
-			globalReg.register(mainRef);
-		}
+		const previous = AgentRegistry.global();
+		AgentRegistry.installGlobal(registry);
 		const inFlight = new Set<string>();
 		try {
 			const resIdle = await executeSwarmMessage(
@@ -478,18 +495,18 @@ describe("typed swarm_message", () => {
 				{ registry },
 			);
 			expect(resStop.isError).not.toBe(true);
-			expect(cancelled).toEqual(["OrchLive"]);
+			expect(manager.getJob("OrchLive")?.status).toBe("cancelled");
 			expect(aborted.length).toBe(1);
 			expect(map.has("OrchLive")).toBe(false);
 		} finally {
-			if (!prevMain) globalReg.unregister("Main");
+			AgentRegistry.installGlobal(previous);
 		}
 	});
 });
 
 describe("hard boundaries", () => {
 	test("orchestrator cannot write repo files or call edit/ast_edit/delete, but may write local://, agent://, proc://", () => {
-		const reg = fakeRegistry([]);
+		const reg = registryWith([]);
 		expect(checkOrchestratorToolCall("edit", { path: "src/a.ts" }, "Orch", reg).kind).toBe("block");
 		expect(checkOrchestratorToolCall("ast_edit", { path: "src/a.ts" }, "Orch", reg).kind).toBe("block");
 		expect(checkOrchestratorToolCall("delete", { path: "src/a.ts" }, "Orch", reg).kind).toBe("block");
@@ -501,8 +518,8 @@ describe("hard boundaries", () => {
 	});
 
 	test("orchestrator cannot submit terminal yield while children are running, but incremental yield is allowed", () => {
-		const regWithRunning = fakeRegistry([fakeRef({ id: "Orch.Worker1", parentId: "Orch", name: "task:mid", status: "running" })]);
-		const regAllIdle = fakeRegistry([fakeRef({ id: "Orch.Worker1", parentId: "Orch", name: "task:mid", status: "idle" })]);
+		const regWithRunning = registryWith([orchestrator({ id: "Orch.Worker1", parentId: "Orch", name: "task:mid", status: "running" })]);
+		const regAllIdle = registryWith([orchestrator({ id: "Orch.Worker1", parentId: "Orch", name: "task:mid", status: "idle" })]);
 
 		expect(isTerminalYieldInput({ type: "result", data: { result: "done", evidence: "x", open: "" } })).toBe(true);
 		expect(isTerminalYieldInput({ type: ["evidence"], data: "partial" })).toBe(false);
@@ -518,9 +535,9 @@ describe("hard boundaries", () => {
 	});
 
 	test("main in swarm mode cannot message grandchildren or send free-form IRC to orchestrators, but control subpaths pass", () => {
-		const reg = fakeRegistry([
-			fakeRef({ id: "NativePort", parentId: "Main", name: "swarm:orchestrator", status: "running" }),
-			fakeRef({ id: "NativePort.Layout", parentId: "NativePort", name: "astra", status: "running" }),
+		const reg = registryWith([
+			orchestrator({ id: "NativePort", parentId: "Main", name: "swarm:orchestrator", status: "running" }),
+			orchestrator({ id: "NativePort.Layout", parentId: "NativePort", name: "astra", status: "running" }),
 		]);
 
 		const gcBlock = checkMainSwarmWrite("write", { path: "agent://NativePort.Layout", content: "hi" }, "Main", reg);
