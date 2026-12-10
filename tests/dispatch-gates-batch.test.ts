@@ -1,6 +1,5 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog";
-import { type AgentSession, AuthStorage, ModelRegistry } from "@oh-my-pi/pi-coding-agent";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -13,7 +12,7 @@ import {
 	SPLIT_CHECK_ROLE,
 } from "../extensions/_shared/dispatch-gates.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { MAIN_AGENT } from "./extension-harness.ts";
+import { hostSessions, MAIN_AGENT } from "./extension-harness.ts";
 
 const HAIKU = getBundledModel("anthropic", "claude-haiku-4-5");
 const SONNET = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -26,9 +25,12 @@ beforeEach(() => {
 });
 
 let poolReads = 0;
-const auth = await AuthStorage.create(":memory:");
-afterAll(() => auth.close());
-const modelRegistry = new ModelRegistry(auth, undefined, { ignoreLocalModelConfig: true, settings, cacheDbPath: ":memory:" });
+const sessions = hostSessions();
+afterAll(async () => {
+	await sessions.disposeAll();
+	sessions.close();
+});
+const { modelRegistry } = sessions;
 modelRegistry.getAvailable = () => {
 	poolReads += 1;
 	return [HAIKU, SONNET];
@@ -42,13 +44,7 @@ AgentRegistry.global().register({
 	kind: "main",
 	status: "running",
 	sessionFile: "/tmp/dispatch-gates-batch.jsonl",
-	session: {
-		sessionId: sessionManager.getSessionId(),
-		settings,
-		sessionManager,
-		modelRegistry,
-		agent: { telemetry: undefined, metadataForProvider: () => undefined },
-	} as unknown as AgentSession,
+	session: sessions.create({ settings, sessionManager }),
 });
 afterAll(() => AgentRegistry.resetGlobalForTests());
 
