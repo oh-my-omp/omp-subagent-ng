@@ -1,11 +1,17 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { ExtensionAgentIdentity, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { BoundedSet, type DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
 import { installTaskSplitCheck } from "../extensions/task-split-check/index.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { type LogRecord, loadExtension, recordingLogger, type ToolCallOutcome } from "./extension-harness.ts";
 
 const answers = new Map<string, string>();
 let judgeCalls = 0;
 const prompts: string[] = [];
 let splitFlagged = false;
+const logs: LogRecord[] = [];
+let toolCallIds = 0;
 
 const ask: DispatchAsk = () => async (_systemPrompt, prompt) => {
 	judgeCalls += 1;
@@ -16,41 +22,27 @@ const ask: DispatchAsk = () => async (_systemPrompt, prompt) => {
 	return { kind: "text", text: [...answers.values()][0] ?? "split: false" };
 };
 
-type ToolCallHandler = (
-	event: { toolName: string; input: unknown },
-	ctx: unknown,
-) => Promise<{ block?: boolean; reason?: string } | undefined>;
+type ToolCallHandler = (event: { toolName: string; input: Record<string, unknown> }, ctx: ExtensionContext) => Promise<ToolCallOutcome | undefined>;
 
-const loadExtension = (): { handler: ToolCallHandler } => {
-	let handler: ToolCallHandler | undefined;
-	const pi = {
-		on: (_event: string, h: ToolCallHandler) => {
-			handler = h;
-		},
-		logger: { info: () => {}, warn: () => {} },
-	} as never;
-	installTaskSplitCheck(pi, { ask, declares: () => Promise.resolve(splitFlagged), memory: new BoundedSet() });
-	if (handler === undefined) throw new Error("task-split-check did not register a tool_call handler");
-	return { handler };
+const loadSplitCheck = async (): Promise<{ handler: ToolCallHandler }> => {
+	const loaded = await loadExtension((api) =>
+		installTaskSplitCheck(stubExtensionApi({ on: api.on, logger: recordingLogger(logs) }), {
+			ask,
+			declares: () => Promise.resolve(splitFlagged),
+			memory: new BoundedSet(),
+		}),
+	);
+	return {
+		handler: (event, ctx) => loaded.toolCall({ type: "tool_call", toolCallId: `task-${++toolCallIds}`, ...event }, ctx),
+	};
 };
 
-const mainCtx = {
-	agent: { kind: "main", id: "Main", name: "main", depth: 0 },
-	sessionManager: { getCwd: () => "/repo", getSessionId: () => "main-session", getSessionFile: () => undefined },
-	modelRegistry: { resolver: () => undefined },
-} as never;
+const contextOf = (agent: ExtensionAgentIdentity): ExtensionContext =>
+	stubExtensionContext({ agent, sessionManager: SessionManager.inMemory("/repo") });
 
-const orchestratorCtx = {
-	agent: { kind: "sub", id: "Swarm", name: "swarm:orchestrator", depth: 1 },
-	sessionManager: { getCwd: () => "/repo", getSessionId: () => "orchestrator-session", getSessionFile: () => undefined },
-	modelRegistry: { resolver: () => undefined },
-} as never;
-
-const workerCtx = {
-	agent: { kind: "sub", id: "Swarm.Worker", name: "task:high", depth: 2 },
-	sessionManager: { getCwd: () => "/repo", getSessionId: () => "worker-session", getSessionFile: () => undefined },
-	modelRegistry: { resolver: () => undefined },
-} as never;
+const mainCtx = contextOf({ kind: "main", id: "Main", name: "main", depth: 0 });
+const orchestratorCtx = contextOf({ kind: "sub", id: "Swarm", name: "swarm:orchestrator", depth: 1 });
+const workerCtx = contextOf({ kind: "sub", id: "Swarm.Worker", name: "task:high", depth: 2 });
 
 const dispatch = (context: string | undefined, task: string) => ({
 	context,
@@ -63,10 +55,15 @@ describe("task-split-check recall through tool_call", () => {
 		judgeCalls = 0;
 		prompts.length = 0;
 		splitFlagged = false;
+		logs.length = 0;
+	});
+
+	afterEach(() => {
+		expect(logs.filter((record) => record.level === "warn")).toEqual([]);
 	});
 
 	test("the split check judges only the swarm orchestrator's dispatches", async () => {
-		const { handler } = loadExtension();
+		const { handler } = await loadSplitCheck();
 		splitFlagged = true;
 		answers.set("audit the parser and rewrite the CLI", "split: true\nreport-limit: false");
 
@@ -84,7 +81,7 @@ describe("task-split-check recall through tool_call", () => {
 	});
 
 	test("miss judges, identical repeat recalls, boundary-shifted content judges again", async () => {
-		const { handler } = loadExtension();
+		const { handler } = await loadSplitCheck();
 		answers.set("run the probe command", "report-limit: false");
 
 		const first = await handler({ toolName: "task", input: dispatch("evidence-context", "run the probe command") }, mainCtx);
@@ -104,7 +101,7 @@ describe("task-split-check recall through tool_call", () => {
 	});
 
 	test("normalization variants share one memory entry", async () => {
-		const { handler } = loadExtension();
+		const { handler } = await loadSplitCheck();
 		answers.set("do one thing", "report-limit: false");
 
 		const callsBefore = judgeCalls;
