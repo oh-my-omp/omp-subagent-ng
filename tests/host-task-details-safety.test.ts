@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { SelectorController } from "@oh-my-pi/pi-coding-agent/modes/controllers/selector-controller";
-import { type ReplayTarget, UiHelpers } from "@oh-my-pi/pi-coding-agent/modes/utils/ui-helpers";
+import { UiHelpers } from "@oh-my-pi/pi-coding-agent/modes/utils/ui-helpers";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { parseFrontmatter } from "@oh-my-pi/pi-utils/frontmatter";
@@ -71,23 +71,59 @@ describe("host native safety for non-snapshot task tool details", () => {
 		manager.appendMessage(taskResult("tc-abort", { __synthetic: true, source: "assistant_stop_aborted" }));
 
 		let latestFactory: (() => unknown) | undefined;
-		const controller = new SelectorController({
-			sessionManager: manager,
-			viewSession: { sessionManager: manager },
-			shell: {
-				native: () => null,
-				size: () => ({ rows: 30, cols: 100 }),
-				overlays: {
-					show: (factory: () => unknown) => {
-						latestFactory = factory;
-						return { close: () => {} };
-					},
+		const shell = {
+			transcript: { blocks: () => [], retired: () => false, remove: () => {}, settle: () => {} },
+			size: () => ({ rows: 30, cols: 100 }),
+			overlays: {
+				show: (factory: () => unknown) => {
+					latestFactory = factory;
+					return { close: () => {} };
 				},
 			},
-			showStatus: () => {},
-			focusActiveEditorArea: () => {},
-		} as unknown as ConstructorParameters<typeof SelectorController>[0]);
+		};
 
+		const context = (native: () => true | null) =>
+			({
+				sessionManager: manager,
+				showStatus: () => {},
+				focusActiveEditorArea: () => {},
+				pendingTools: new Map(),
+				viewSession: {
+					activeToolExecutionUpdates: () => [],
+					getAsyncJobSnapshot: () => ({ running: [] }),
+					getToolByName: () => undefined,
+					sessionManager: manager,
+					isStreaming: false,
+				},
+				lastAssistantUsage: undefined,
+				servedModelTracker: undefined,
+				statusLine: { refresh: () => {} },
+				updateEditorBorderColor: () => {},
+				settings: Settings.isolated(),
+				toolActivity: "visible",
+				transcriptBlocks: new WeakMap(),
+				present: () => ({ id: "b" }),
+				presentAssistant: () => ({
+					block: { id: "a" },
+					finalized: { set: () => {} },
+					cacheInvalidation: { set: () => {} },
+					servedModelMismatch: { set: () => {} },
+					turnStats: { set: () => {} },
+					suppressedError: { set: () => {} },
+				}),
+				presentMessage: () => ({ id: "m" }),
+				presentToolCall: (call: { id: string }) => ({
+					updateResult: () => {},
+					seal: () => {},
+					parkAsBackground: () => {},
+					block: { id: call.id },
+				}),
+				presentReadGroup: () => ({ seal: () => {} }),
+				presentExecRun: () => {},
+				presentFileChanges: () => {},
+				shell: { ...shell, native },
+			}) as unknown as ConstructorParameters<typeof SelectorController>[0];
+		const controller = new SelectorController(context(() => null));
 		await controller.showUserMessageSelector();
 		const rewindRoot = resolveChildren(latestFactory?.() as Parameters<typeof resolveChildren>[0])();
 		const rewindBar = (rewindRoot[0]?.children() ?? [])[0] as UiNode | undefined;
@@ -112,47 +148,7 @@ describe("host native safety for non-snapshot task tool details", () => {
 			for (const block of turn.blocks) expect(() => block.props()).not.toThrow();
 		}
 
-		const target = {
-			pendingTools: new Map(),
-			viewSession: {
-				activeToolExecutionUpdates: () => [],
-				getAsyncJobSnapshot: () => ({ running: [] }),
-				getToolByName: () => undefined,
-				sessionManager: { getCwd: () => "/tmp", getConversationTip: () => undefined, getEntries: () => [] },
-				isStreaming: false,
-			},
-			lastAssistantUsage: undefined,
-			servedModelTracker: undefined,
-			statusLine: { refresh: () => {} },
-			updateEditorBorderColor: () => {},
-			settings: Settings.isolated(),
-			hideToolActivity: false,
-			transcriptBlocks: new WeakMap(),
-			present: () => ({ id: "b" }),
-			presentAssistant: () => ({
-				block: { id: "a" },
-				finalized: { set: () => {} },
-				cacheInvalidation: { set: () => {} },
-				servedModelMismatch: { set: () => {} },
-				turnStats: { set: () => {} },
-				suppressedError: { set: () => {} },
-			}),
-			presentMessage: () => ({ id: "m" }),
-			presentToolCall: (call: { id: string }) => ({
-				updateResult: () => {},
-				seal: () => {},
-				parkAsBackground: () => {},
-				block: { id: call.id },
-			}),
-			presentReadGroup: () => ({ seal: () => {} }),
-			presentExecRun: () => {},
-			presentFileChanges: () => {},
-			shell: {
-				native: () => true,
-				transcript: { blocks: () => [], retired: () => false, remove: () => {}, settle: () => {} },
-			},
-		} as unknown as ReplayTarget;
-		const helpers = new UiHelpers(target as never);
+		const helpers = new UiHelpers(context(() => true));
 		expect(() => helpers.renderSessionContext(manager.buildSessionContext())).not.toThrow();
 	});
 });

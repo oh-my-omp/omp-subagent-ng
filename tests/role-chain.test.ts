@@ -3,6 +3,7 @@ import type { AssistantMessage, StopReason } from "@oh-my-pi/pi-ai";
 import { getBundledModel, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	type AnswerStopReason,
 	type AttemptBudget,
@@ -11,6 +12,8 @@ import {
 	type RoleChainReply,
 } from "../extensions/_shared/role-chain.ts";
 import type { RoleModel } from "../extensions/_shared/roles.ts";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { MAIN_AGENT } from "./extension-harness.ts";
 
 type Outcome = "hang" | "error" | "aborted-reply" | "length" | "toolUse" | "answer";
 const outcomes = new Map<string, Outcome>();
@@ -64,6 +67,7 @@ const ports: RoleChainPorts = {
 
 const keyless = new Set<string>();
 let refusal: Error | undefined;
+const sessionManager = SessionManager.inMemory("/repo");
 AgentRegistry.global().register({
 	id: "chain",
 	displayName: "chain",
@@ -71,8 +75,8 @@ AgentRegistry.global().register({
 	status: "running",
 	sessionFile: "/tmp/role-chain-session.jsonl",
 	session: {
-		sessionId: "s",
-		sessionManager: {},
+		sessionId: sessionManager.getSessionId(),
+		sessionManager,
 		modelRegistry: {
 			getApiKey: async (model: { id: string }) => (keyless.has(model.id) ? undefined : "key"),
 			resolver: () => undefined,
@@ -98,7 +102,7 @@ const model = (id: string): RoleModel => ({
 const EFFORT = THINKING_EFFORTS[0] as (typeof THINKING_EFFORTS)[number];
 const ACCEPT_ALL = () => true;
 const ACCEPT_STOP = (stopReason: AnswerStopReason) => stopReason === "stop";
-const ctx = { agent: { id: "chain" } } as never;
+const ctx = stubExtensionContext({ agent: { ...MAIN_AGENT, id: "chain" } });
 
 const run = (signal: AbortSignal, budget: AttemptBudget, accepts: (stopReason: AnswerStopReason) => boolean): Promise<RoleChainReply> =>
 	completeResolvedRoles(ctx, { kind: "resolved", purpose: "default", models: chain }, "sys", "p", EFFORT, signal, budget, accepts, ports);

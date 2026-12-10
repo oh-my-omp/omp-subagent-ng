@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { CompactionSummaryMessage } from "@oh-my-pi/pi-agent-core/compaction/messages";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import type { AgentSessionHandle, AgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	finishInquiry,
 	GRACE_MS,
@@ -14,6 +15,8 @@ import {
 	withProgress,
 } from "../extensions/fork-task/subagent-progress.ts";
 import { type FileOpsPruneReport, getSharedCompactCoordinator } from "../omomp-shared/compact-handoff.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { assistantToolCall, loadExtension, MAIN_AGENT, toolResult } from "./extension-harness.ts";
 
 type Probe = {
 	readonly subagent: Subagent;
@@ -124,7 +127,7 @@ describe("subagent progress collection", () => {
 
 describe("subagent progress placement", () => {
 	const user = (text: string): AgentMessage => ({ role: "user", content: text, timestamp: 1 });
-	const summary = (text: string, timestamp: number): AgentMessage => ({
+	const summary = (text: string, timestamp: number): CompactionSummaryMessage => ({
 		role: "compactionSummary",
 		summary: text,
 		tokensBefore: 10,
@@ -141,39 +144,22 @@ describe("subagent progress placement", () => {
 	});
 
 	test("splices after the assistant + toolResult fold boundary for anthropicCompaction summaries", () => {
-		const anthropicSummary = {
+		const anthropicSummary: CompactionSummaryMessage = {
 			...summary("native", 2),
-			providerPayload: { type: "anthropicCompaction", content: "opaque" },
-		} as unknown as AgentMessage;
-		const assistantTurn = {
-			role: "assistant",
-			content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "a.ts" } }],
-			api: "anthropic-messages",
-			provider: "anthropic",
-			model: "claude-sonnet-4-5",
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "toolUse",
-			timestamp: 3,
-		} as unknown as AgentMessage;
-		const toolResult = (toolCallId: string, timestamp: number): AgentMessage =>
-			({
-				role: "toolResult",
-				toolCallId,
-				toolName: "read",
-				content: [{ type: "text", text: "ok" }],
-				isError: false,
-				timestamp,
-			}) as unknown as AgentMessage;
+			providerPayload: { type: "anthropicCompaction", provider: "anthropic", content: "opaque" },
+		};
+		const assistantTurn = assistantToolCall("call-1", "read", { path: "a.ts" }, 3);
 
 		const placed = withProgress(
-			[summary("old", 1), user("a"), anthropicSummary, assistantTurn, toolResult("call-1", 4), toolResult("call-2", 5), user("b")],
+			[
+				summary("old", 1),
+				user("a"),
+				anthropicSummary,
+				assistantTurn,
+				toolResult("call-1", "read", "ok", 4),
+				toolResult("call-2", "read", "ok", 5),
+				user("b"),
+			],
 			"<subagent-progress>fold-safe</subagent-progress>",
 		);
 		expect(placed.map((message) => message.role)).toEqual([
@@ -203,27 +189,83 @@ const EMPTY_PRUNE_REPORT: FileOpsPruneReport = {
 	selectedPaths: [],
 };
 
+function rootContext() {
+	return stubExtensionContext({ agent: { ...MAIN_AGENT, id: "root-agent" }, sessionManager: SessionManager.inMemory("/repo") });
+}
+function progressSession(
+	runStartedAt: number | undefined,
+	reply: () => string,
+): AgentSessionHandle & Pick<AgentViewSession, "activeToolExecutionUpdates" | "runEphemeralTurn"> {
+	const sessionManager = SessionManager.inMemory("/repo");
+	const unexpected = (): never => {
+		throw new Error("unexpected progress session operation");
+	};
+	return {
+		instanceKey: `worker:${sessionManager.getSessionId()}`,
+		sessionManager,
+		agent: { isPaused: false, state: { messages: [], streamMessage: null, pendingToolCalls: new Set() } },
+		isStreaming: runStartedAt !== undefined,
+		runStartedAt,
+		ircWakesPending: false,
+		hasPendingWake: false,
+		messages: [],
+		sessionFile: undefined,
+		model: undefined,
+		thinkingLevel: undefined,
+		servingModel: undefined,
+		effectiveExtensionRoots: { explicit: [], configured: [], configuredLevel: "project", mode: "explicit-only" },
+		hindsightActive: false,
+		subscribe: unexpected,
+		subscribeRunState: unexpected,
+		getSessionStats: unexpected,
+		getAdvisorStatusOverview: unexpected,
+		getSessionAgents: unexpected,
+		hasQueuedIrcFrom: unexpected,
+		hasIrcInterrupts: unexpected,
+		emitIrcRelayObservation: unexpected,
+		deliverIrcMessage: unexpected,
+		waitForIrcReplies: unexpected,
+		prompt: unexpected,
+		steer: unexpected,
+		abort: unexpected,
+		applyAgentModelChange: unexpected,
+		setWorkPoolYieldItems: unexpected,
+		dispose: unexpected,
+		activeToolExecutionUpdates: () => [],
+		runEphemeralTurn: async () => {
+			const replyText = reply();
+			return {
+				replyText,
+				assistantMessage: {
+					role: "assistant",
+					provider: "anthropic",
+					api: "anthropic-messages",
+					model: "claude-sonnet-4-5",
+					stopReason: "stop",
+					content: [{ type: "text", text: replyText }],
+					timestamp: 0,
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+				},
+			};
+		},
+	};
+}
+
 describe("registerSubagentProgress compact handoff", () => {
 	afterEach(() => {
 		AgentRegistry.resetGlobalForTests();
 	});
 
-	function createMockPi(): ExtensionAPI {
-		return {
-			on: () => {},
-			events: {},
-			logger: {
-				info: () => {},
-				warn: () => {},
-				error: () => {},
-				debug: () => {},
-			},
-		} as unknown as ExtensionAPI;
-	}
-
-	test("registers omp-subagent-ng in the shared compact coordinator and emits an empty-state claim when no live subagents exist", () => {
+	test("registers omp-subagent-ng in the shared compact coordinator and emits an empty-state claim when no live subagents exist", async () => {
 		const coordinator = getSharedCompactCoordinator();
-		registerSubagentProgress(createMockPi(), () => {});
+		await loadExtension((pi) => registerSubagentProgress(pi, () => {}));
 		expect(coordinator.listPluginIds()).toContain("omp-subagent-ng");
 
 		const snapshot = coordinator.prepareSnapshot(
@@ -231,10 +273,7 @@ describe("registerSubagentProgress compact handoff", () => {
 				cwd: "/repo",
 				branchEntries: [],
 				messagesToSummarize: [],
-				extensionCtx: {
-					agent: { id: "root-agent" },
-					sessionManager: { getSessionFile: () => undefined },
-				} as unknown as ExtensionContext,
+				extensionCtx: rootContext(),
 			},
 			EMPTY_PRUNE_REPORT,
 		);
@@ -247,15 +286,11 @@ describe("registerSubagentProgress compact handoff", () => {
 		expect(emptyClaimLine).not.toContain("\n");
 	});
 
-	test("captures live subagents and emits a plugin-managed claim + injection spec", () => {
+	test("captures live subagents and emits a plugin-managed claim + injection spec", async () => {
 		const coordinator = getSharedCompactCoordinator();
-		registerSubagentProgress(createMockPi(), () => {});
+		await loadExtension((pi) => registerSubagentProgress(pi, () => {}));
 
-		const mockSession = {
-			activeToolExecutionUpdates: () => [],
-			runStartedAt: Date.now(),
-			runEphemeralTurn: async () => ({ replyText: "working" }),
-		} as unknown as AgentSessionHandle;
+		const mockSession = progressSession(Date.now(), () => "working");
 
 		AgentRegistry.global().register({
 			id: "Worker-1",
@@ -272,10 +307,7 @@ describe("registerSubagentProgress compact handoff", () => {
 				cwd: "/repo",
 				branchEntries: [],
 				messagesToSummarize: [],
-				extensionCtx: {
-					agent: { id: "root-agent" },
-					sessionManager: { getSessionFile: () => undefined },
-				} as unknown as ExtensionContext,
+				extensionCtx: rootContext(),
 			},
 			EMPTY_PRUNE_REPORT,
 		);
@@ -288,40 +320,34 @@ describe("registerSubagentProgress compact handoff", () => {
 	});
 });
 
-type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
-
 describe("registerSubagentProgress asks only in-flight subagents", () => {
 	afterEach(() => {
 		AgentRegistry.resetGlobalForTests();
 	});
 
-	function harness() {
-		const handlers = new Map<string, Handler>();
+	async function harness() {
 		const appended: string[] = [];
-		const pi = {
-			on: (event: string, handler: Handler) => handlers.set(event, handler),
-			appendEntry: (customType: string) => appended.push(customType),
-			events: {},
-			logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
-		} as unknown as ExtensionAPI;
-		registerSubagentProgress(pi, () => {});
+		const loaded = await loadExtension((pi) =>
+			registerSubagentProgress(
+				stubExtensionApi({
+					on: pi.on,
+					events: pi.events,
+					logger: pi.logger,
+					appendEntry: (customType) => {
+						appended.push(customType);
+					},
+				}),
+				() => {},
+			),
+		);
 		const asked: string[] = [];
-		const sessionManager = { getSessionFile: () => undefined, getBranch: () => [] };
-		const ctx = { agent: { id: "root-agent" }, sessionManager } as unknown as ExtensionContext;
-		const fire = (event: string, payload: unknown): unknown => {
-			const handler = handlers.get(event);
-			if (handler === undefined) throw new Error(`no ${event} handler`);
-			return handler(payload, ctx);
-		};
+		const ctx = rootContext();
+		const startCompact = () => loaded.emit({ type: "session.compacting", sessionId: ctx.sessionManager.getSessionId(), messages: [] }, ctx);
 		const register = (id: string, parentId: string, state: "running" | "yielded") => {
-			const session = {
-				activeToolExecutionUpdates: () => [],
-				runStartedAt: state === "running" ? Date.now() : undefined,
-				runEphemeralTurn: async () => {
-					asked.push(id);
-					return { replyText: `${id} is still working` };
-				},
-			} as unknown as AgentSessionHandle;
+			const session = progressSession(state === "running" ? Date.now() : undefined, () => {
+				asked.push(id);
+				return `${id} is still working`;
+			});
 			const at = Date.now();
 			AgentRegistry.global().register({
 				id,
@@ -336,24 +362,38 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 		};
 		const compact = async (): Promise<AgentMessage[] | undefined> => {
 			const timestamp = new Date().toISOString();
-			fire("session_compact", { fromExtension: false, compactionEntry: { id: "compaction-1", timestamp } });
+			await loaded.emit(
+				{
+					type: "session_compact",
+					fromExtension: false,
+					compactionEntry: {
+						type: "compaction",
+						id: "compaction-1",
+						parentId: null,
+						timestamp,
+						summary: "s",
+						tokensBefore: 10,
+						firstKeptEntryId: "kept",
+					},
+				},
+				ctx,
+			);
 			const summary: AgentMessage = { role: "compactionSummary", summary: "s", tokensBefore: 10, timestamp: Date.parse(timestamp) };
-			const result = (await fire("context", { messages: [summary, { role: "user", content: "next", timestamp: 2 }] })) as
-				| { messages: AgentMessage[] }
-				| undefined;
+			const [outcome] = await loaded.emit({ type: "context", messages: [summary, { role: "user", content: "next", timestamp: 2 }] }, ctx);
+			const result = outcome as { messages: AgentMessage[] } | undefined;
 			return result?.messages;
 		};
-		return { asked, appended, fire, register, compact };
+		return { asked, appended, startCompact, register, compact };
 	}
 
 	test("a compaction asks running subagents and their running children, never the yielded ones waiting for disposal", async () => {
-		const { asked, appended, fire, register, compact } = harness();
+		const { asked, appended, startCompact, register, compact } = await harness();
 		register("Busy", "root-agent", "running");
 		register("Busy.Child", "Busy", "running");
 		register("Done", "root-agent", "yielded");
 		register("Done.Child", "Done", "yielded");
 
-		fire("session.compacting", {});
+		await startCompact();
 		expect(asked).toEqual(["Busy", "Busy.Child"]);
 
 		const messages = await compact();
@@ -366,7 +406,7 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 	});
 
 	test("with every subagent and grandchild yielded, compaction asks nobody, records nothing and injects nothing", async () => {
-		const { asked, appended, fire, register, compact } = harness();
+		const { asked, appended, startCompact, register, compact } = await harness();
 		register("Done", "root-agent", "yielded");
 		register("Done.Child", "Done", "yielded");
 
@@ -375,17 +415,14 @@ describe("registerSubagentProgress asks only in-flight subagents", () => {
 				cwd: "/repo",
 				branchEntries: [],
 				messagesToSummarize: [],
-				extensionCtx: {
-					agent: { id: "root-agent" },
-					sessionManager: { getSessionFile: () => undefined },
-				} as unknown as ExtensionContext,
+				extensionCtx: rootContext(),
 			},
 			EMPTY_PRUNE_REPORT,
 		);
 		expect(snapshot.inactiveStatefulPluginIds).toContain("omp-subagent-ng");
 		expect(snapshot.activeHandoffs.some((handoff) => handoff.pluginId === "omp-subagent-ng")).toBe(false);
 
-		fire("session.compacting", {});
+		await startCompact();
 		expect(asked).toEqual([]);
 		expect(await compact()).toBeUndefined();
 		expect(appended).toEqual([]);
