@@ -7,6 +7,7 @@ import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { getAgentTombstonePath } from "@oh-my-pi/pi-coding-agent/registry/agent-tombstone";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { logger } from "@oh-my-pi/pi-utils";
 import { registerSubagentProgress } from "../extensions/fork-task/subagent-progress.ts";
 import { type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
@@ -54,9 +55,11 @@ function swarmSession() {
 	const briefsByParent = new WeakMap<object, Map<string, Brief>>([[parent, briefs]]);
 	const asked: string[] = [];
 
-	const spawn = (id: string, parentId: string, agent: string): Live => {
+	const spawn = async (id: string, parentId: string, agent: string): Promise<Live> => {
 		const calls: string[] = [];
-		const session = sessions.create();
+		const sessionFile = join(dir, `${id}.jsonl`);
+		writeFileSync(sessionFile, "");
+		const session = sessions.create({ sessionManager: await SessionManager.open(sessionFile, dir) });
 		Object.defineProperty(session, "runStartedAt", { value: Date.now() });
 		session.runEphemeralTurn = async () => {
 			asked.push(id);
@@ -72,8 +75,6 @@ function swarmSession() {
 			calls.push("dispose");
 			await dispose(options);
 		};
-		const sessionFile = join(dir, `${id}.jsonl`);
-		writeFileSync(sessionFile, "");
 		registry.register({
 			id,
 			displayName: agent,
@@ -111,7 +112,7 @@ function swarmSession() {
 describe("a stopped orchestrator leaves the live agent set for good", () => {
 	test("swarm_message stop aborts the turn, disposes the session, cancels the job and leaves a killed row whose transcript stays", async () => {
 		const { registry, manager, briefs, spawn, message } = swarmSession();
-		const orchestrator = spawn("Pr19Review", "Main", "swarm:orchestrator");
+		const orchestrator = await spawn("Pr19Review", "Main", "swarm:orchestrator");
 
 		const result = await message({ to: orchestrator.id, kind: "stop", content: "budget exceeded; Main takes over" });
 
@@ -136,9 +137,9 @@ describe("a stopped orchestrator leaves the live agent set for good", () => {
 		const loaded = await loadExtension((api) =>
 			registerSubagentProgress(stubExtensionApi({ on: api.on, events: api.events, logger: { ...logger, info: () => {} } }), () => {}),
 		);
-		const stopped = spawn("ReviewPR12", "Main", "swarm:orchestrator");
-		spawn("ReviewPR13", "Main", "swarm:orchestrator");
-		spawn("ReviewPR13.Worker", "ReviewPR13", "task:mid");
+		const stopped = await spawn("ReviewPR12", "Main", "swarm:orchestrator");
+		await spawn("ReviewPR13", "Main", "swarm:orchestrator");
+		await spawn("ReviewPR13.Worker", "ReviewPR13", "task:mid");
 
 		expect((await message({ to: stopped.id, kind: "stop", content: "superseded" })).isError).not.toBe(true);
 		await loaded.emit({ type: "session.compacting", sessionId: parent.sessionId, messages: parent.messages }, ctx);
@@ -149,7 +150,7 @@ describe("a stopped orchestrator leaves the live agent set for good", () => {
 
 	test("the conflict probe stops a dead orchestrator the same way and drops its brief", async () => {
 		const { registry, manager, parent, ctx, briefs, spawn } = swarmSession();
-		const hung = spawn("OrchHung", "Main", "swarm:orchestrator");
+		const hung = await spawn("OrchHung", "Main", "swarm:orchestrator");
 
 		const decision = await evaluateOrchestratorConflicts(ctx, parent, BRIEF, briefs, undefined, {
 			timeoutMs: 30,
@@ -170,7 +171,7 @@ describe("a stopped orchestrator leaves the live agent set for good", () => {
 
 	test("a fact for a running orchestrator is delivered and leaves its session and job running", async () => {
 		const { registry, manager, spawn, message } = swarmSession();
-		const live = spawn("OrchLive", "Main", "swarm:orchestrator");
+		const live = await spawn("OrchLive", "Main", "swarm:orchestrator");
 		const sent: string[] = [];
 
 		const result = await message({ to: live.id, kind: "fact", content: "API returns 404", source: "curl output" }, sent);

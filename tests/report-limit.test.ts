@@ -207,7 +207,7 @@ describe("fork_task dispatch rules", () => {
 		const sessionManager = SessionManager.create(process.cwd(), sessionsDir);
 
 		const session = sessions.create({
-			settings: Settings.isolated({ "async.enabled": true, "task.maxRecursionDepth": 2 }),
+			settings: Settings.isolated({ "task.maxRecursionDepth": 2 }),
 			asyncJobManager: new AsyncJobManager({}),
 			sessionManager,
 		});

@@ -126,7 +126,7 @@ export type ForkHost = {
 	close(): Promise<void>;
 };
 
-const SETTINGS = { "async.enabled": true, "task.maxRecursionDepth": 2 } as const;
+const SETTINGS = { "task.maxRecursionDepth": 2 } as const;
 
 const ask: DispatchAsk = () => async () => ({ kind: "text", text: "split: false\nreport-limit: false" });
 

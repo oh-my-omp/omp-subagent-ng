@@ -16,7 +16,6 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import { generateTaskName, sanitizeAgentId } from "@oh-my-pi/pi-coding-agent/task/name-generator";
 import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { createDeltaStream, type Delta, type DeltaStream } from "../../omomp-shared/context-delta.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
@@ -375,8 +374,8 @@ async function executeForkTask(
 		}
 		const taskTool = parent.getToolByName("task");
 		if (!taskTool) return fail("fork_task: the `task` tool is unavailable in this session (recursion depth or settings).");
-		if (!parent.asyncJobManager || cfgAsyncEnabled.get(parent.settings) !== true) {
-			return fail("fork_task: requires background jobs (`async.enabled: true`).");
+		if (!parent.asyncJobManager) {
+			return fail("fork_task: requires background jobs, and this session has no background job manager.");
 		}
 		await parent.sessionManager.ensureOnDisk();
 		await parent.sessionManager.flush();

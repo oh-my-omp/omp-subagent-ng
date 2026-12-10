@@ -11,7 +11,6 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
 import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
-import { cfgAsyncEnabled } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { applyActiveTools } from "../../omomp-shared/active-tools.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
@@ -135,8 +134,8 @@ async function executeSwarm(
 		if (!parent) return fail(`agent \`${ctx.agent.id}\` has no session in the agent registry.`);
 		const maxRecursionDepth = cfgTaskMaxRecursionDepth.get(parent.settings);
 		if (!orchestrationRoom(maxRecursionDepth, ctx.agent.depth)) return fail(`${depthProblem(maxRecursionDepth, ctx.agent.depth)}.`);
-		if (!parent.asyncJobManager || cfgAsyncEnabled.get(parent.settings) !== true) {
-			return fail("the orchestrator runs as a background job; this session has `async.enabled` off.");
+		if (!parent.asyncJobManager) {
+			return fail("the orchestrator runs as a background job; this session has no background job manager.");
 		}
 		const taskTool = parent.getToolByName("task");
 		if (!taskTool) return fail("the `task` tool is not registered in this session.");
