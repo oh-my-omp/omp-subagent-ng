@@ -17,14 +17,19 @@ const LOW_EFFORT = THINKING_EFFORTS.find((effort) => effort === "low");
 export type ConflictProbeVerdict =
 	| { readonly kind: "unrelated"; readonly id: string; readonly currentWork: string }
 	| { readonly kind: "related"; readonly id: string; readonly currentWork: string; readonly reason: string }
-	| { readonly kind: "dead"; readonly id: string; readonly reason: string };
+	| { readonly kind: "probe_busy_or_uncertain"; readonly id: string; readonly reason: string };
+
+type Related = Extract<ConflictProbeVerdict, { kind: "related" }>;
+type Uncertain = Extract<ConflictProbeVerdict, { kind: "probe_busy_or_uncertain" }>;
+type Stopped = { readonly id: string; readonly reason: string };
 
 export type ConflictDecision =
-	| { readonly kind: "allow"; readonly killed: readonly Extract<ConflictProbeVerdict, { kind: "dead" }>[] }
+	| { readonly kind: "allow"; readonly killed: readonly Stopped[] }
 	| {
 			readonly kind: "conflict";
-			readonly related: readonly Extract<ConflictProbeVerdict, { kind: "related" }>[];
-			readonly killed: readonly Extract<ConflictProbeVerdict, { kind: "dead" }>[];
+			readonly related: readonly Related[];
+			readonly uncertain: readonly Uncertain[];
+			readonly killed: readonly Stopped[];
 	  };
 
 export type RunningOrchestrator = {
@@ -101,7 +106,7 @@ function cleanValue(raw: string): string {
 
 export function parseConflictReply(id: string, rawText: string): ConflictProbeVerdict {
 	const trimmed = rawText.trim();
-	if (trimmed === "") return { kind: "dead", id, reason: "empty conflict probe reply" };
+	if (trimmed === "") return { kind: "probe_busy_or_uncertain", id, reason: "empty conflict probe reply" };
 
 	if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
 		try {
@@ -121,7 +126,7 @@ export function parseConflictReply(id: string, rawText: string): ConflictProbeVe
 
 	const verdictMatch = /^\s*[*`>-]*\s*VERDICT\s*[*`]*\s*[:：]\s*[*`]*\s*(RELATED|UNRELATED)\b/im.exec(trimmed);
 	if (!verdictMatch) {
-		return { kind: "dead", id, reason: `unparseable conflict probe reply: ${trimmed.slice(0, 120)}` };
+		return { kind: "probe_busy_or_uncertain", id, reason: `unparseable conflict probe reply: ${trimmed.slice(0, 120)}` };
 	}
 	const verdict = (verdictMatch[1] ?? "").toUpperCase();
 	const currentMatch = /^\s*[*`>-]*\s*CURRENT_WORK\s*[*`]*\s*[:：]\s*(.+)$/im.exec(trimmed);
@@ -224,13 +229,19 @@ async function probeOneOrchestrator(
 			if (judged !== undefined) return parseConflictReply(ref.id, judged);
 		}
 
-		return { kind: "dead", id: ref.id, reason: "orchestrator session unavailable or stuck without an active model" };
+		return { kind: "probe_busy_or_uncertain", id: ref.id, reason: "orchestrator session not ready to answer a side turn" };
 	} catch (error) {
 		if (parentSignal?.aborted) throw error;
-		return { kind: "dead", id: ref.id, reason: errorText(error) };
+		return { kind: "probe_busy_or_uncertain", id: ref.id, reason: errorText(error) };
 	} finally {
 		cleanup();
 	}
+}
+
+function isActive(id: string, parent: Pick<AgentSession, "asyncJobManager">, registry: AgentRegistryApi, now: () => number): boolean {
+	const ref = registry.get(id);
+	if (ref === undefined || parent.asyncJobManager?.getJob(id)?.status !== "running") return false;
+	return ref.session !== null || now() - ref.createdAt < BOOT_GRACE_MS;
 }
 
 export async function evaluateOrchestratorConflicts(
@@ -252,8 +263,10 @@ export async function evaluateOrchestratorConflicts(
 		})),
 	);
 
-	const related: Extract<ConflictProbeVerdict, { kind: "related" }>[] = [];
-	const killed: Extract<ConflictProbeVerdict, { kind: "dead" }>[] = [];
+	const related: Related[] = [];
+	const uncertain: Uncertain[] = [];
+	const killed: Stopped[] = [];
+	const now = deps.now ?? Date.now;
 
 	for (const { target, verdict } of verdicts) {
 		switch (verdict.kind) {
@@ -262,9 +275,13 @@ export async function evaluateOrchestratorConflicts(
 			case "related":
 				related.push(verdict);
 				break;
-			case "dead":
+			case "probe_busy_or_uncertain":
+				if (isActive(target.ref.id, parent, registry, now)) {
+					uncertain.push(verdict);
+					break;
+				}
 				await stopOrchestrator(parent, target.ref.id, briefs, registry);
-				killed.push(verdict);
+				killed.push({ id: verdict.id, reason: verdict.reason });
 				break;
 			default: {
 				const unreachable: never = verdict;
@@ -273,26 +290,32 @@ export async function evaluateOrchestratorConflicts(
 		}
 	}
 
-	if (related.length > 0) return { kind: "conflict", related, killed };
+	if (related.length > 0 || uncertain.length > 0) return { kind: "conflict", related, uncertain, killed };
 	return { kind: "allow", killed };
 }
 
-export function formatKilledNotice(killed: readonly Extract<ConflictProbeVerdict, { kind: "dead" }>[]): string {
+export function formatKilledNotice(killed: readonly Stopped[]): string {
 	if (killed.length === 0) return "";
-	const lines = killed.map((item) => `- \`${item.id}\`: treated as dead and stopped (${item.reason})`);
-	return `Stopped unresponsive orchestrator(s) during conflict check:\n${lines.join("\n")}`;
+	const lines = killed.map((item) => `- \`${item.id}\`: its session or job was gone or settled, so it was stopped (${item.reason})`);
+	return `Stopped orchestrator(s) that were no longer running during the conflict check:\n${lines.join("\n")}`;
 }
 
-export function formatConflictReport(
-	related: readonly Extract<ConflictProbeVerdict, { kind: "related" }>[],
-	killed: readonly Extract<ConflictProbeVerdict, { kind: "dead" }>[],
-): string {
-	const sections = [
-		`New orchestrator not started: ${related.length} running orchestrator(s) reported overlap/conflict with this request. Reconsider whether to send a typed \`swarm_message\` to an existing orchestrator, narrow/re-scope this brief, wait for completion, or stop a conflicting orchestrator first.`,
-		...related.map(
-			(item) => `### Orchestrator \`${item.id}\`\n- Current work: ${item.currentWork}\n- Why related/conflicting: ${item.reason}`,
-		),
-	];
+export function formatConflictReport(related: readonly Related[], uncertain: readonly Uncertain[], killed: readonly Stopped[]): string {
+	const sections: string[] = [];
+	if (related.length > 0) {
+		sections.push(
+			`New orchestrator not started: ${related.length} running orchestrator(s) reported overlap/conflict with this request. Reconsider whether to send a typed \`swarm_message\` to an existing orchestrator, narrow/re-scope this brief, wait for completion, or stop a conflicting orchestrator first.`,
+			...related.map(
+				(item) => `### Orchestrator \`${item.id}\`\n- Current work: ${item.currentWork}\n- Why related/conflicting: ${item.reason}`,
+			),
+		);
+	}
+	if (uncertain.length > 0) {
+		sections.push(
+			`New orchestrator not started: ${uncertain.length} running orchestrator(s) could not answer the conflict check (probe_busy_or_uncertain). They are still running and were not stopped. Wait for their results to arrive, or stop one explicitly with \`swarm_message\` kind \`stop\` and launch again.`,
+			...uncertain.map((item) => `### Orchestrator \`${item.id}\`\n- Probe outcome: ${item.reason}`),
+		);
+	}
 	const killedText = formatKilledNotice(killed);
 	if (killedText !== "") sections.push(killedText);
 	return sections.join("\n\n");

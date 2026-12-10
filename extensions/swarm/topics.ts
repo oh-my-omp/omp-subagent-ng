@@ -1,6 +1,6 @@
 import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 
-export const DESCRIPTION = `Hand a goal that needs subagents to a swarm orchestrator, which plans it, runs and checks subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. Multiple orchestrators may run concurrently when their work is unrelated: before starting a new orchestrator while others are running, this tool probes each running orchestrator out-of-band for overlap/conflict, returns a conflict report if any claim overlap, and automatically stops any orchestrator whose probe times out or errors. Use \`swarm_message\` (never free-form \`write agent://\`) to send typed messages (\`answer\`, \`scope_change\`, \`fact\`, \`stop\`) to a running orchestrator.
+export const DESCRIPTION = `Hand a goal that needs subagents to a swarm orchestrator, which plans it, runs and checks subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. Multiple orchestrators may run concurrently when their work is unrelated: before starting a new orchestrator while others are running, this tool probes each running orchestrator out-of-band for overlap/conflict, and returns a conflict report if any claim overlap or a live one cannot answer; it never stops a live orchestrator on its own. Use \`swarm_message\` (never free-form \`write agent://\`) to send typed messages (\`answer\`, \`scope_change\`, \`fact\`, \`stop\`) to a running orchestrator.
 
 Topics — read the one a call needs before making it:
 - \`help://subagent_swarm/brief\` — before the first call: what each field is for, how multi-orchestrator conflict checks work, and how to follow or message a running orchestrator`;
@@ -28,7 +28,8 @@ You talk with the user; the orchestrator does the orchestrating. It decides how 
 - When you call \`subagent_swarm\` while earlier orchestrators are still running, every running orchestrator is probed out-of-band (without interrupting its turn or polluting its transcript):
   - If all alive orchestrators answer \`UNRELATED\`, the new orchestrator starts immediately.
   - If one or more answer \`RELATED\`, no new orchestrator starts; you receive every reporting orchestrator's current work and conflict reason so you can reconsider (send a typed \`swarm_message\`, narrow the brief, wait, or stop the conflicting orchestrator).
-  - If an orchestrator's side-channel probe times out or errors, it is treated as dead and stopped automatically so it cannot wedge the session.
+  - If a probe times out, errors or gets an off-format reply while that orchestrator's session and job are still running, no new orchestrator starts and nothing is stopped: the report marks it \`probe_busy_or_uncertain\`, so you wait for its result or stop it explicitly with \`swarm_message\` kind \`stop\`.
+  - Only an orchestrator whose session or job is gone or already settled is stopped during the check, and the start message names it.
 
 ## While it runs
 

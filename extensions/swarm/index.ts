@@ -131,7 +131,7 @@ async function executeSwarm(
 			const briefs = briefsFor(state, parent);
 			const conflict = await evaluateOrchestratorConflicts(ctx, parent, brief, briefs, signal);
 			if (conflict.kind === "conflict") {
-				return fail(formatConflictReport(conflict.related, conflict.killed));
+				return fail(formatConflictReport(conflict.related, conflict.uncertain, conflict.killed));
 			}
 
 			const cwd = ctx.cwd ?? parent.sessionManager.getCwd();

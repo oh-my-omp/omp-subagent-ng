@@ -259,7 +259,7 @@ function withRunningJobs(...ids: string[]) {
 }
 
 describe("multi-orchestrator conflict probe", () => {
-	test("parses structured 3-line and JSON replies, treating unparseable replies as dead", () => {
+	test("parses structured 3-line and JSON replies, treating empty or unparseable replies as uncertain", () => {
 		expect(parseConflictReply("OrchA", "VERDICT: UNRELATED\nCURRENT_WORK: Auditing auth\nREASON: Different directory")).toEqual({
 			kind: "unrelated",
 			id: "OrchA",
@@ -274,8 +274,8 @@ describe("multi-orchestrator conflict probe", () => {
 			parseConflictReply("OrchC", JSON.stringify({ verdict: "RELATED", currentWork: "Porting UI", reason: "Same component" })),
 		).toEqual({ kind: "related", id: "OrchC", currentWork: "Porting UI", reason: "Same component" });
 
-		expect(parseConflictReply("OrchD", "maybe? not sure").kind).toBe("dead");
-		expect(parseConflictReply("OrchE", "").kind).toBe("dead");
+		expect(parseConflictReply("OrchD", "maybe? not sure").kind).toBe("probe_busy_or_uncertain");
+		expect(parseConflictReply("OrchE", "").kind).toBe("probe_busy_or_uncertain");
 	});
 
 	test("allows spawning Nth orchestrator when all N-1 running orchestrators report UNRELATED", async () => {
@@ -320,7 +320,7 @@ describe("multi-orchestrator conflict probe", () => {
 		expect(decision.kind).toBe("conflict");
 		if (decision.kind === "conflict") {
 			expect(decision.related.map((r) => r.id).sort()).toEqual(["OrchA", "OrchB"]);
-			const report = formatConflictReport(decision.related, decision.killed);
+			const report = formatConflictReport(decision.related, decision.uncertain, decision.killed);
 			expect(report).toContain("OrchA");
 			expect(report).toContain("OrchB");
 			expect(report).toContain("OrchA owns src/cache");
@@ -328,15 +328,17 @@ describe("multi-orchestrator conflict probe", () => {
 		}
 	});
 
-	test("treats timed-out or throwing orchestrator as dead, cancels it, and allows spawn when live peers are unrelated", async () => {
+	test("a live orchestrator whose probe times out or answers off-format is reported as uncertain and keeps running", async () => {
 		const brief = paramsSchema.parse(BRIEF);
 		const aborted: string[] = [];
-		const manager = withRunningJobs("OrchAlive", "OrchHung");
+		const manager = withRunningJobs("OrchAlive", "OrchHung", "OrchVague");
 		const refAlive = orchestrator({ id: "OrchAlive", parentId: "Main" });
 		const refHung = orchestrator({ id: "OrchHung", parentId: "Main", aborted });
+		const refVague = orchestrator({ id: "OrchVague", parentId: "Main", aborted });
 		const briefs = new Map<string, Brief>([
 			["OrchAlive", brief],
 			["OrchHung", brief],
+			["OrchVague", brief],
 		]);
 		const decision = await evaluateOrchestratorConflicts(
 			stubExtensionContext({ agent: MAIN_AGENT }),
@@ -345,24 +347,64 @@ describe("multi-orchestrator conflict probe", () => {
 			briefs,
 			undefined,
 			{
-				registry: registryWith([refAlive, refHung]),
+				registry: registryWith([refAlive, refHung, refVague]),
 				timeoutMs: 30,
 				probeSession: async (ref, _prompt, signal) => {
 					if (ref.id === "OrchHung") {
-						await new Promise((_resolve, reject) => {
-							signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-						});
+						const { promise, reject } = Promise.withResolvers<never>();
+						signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+						await promise;
 					}
+					if (ref.id === "OrchVague") return "I am busy editing src/cache.ts, ask later";
 					return "VERDICT: UNRELATED\nCURRENT_WORK: Docs\nREASON: Disjoint";
 				},
 			},
 		);
-		expect(decision.kind).toBe("allow");
-		expect(decision.killed.map((k) => k.id)).toEqual(["OrchHung"]);
-		expect(manager.getJob("OrchHung")?.status).toBe("cancelled");
+		expect(decision.kind).toBe("conflict");
+		if (decision.kind !== "conflict") return;
+		expect(decision.related).toEqual([]);
+		expect(decision.uncertain.map((item) => item.id).sort()).toEqual(["OrchHung", "OrchVague"]);
+		expect(decision.killed).toEqual([]);
+		expect(manager.getJob("OrchHung")?.status).toBe("running");
+		expect(manager.getJob("OrchVague")?.status).toBe("running");
+		expect(aborted).toEqual([]);
+		expect(briefs.has("OrchHung")).toBe(true);
+		const report = formatConflictReport(decision.related, decision.uncertain, decision.killed);
+		expect(report).toContain("probe_busy_or_uncertain");
+		expect(report).toContain("were not stopped");
+		expect(report).toContain("`swarm_message` kind `stop`");
+		expect(report).toContain("conflict probe timed out after 30ms");
+	});
+
+	test("an orchestrator whose job is gone or settled is stopped when its probe fails, and live unrelated peers allow the spawn", async () => {
+		const brief = paramsSchema.parse(BRIEF);
+		const aborted: string[] = [];
+		const manager = withRunningJobs("OrchAlive");
+		const refAlive = orchestrator({ id: "OrchAlive", parentId: "Main" });
+		const refOrphan = orchestrator({ id: "OrchOrphan", parentId: "Main", aborted });
+		const briefs = new Map<string, Brief>([
+			["OrchAlive", brief],
+			["OrchOrphan", brief],
+		]);
+		const decision = await evaluateOrchestratorConflicts(
+			stubExtensionContext({ agent: MAIN_AGENT }),
+			{ asyncJobManager: manager },
+			brief,
+			briefs,
+			undefined,
+			{
+				registry: registryWith([refAlive, refOrphan]),
+				probeSession: async (ref) => {
+					if (ref.id === "OrchOrphan") throw new Error("provider returned 503");
+					return "VERDICT: UNRELATED\nCURRENT_WORK: Docs\nREASON: Disjoint";
+				},
+			},
+		);
+		expect(decision).toEqual({ kind: "allow", killed: [{ id: "OrchOrphan", reason: "provider returned 503" }] });
 		expect(aborted.length).toBe(1);
-		expect(briefs.has("OrchHung")).toBe(false);
-		expect(formatKilledNotice(decision.killed)).toContain("OrchHung");
+		expect(briefs.has("OrchOrphan")).toBe(false);
+		expect(manager.getJob("OrchAlive")?.status).toBe("running");
+		expect(formatKilledNotice(decision.killed)).toContain("OrchOrphan");
 	});
 
 	test("booting same-turn orchestrator without attached session falls back to brief judge instead of being killed", async () => {
