@@ -60,6 +60,7 @@ export type DispatchItem = {
 	readonly steps?: readonly string[];
 	readonly name?: string;
 	readonly agent?: string;
+	readonly solutionSpace?: string;
 };
 
 export type DispatchCall = {
@@ -79,6 +80,7 @@ const taskItemShape = {
 		.optional(),
 	name: z.string().optional(),
 	agent: z.string().optional(),
+	solutionSpace: z.string().optional(),
 } satisfies { [K in keyof TaskItem]?: zod.ZodLikeSchema<TaskItem[K]> };
 
 const taskItemSchema: zod.ZodLikeSchema<TaskItem> = z
@@ -161,6 +163,47 @@ const CHECKS: readonly Check[] = [
 			`禁止限制 task 系列 subagent 的报告字数：${labels} 的共享 context 或 task 限制了报告长度。删掉字数/长度限制后重新派发；报告长时让 worker 写入文件（如 \`local://<name>.md\`）并在回复里给出路径，而不是直接汇报全文。`,
 	},
 ];
+
+const LOW_TIER = "task:low";
+
+const PATH_LIKE = /`[^`]*`|\S*[/\\]\S*|\S+\.[A-Za-z][A-Za-z0-9]{0,5}\b/g;
+
+const CLAUSE_BREAK = /[\n.;:!?,。；：！？，、]+/;
+
+const NEGATION = /\b(?:not|never|don't|do\s+not|without|skip|no)\b|不要|不用|无需|不需要|不必|禁止|别|勿/i;
+
+const EN_EXECUTION =
+	/^(?:[-*•>\d.)\s]*)(?:(?:please|then|and|also|first|next|finally|now|you\s+(?:must|should|will|need\s+to)|must|should)\s+)*(?:run|execute|launch|start(?!\s+by\b)|drive|perform|conduct|spin\s+up|boot|exercise|reproduce|smoke[-\s]?test|e2e[-\s]?test)\b/i;
+
+const EN_RUNTIME =
+	/\b(?:e2e|end[-\s]to[-\s]end|pty|sandbox(?:ed)?|orbstack|browser|playwright|puppeteer|exec_command|tern|interactive\s+acceptance|acceptance\s+(?:run|session)|real\s+(?:session|omp|runtime))\b|\bomp\s+(?:-p|--model|--print)\b/i;
+
+const ZH_EXECUTION = /运行|执行|跑|启动|进行|做|开展/;
+
+const ZH_RUNTIME = /端到端|交互式?验收|沙箱|浏览器|真实会话|真实\s*omp|PTY|e2e/i;
+
+const asksRuntimeE2e = (text: string): boolean =>
+	text
+		.replace(PATH_LIKE, " ")
+		.split(CLAUSE_BREAK)
+		.some(
+			(clause) =>
+				!NEGATION.test(clause) &&
+				((EN_EXECUTION.test(clause.trim()) && EN_RUNTIME.test(clause)) || (ZH_EXECUTION.test(clause) && ZH_RUNTIME.test(clause))),
+		);
+
+export function lowTierRuntimeE2e(items: readonly DispatchItem[]): readonly string[] {
+	return items.flatMap((item, index) => {
+		if (item.agent?.trim() !== LOW_TIER) return [];
+		const texts = [item.steps?.join("\n") ?? item.task ?? "", item.solutionSpace ?? ""];
+		if (!texts.some(asksRuntimeE2e)) return [];
+		const name = item.name?.trim();
+		return [`\`${name ? name : `item ${index + 1}`}\``];
+	});
+}
+
+export const lowTierE2eReason = (labels: readonly string[]): string =>
+	`task:low 不承担真实运行时验收：${labels.join("、")} 要求在 PTY、沙箱、浏览器或真实 omp 会话里执行端到端验证。把这些 item 改派给 task:mid，或把验收放进 flow 的 command 门禁；task:low 只做代码改动和只读分析，只在路径或背景里提到 e2e、PTY 的项不受影响。`;
 
 export const renderSystemPrompt = (checks: readonly Pick<Check, "id" | "question">[]): string =>
 	[
@@ -327,6 +370,8 @@ export function createDispatchJudge(options: DispatchJudgeOptions): DispatchJudg
 
 	return {
 		async inspect(call: DispatchCall, ctx: ExtensionContext): Promise<string | null> {
+			const e2e = lowTierRuntimeE2e(call.items);
+			if (e2e.length > 0) return lowTierE2eReason(e2e);
 			const deadline = AbortSignal.timeout(DEADLINE_MS);
 			const budget: AttemptBudget = { kind: "split", deadlineAt: Date.now() + DEADLINE_MS };
 			const askItem = ask(ctx);
