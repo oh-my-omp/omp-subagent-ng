@@ -1,7 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { logger } from "@oh-my-pi/pi-utils";
 import { type CompletionJudgePorts, installTaskCompletionJudge, type JudgeReply } from "../extensions/task-completion-judge/index.ts";
+
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { assistantToolCall, loadExtension, type ToolCallOutcome, toolResult } from "./extension-harness.ts";
+
+const sessionsDir = mkdtempSync(join(tmpdir(), "completion-judge-deadline-"));
+afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
 
 type JudgeCall = { readonly signal: AbortSignal; readonly answer: (text: string) => void };
 
@@ -19,8 +29,7 @@ const ports: CompletionJudgePorts = {
 
 const DEADLINE_MS = 25_000;
 
-type Outcome = { block?: boolean; reason?: string } | undefined;
-type ToolCallHandler = (event: { toolName: string; toolCallId: string; input: unknown }, ctx: ExtensionContext) => Promise<Outcome>;
+type Outcome = ToolCallOutcome | undefined;
 type Log = { readonly message: string; readonly fields: Record<string, unknown> };
 
 async function flush(): Promise<void> {
@@ -35,50 +44,34 @@ function track(promise: Promise<Outcome>): { readonly promise: Promise<Outcome>;
 	return { promise, settled: () => done };
 }
 
-function setup() {
-	let toolCall: ToolCallHandler | undefined;
+async function setup() {
 	const logs: Log[] = [];
 	const record = (message: string, fields: Record<string, unknown> = {}) => logs.push({ message, fields });
-	const pi = {
-		on: (event: string, handler: ToolCallHandler) => {
-			if (event === "tool_call") toolCall = handler;
-		},
-		events: { emit: () => {} },
-		logger: { info: record, warn: record },
-	} as unknown as ExtensionAPI;
-	installTaskCompletionJudge(pi, ports);
-	if (!toolCall) throw new Error("task-completion-judge did not register a tool_call handler");
-
-	const sessionFile = `/tmp/completion-judge-deadline-${crypto.randomUUID()}.jsonl`;
+	const loaded = await loadExtension((api) =>
+		installTaskCompletionJudge(
+			stubExtensionApi({ on: api.on, events: api.events, logger: { ...logger, info: record, warn: record } }),
+			ports,
+		),
+	);
+	const sessionManager = SessionManager.create("/repo", sessionsDir);
+	sessionManager.appendSessionInit({ systemPrompt: ["System prompt"], task: "Implement feature X and run tests", tools: [] });
+	sessionManager.appendMessage(assistantToolCall("tc-1", "bash", { command: "bun test" }));
+	sessionManager.appendMessage(toolResult("tc-1", "bash", "12 pass"));
 	AgentRegistry.global().register({
 		id: "Worker-1",
 		displayName: "task:low",
 		kind: "sub",
 		status: "running",
-		sessionFile,
-		session: {} as never,
+		sessionFile: sessionManager.getSessionFile(),
+		session: null,
 	});
-	const ctx = {
+	const ctx = stubExtensionContext({
 		agent: { kind: "sub", id: "Worker-1", name: "task:low", depth: 2 },
 		getSystemPrompt: () => ["System prompt"],
-		sessionManager: {
-			getSessionFile: () => sessionFile,
-			getCwd: () => "/repo",
-			getBranch: () => [
-				{ type: "session_init", task: "Implement feature X and run tests" },
-				{
-					type: "message",
-					message: { role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "bun test" } }] },
-				},
-				{
-					type: "message",
-					message: { role: "toolResult", toolCallId: "tc-1", isError: false, content: [{ type: "text", text: "12 pass" }] },
-				},
-			],
-		},
-	} as unknown as ExtensionContext;
-	const handler = toolCall;
-	const yieldCall = (id: string) => track(handler({ toolName: "yield", toolCallId: id, input: { data: { report: `done ${id}` } } }, ctx));
+		sessionManager,
+	});
+	const yieldCall = (id: string) =>
+		track(loaded.toolCall({ type: "tool_call", toolName: "yield", toolCallId: id, input: { data: { report: `done ${id}` } } }, ctx));
 	const verdicts = () => logs.filter((log) => log.message === "task-completion-judge verdict").map((log) => log.fields);
 	return { yieldCall, verdicts };
 }
@@ -96,7 +89,7 @@ describe("task-completion-judge deadline", () => {
 	});
 
 	test("a yield whose agent-definition lookup stalls passes at the deadline, before the host's 30 s timeout, without calling the judge", async () => {
-		const { yieldCall, verdicts } = setup();
+		const { yieldCall, verdicts } = await setup();
 		const first = yieldCall("y-1");
 
 		vi.advanceTimersByTime(DEADLINE_MS - 1);
@@ -115,7 +108,7 @@ describe("task-completion-judge deadline", () => {
 	});
 
 	test("the deadline aborts the judge request it shares the budget with, and a late reply leaves no verdict or bounce behind", async () => {
-		const { yieldCall, verdicts } = setup();
+		const { yieldCall, verdicts } = await setup();
 		const first = yieldCall("y-1");
 
 		const lookupElapsedMs = 20_000;
@@ -159,7 +152,7 @@ describe("task-completion-judge deadline", () => {
 
 	test("concurrent terminal yields of one session share a single judge call and its verdict", async () => {
 		declaration.resolve(true);
-		const { yieldCall, verdicts } = setup();
+		const { yieldCall, verdicts } = await setup();
 		const first = yieldCall("y-1");
 		const second = yieldCall("y-2");
 		await flush();

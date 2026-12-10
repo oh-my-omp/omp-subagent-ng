@@ -1,10 +1,18 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { JOB_RESULT_CUSTOM_TYPE, type JobResultData } from "@oh-my-pi/pi-coding-agent/session/transcript/tool-execution";
 import { type CompletionJudgePorts, installTaskCompletionJudge } from "../extensions/task-completion-judge/index.ts";
+
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { assistantToolCall, loadExtension, toolResult } from "./extension-harness.ts";
+
+const sessionsDir = mkdtempSync(join(tmpdir(), "completion-judge-async-result-"));
+afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
 
 const seenPrompts: string[] = [];
 
@@ -14,20 +22,6 @@ const ports: CompletionJudgePorts = {
 		return { kind: "text", text: "DONE\nVerified." };
 	},
 	declaresJudge: () => Promise.resolve(true),
-};
-
-type ToolCallHandler = (
-	event: { toolName: string; toolCallId: string; input: unknown },
-	ctx: ExtensionContext,
-) => Promise<{ block?: boolean; reason?: string } | undefined>;
-
-const USAGE: AssistantMessage["usage"] = {
-	input: 1,
-	output: 1,
-	cacheRead: 0,
-	cacheWrite: 0,
-	totalTokens: 2,
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
 const CALL_ID = "call_jCHIObxgSddhB9FlsPLHiwsZ";
@@ -42,7 +36,7 @@ const JOB_OUTPUT = [
 ].join("\n");
 
 function newSession(): SessionManager {
-	const manager = SessionManager.inMemory("/repo");
+	const manager = SessionManager.create("/repo", sessionsDir);
 	manager.appendSessionInit({
 		systemPrompt: ["System prompt"],
 		task: "Run both acceptance CLIs and report their PIDs and exit codes.",
@@ -51,32 +45,15 @@ function newSession(): SessionManager {
 	return manager;
 }
 
-function callTool(
-	manager: SessionManager,
-	id: string,
-	command: string,
-	result: Pick<ToolResultMessage, "content" | "details" | "isError">,
-): void {
-	const call: AssistantMessage = {
-		role: "assistant",
-		api: "openai-completions",
-		provider: "p",
-		model: "worker",
-		stopReason: "toolUse",
-		usage: USAGE,
-		timestamp: 1_700_000_000_000,
-		content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
-	};
-	const message: ToolResultMessage = { role: "toolResult", toolCallId: id, toolName: "bash", timestamp: 1_700_000_000_001, ...result };
-	manager.appendMessage(call);
-	manager.appendMessage(message);
+function callTool(manager: SessionManager, id: string, command: string, result: ToolResultMessage): void {
+	manager.appendMessage(assistantToolCall(id, "bash", { command }));
+	manager.appendMessage(result);
 }
 
 function background(manager: SessionManager): void {
 	callTool(manager, CALL_ID, "python3 acceptance.py", {
-		content: [{ type: "text", text: PLACEHOLDER }],
+		...toolResult(CALL_ID, "bash", PLACEHOLDER),
 		details: { async: { state: "running", jobId: "python3-2" } },
-		isError: false,
 	});
 }
 
@@ -89,38 +66,25 @@ function settle(manager: SessionManager, state: "completed" | "failed", text: st
 	manager.appendCustomEntry(JOB_RESULT_CUSTOM_TYPE, data);
 }
 
-function yieldOn(manager: SessionManager): () => Promise<{ block?: boolean; reason?: string } | undefined> {
-	let toolCall: ToolCallHandler | undefined;
-	const pi = {
-		on: (event: string, handler: ToolCallHandler) => {
-			if (event === "tool_call") toolCall = handler;
-		},
-		events: { emit: () => {} },
-		logger: { info: () => {}, warn: () => {} },
-	} as unknown as ExtensionAPI;
-	installTaskCompletionJudge(pi, ports);
-	const handler = toolCall;
-	if (!handler) throw new Error("task-completion-judge did not register a tool_call handler");
-
-	const sessionFile = `/tmp/completion-judge-async-result-${crypto.randomUUID()}.jsonl`;
+async function yieldOn(sessionManager: SessionManager) {
+	const loaded = await loadExtension((api) => installTaskCompletionJudge(api, ports));
 	AgentRegistry.global().register({
 		id: "Worker-1",
 		displayName: "task:mid",
 		kind: "sub",
 		status: "running",
-		sessionFile,
-		session: {} as never,
+		sessionFile: sessionManager.getSessionFile(),
+		session: null,
 	});
-	const ctx = {
+	const ctx = stubExtensionContext({
 		agent: { kind: "sub", id: "Worker-1", name: "task:mid", depth: 2 },
 		getSystemPrompt: () => ["System prompt"],
-		sessionManager: {
-			getSessionFile: () => sessionFile,
-			getCwd: () => "/repo",
-			getBranch: () => manager.getBranch(),
-		},
-	} as unknown as ExtensionContext;
-	return () => handler({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "PIDs 33986/34066, EXIT=0" } } }, ctx);
+		sessionManager,
+	});
+	return loaded.toolCall(
+		{ type: "tool_call", toolName: "yield", toolCallId: "y-1", input: { data: { report: "PIDs 33986/34066, EXIT=0" } } },
+		ctx,
+	);
 }
 
 describe("task-completion-judge background job results", () => {
@@ -137,7 +101,7 @@ describe("task-completion-judge background job results", () => {
 		background(manager);
 		settle(manager, "completed", JOB_OUTPUT);
 
-		await yieldOn(manager)();
+		await yieldOn(manager);
 
 		expect(seenPrompts[0]).toContain(`<call n="1" tool="bash" status="ok">`);
 		expect(seenPrompts[0]).toContain(JOB_OUTPUT);
@@ -149,7 +113,7 @@ describe("task-completion-judge background job results", () => {
 		background(manager);
 		settle(manager, "failed", "Traceback: acceptance.py exited 1");
 
-		await yieldOn(manager)();
+		await yieldOn(manager);
 
 		expect(seenPrompts[0]).toContain(`<call n="1" tool="bash" status="error">`);
 		expect(seenPrompts[0]).toContain("Traceback: acceptance.py exited 1");
@@ -159,7 +123,7 @@ describe("task-completion-judge background job results", () => {
 		const manager = newSession();
 		background(manager);
 
-		await yieldOn(manager)();
+		await yieldOn(manager);
 
 		expect(seenPrompts[0]).toContain(`<call n="1" tool="bash" status="ok">`);
 		expect(seenPrompts[0]).toContain(PLACEHOLDER);
@@ -168,10 +132,10 @@ describe("task-completion-judge background job results", () => {
 
 	test("synchronous tool results reach the judge unchanged", async () => {
 		const manager = newSession();
-		callTool(manager, "tc-ok", "bunx tsc --noEmit", { content: [{ type: "text", text: "EXIT=0 tsc clean" }], isError: false });
-		callTool(manager, "tc-err", "cat missing.txt", { content: [{ type: "text", text: "cat: missing.txt: No such file" }], isError: true });
+		callTool(manager, "tc-ok", "bunx tsc --noEmit", toolResult("tc-ok", "bash", "EXIT=0 tsc clean"));
+		callTool(manager, "tc-err", "cat missing.txt", { ...toolResult("tc-err", "bash", "cat: missing.txt: No such file"), isError: true });
 
-		await yieldOn(manager)();
+		await yieldOn(manager);
 
 		expect(seenPrompts[0]).toContain(`<call n="1" tool="bash" status="ok">`);
 		expect(seenPrompts[0]).toContain("<result>EXIT=0 tsc clean</result>");
