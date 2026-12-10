@@ -1,35 +1,4 @@
-import { Database } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import { AgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { logger } from "@oh-my-pi/pi-utils";
-import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { assistantToolCall, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
-
-const tempDirs: string[] = [];
-afterEach(() => {
-	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-const db = new Database(":memory:");
-const modelRegistry = new ModelRegistry(new AuthStorage(new SqliteAuthCredentialStore(db)));
-const sessions: AgentSession[] = [];
-function createSession(asyncJobManager?: AsyncJobManager) {
-	const session = new AgentSession({
-		agent: new Agent(),
-		settings: Settings.isolated(),
-		sessionManager: SessionManager.inMemory(process.cwd()),
-		modelRegistry,
-		asyncJobManager,
-	});
-	sessions.push(session);
-	return session;
-}
-afterEach(async () => {
-	for (const session of sessions.splice(0)) await session.dispose();
-});
-afterAll(() => db.close());
-
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,11 +7,21 @@ import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { getAgentTombstonePath } from "@oh-my-pi/pi-coding-agent/registry/agent-tombstone";
-
+import { logger } from "@oh-my-pi/pi-utils";
 import { registerSubagentProgress } from "../extensions/fork-task/subagent-progress.ts";
 import { type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
 import { evaluateOrchestratorConflicts } from "../extensions/swarm/conflict.ts";
 import { executeSwarmMessage } from "../extensions/swarm/messages.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { assistantToolCall, hostSessions, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
+
+const tempDirs: string[] = [];
+const sessions = hostSessions();
+afterEach(async () => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	await sessions.disposeAll();
+});
+afterAll(() => sessions.close());
 
 const BRIEF = paramsSchema.parse({
 	goal: "Review PR 19",
@@ -68,7 +47,7 @@ function swarmSession() {
 	tempDirs.push(dir);
 	const manager = new AsyncJobManager({});
 	const registry = AgentRegistry.global();
-	const parent = createSession(manager);
+	const parent = sessions.create({ asyncJobManager: manager });
 	const ctx = stubExtensionContext({ agent: MAIN_AGENT, sessionManager: parent.sessionManager });
 	registry.register({ id: "Main", displayName: "Main", kind: "main", status: "running", session: parent });
 	const briefs = new Map<string, Brief>();
@@ -77,7 +56,7 @@ function swarmSession() {
 
 	const spawn = (id: string, parentId: string, agent: string): Live => {
 		const calls: string[] = [];
-		const session = createSession();
+		const session = sessions.create();
 		Object.defineProperty(session, "runStartedAt", { value: Date.now() });
 		session.runEphemeralTurn = async () => {
 			asked.push(id);

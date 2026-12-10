@@ -1,29 +1,4 @@
-import { Database } from "bun:sqlite";
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import { AgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-
-const db = new Database(":memory:");
-const modelRegistry = new ModelRegistry(new AuthStorage(new SqliteAuthCredentialStore(db)));
-const sessions: AgentSession[] = [];
-function createSession(asyncJobManager?: AsyncJobManager) {
-	const session = new AgentSession({
-		agent: new Agent(),
-		settings: Settings.isolated(),
-		sessionManager: SessionManager.inMemory(process.cwd()),
-		modelRegistry,
-		asyncJobManager,
-	});
-	sessions.push(session);
-	return session;
-}
-afterEach(async () => {
-	for (const session of sessions.splice(0)) await session.dispose();
-});
-afterAll(() => db.close());
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,7 +21,12 @@ import {
 import { executeSwarmMessage, formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "../extensions/swarm/preflight.ts";
 import { mainToolSet, orchestrationRoom, orchestratorToolSet } from "../extensions/swarm/tools.ts";
-import { MAIN_AGENT } from "./extension-harness.ts";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { hostSessions, MAIN_AGENT } from "./extension-harness.ts";
+
+const sessions = hostSessions();
+afterEach(() => sessions.disposeAll());
+afterAll(() => sessions.close());
 
 const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "swarm_message", "flow_split"]);
 
@@ -242,7 +222,7 @@ function orchestrator(input: {
 	readonly aborted?: string[];
 	readonly hasSession?: boolean;
 }): RegisterInput {
-	const session = input.hasSession === false ? null : createSession();
+	const session = input.hasSession === false ? null : sessions.create();
 	if (session) {
 		session.agent.replaceMessages([{ role: "user", content: "work", timestamp: 0 }]);
 		const abort = session.abort.bind(session);
@@ -437,7 +417,7 @@ describe("typed swarm_message", () => {
 		const manager = withRunningJobs("OrchLive");
 		manager.register("task", "OrchDone", async () => "done", { id: "OrchDone", agentId: "OrchDone", ownerId: "Main" });
 		await manager.getJob("OrchDone")?.promise;
-		const parentSession = createSession(manager);
+		const parentSession = sessions.create({ asyncJobManager: manager });
 		const registry = registryWith([liveRef, idleRef]);
 		registry.register({ id: "Main", displayName: "Main", kind: "main", session: parentSession });
 		const ctx = stubExtensionContext({ agent: MAIN_AGENT });
