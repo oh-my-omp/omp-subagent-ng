@@ -1,8 +1,19 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { logger } from "@oh-my-pi/pi-utils";
 import { type CompletionJudgePorts, installTaskCompletionJudge } from "../extensions/task-completion-judge/index.ts";
-import { TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { isTodoReadRequest, TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
+import { assistantToolCall, loadExtension, type ToolCallOutcome, toolResult } from "./extension-harness.ts";
+
+const sessionsDir = mkdtempSync(join(tmpdir(), "osm-completion-judge-"));
+afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
 
 let judgeReply = "DONE\nAll verified.";
 let declared = true;
@@ -19,9 +30,9 @@ const ports: CompletionJudgePorts = {
 };
 
 type ToolCallHandler = (
-	event: { toolName: string; toolCallId: string; input: unknown },
+	event: { toolName: string; toolCallId: string; input: Record<string, unknown> },
 	ctx: ExtensionContext,
-) => Promise<{ block?: boolean; reason?: string } | undefined>;
+) => Promise<ToolCallOutcome | undefined>;
 
 type ToolOutput = { readonly name: string; readonly args: Record<string, string>; readonly text: string };
 
@@ -37,71 +48,54 @@ const todoWith = (openItems: readonly { phase: string; title: string; explanatio
 	},
 });
 
-function setup(
+async function setup(
 	todoResponse?: { readonly mode: "none" } | { readonly mode: "reply"; readonly value: unknown },
 	outputs: readonly ToolOutput[] = EDIT_OUTPUT,
 ) {
-	let toolCall: ToolCallHandler | undefined;
 	const warnings: string[] = [];
-	const pi = {
-		on: (event: string, handler: ToolCallHandler) => {
-			if (event === "tool_call") toolCall = handler;
-		},
-		events: {
-			emit: (event: string, payload: { reply?: (value: unknown) => void }) => {
-				if (event !== TODO_READ_EVENT || !todoResponse || todoResponse.mode === "none") return;
-				payload.reply?.(todoResponse.value);
-			},
-		},
-		logger: {
-			info: () => {},
-			warn: (message: string) => warnings.push(message),
-		},
-	} as unknown as ExtensionAPI;
+	const events = new EventBus();
+	events.on(TODO_READ_EVENT, (request) => {
+		if (todoResponse?.mode === "reply" && isTodoReadRequest(request)) request.reply(todoResponse.value);
+	});
+	const loaded = await loadExtension(
+		(api) =>
+			installTaskCompletionJudge(
+				stubExtensionApi({
+					on: api.on,
+					events: api.events,
+					logger: {
+						...logger,
+						warn: (message: string) => {
+							warnings.push(message);
+						},
+					},
+				}),
+				ports,
+			),
+		{ events },
+	);
 
-	installTaskCompletionJudge(pi, ports);
-	if (!toolCall) throw new Error("task-completion-judge did not register a tool_call handler");
-
-	const sessionFile = `/tmp/completion-judge-${crypto.randomUUID()}.jsonl`;
+	const sessionManager = SessionManager.create("/repo", sessionsDir);
+	sessionManager.appendSessionInit({ systemPrompt: ["System prompt"], task: "Implement feature X and run tests", tools: [] });
+	for (const [index, output] of outputs.entries()) {
+		sessionManager.appendMessage(assistantToolCall(`tc-${index + 1}`, output.name, output.args));
+		sessionManager.appendMessage(toolResult(`tc-${index + 1}`, output.name, output.text));
+	}
 	AgentRegistry.global().register({
 		id: "Worker-1",
 		displayName: "task:low",
 		kind: "sub",
 		status: "running",
-		sessionFile,
-		session: {} as never,
+		sessionFile: sessionManager.getSessionFile(),
+		session: null,
 	});
 
-	const ctx = {
+	const ctx = stubExtensionContext({
 		agent: { kind: "sub", id: "Worker-1", name: "task:low", depth: 2 },
 		getSystemPrompt: () => ["System prompt"],
-		sessionManager: {
-			getSessionFile: () => sessionFile,
-			getCwd: () => "/repo",
-			getBranch: () => [
-				{ type: "session_init", task: "Implement feature X and run tests" },
-				...outputs.flatMap((output, index) => [
-					{
-						type: "message",
-						message: {
-							role: "assistant",
-							content: [{ type: "toolCall", id: `tc-${index + 1}`, name: output.name, arguments: output.args }],
-						},
-					},
-					{
-						type: "message",
-						message: {
-							role: "toolResult",
-							toolCallId: `tc-${index + 1}`,
-							isError: false,
-							content: [{ type: "text", text: output.text }],
-						},
-					},
-				]),
-			],
-		},
-	} as unknown as ExtensionContext;
-
+		sessionManager,
+	});
+	const toolCall: ToolCallHandler = (event, context) => loaded.toolCall({ type: "tool_call", ...event }, context);
 	return { toolCall, ctx, warnings };
 }
 
@@ -119,7 +113,7 @@ describe("task-completion-judge", () => {
 
 	test("continues auditing and bounces NOT_DONE when omp-todo-ng is not installed (no_reply)", async () => {
 		judgeReply = "NOT_DONE\nTests were not run.";
-		const { toolCall, ctx, warnings } = setup({ mode: "none" });
+		const { toolCall, ctx, warnings } = await setup({ mode: "none" });
 		const first = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
 		expect(first?.block).toBe(true);
 		expect(first?.reason).toContain("Tests were not run.");
@@ -133,13 +127,13 @@ describe("task-completion-judge", () => {
 
 	test("continues auditing when omp-todo-ng replies unavailable or malformed", async () => {
 		judgeReply = "NOT_DONE\nMissing check.";
-		const unavail = setup({ mode: "reply", value: { kind: "unavailable" } });
+		const unavail = await setup({ mode: "reply", value: { kind: "unavailable" } });
 		expect((await unavail.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, unavail.ctx))?.block).toBe(
 			true,
 		);
 		expect(unavail.warnings).toEqual([]);
 
-		const bad = setup({ mode: "reply", value: { kind: "bogus" } });
+		const bad = await setup({ mode: "reply", value: { kind: "bogus" } });
 		expect((await bad.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, bad.ctx))?.block).toBe(true);
 		expect(bad.warnings.length).toBeGreaterThan(0);
 	});
@@ -163,7 +157,7 @@ describe("task-completion-judge", () => {
 			(_, n) => `Finding ${n + 1}: Vdm.java:${170 + n} keeps fieldRead recursion for case ${n}.`,
 		).join("\n");
 		expect(report.length).toBeGreaterThan(10_000);
-		const { toolCall, ctx } = setup({ mode: "none" }, [{ name: "read", args: { path: "record.json" }, text: record }]);
+		const { toolCall, ctx } = await setup({ mode: "none" }, [{ name: "read", args: { path: "record.json" }, text: record }]);
 
 		await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report } } }, ctx);
 
@@ -174,7 +168,7 @@ describe("task-completion-judge", () => {
 
 	test("a 40,000-character output reaches the judge with only its middle 24,000 characters omitted", async () => {
 		const output = "x".repeat(40_000);
-		const { toolCall, ctx } = setup({ mode: "none" }, [{ name: "bash", args: { command: "cat big.log" }, text: output }]);
+		const { toolCall, ctx } = await setup({ mode: "none" }, [{ name: "bash", args: { command: "cat big.log" }, text: output }]);
 
 		await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "read big.log" } } }, ctx);
 
@@ -189,7 +183,7 @@ describe("task-completion-judge", () => {
 				.join("\n")
 				.slice(0, 12_000),
 		}));
-		const { toolCall, ctx } = setup({ mode: "none" }, outputs);
+		const { toolCall, ctx } = await setup({ mode: "none" }, outputs);
 
 		await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "read every module" } } }, ctx);
 
@@ -198,7 +192,7 @@ describe("task-completion-judge", () => {
 
 	test("bounces DONE once when omp-todo-ng reports open items", async () => {
 		judgeReply = "DONE\nAll code changes verified.";
-		const { toolCall, ctx } = setup({
+		const { toolCall, ctx } = await setup({
 			mode: "reply",
 			value: {
 				kind: "ok",
@@ -218,7 +212,7 @@ describe("task-completion-judge", () => {
 
 	test("a terminal yield after a NOT_DONE bounce passes without another judge call when no todo item is open", async () => {
 		judgeReply = "NOT_DONE\nTests were not run.";
-		const { toolCall, ctx } = setup(todoWith([]));
+		const { toolCall, ctx } = await setup(todoWith([]));
 		const first = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
 		expect(first?.block).toBe(true);
 
@@ -230,7 +224,7 @@ describe("task-completion-judge", () => {
 	});
 
 	test("a terminal yield after a NOT_DONE bounce that followed the todo reminder passes without another judge call", async () => {
-		const { toolCall, ctx } = setup(todoWith([{ phase: "Verify", title: "Run bun test", explanation: null }]));
+		const { toolCall, ctx } = await setup(todoWith([{ phase: "Verify", title: "Run bun test", explanation: null }]));
 		judgeReply = "DONE\nAll code changes verified.";
 		const reminded = await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx);
 		expect(reminded?.reason).toContain("Verify: Run bun test");
@@ -246,7 +240,7 @@ describe("task-completion-judge", () => {
 	test("a yield after a NOT_DONE bounce is still judged while an open todo item was never reminded", async () => {
 		const openTodo = todoWith([{ phase: "Verify", title: "Run bun test", explanation: null }]);
 		judgeReply = "NOT_DONE\nTests were not run.";
-		const reminded = setup(openTodo);
+		const reminded = await setup(openTodo);
 		expect((await reminded.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, reminded.ctx))?.block).toBe(
 			true,
 		);
@@ -258,7 +252,7 @@ describe("task-completion-judge", () => {
 
 		seenPrompts.length = 0;
 		judgeReply = "NOT_DONE\nTests were not run.";
-		const passed = setup(openTodo);
+		const passed = await setup(openTodo);
 		expect((await passed.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, passed.ctx))?.block).toBe(
 			true,
 		);
@@ -269,7 +263,7 @@ describe("task-completion-judge", () => {
 
 	test("non-terminal yields and agents that do not declare completionJudge pass without a judge call", async () => {
 		judgeReply = "NOT_DONE\nTests were not run.";
-		const { toolCall, ctx } = setup({ mode: "none" });
+		const { toolCall, ctx } = await setup({ mode: "none" });
 		expect(
 			await toolCall({ toolName: "yield", toolCallId: "y-1", input: { type: ["findings"], data: { findings: "x" } } }, ctx),
 		).toBeUndefined();
