@@ -1,6 +1,6 @@
 {
 	"name": "omp-subagent-ng",
-	"version": "0.7.4",
+	"version": "0.7.5",
 	"description": "fork_task, the flow orchestration primitives, the swarm orchestrator, the subagent roster and its dispatch gates for Oh My Pi",
 	"type": "module",
 	"repository": {
