@@ -246,6 +246,19 @@ describe("fork_task dispatch rules", () => {
 		expect(prompts).toHaveLength(1);
 	});
 
+	test("refuses a task:low fork whose assignment runs a real PTY session, without asking the judge", async () => {
+		const { prompts, call } = await setupForkTask([]);
+		const result = await call({
+			context: "repo",
+			tasks: [{ agent: "task:low", name: "smoke", task: "Launch omp in a PTY and confirm the banner renders" }],
+		});
+		expect(result.isError).toBe(true);
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		expect(text).toContain("task:low 不承担真实运行时验收");
+		expect(text).toContain("`smoke`");
+		expect(prompts).toHaveLength(0);
+	});
+
 	test("reminds once when two fork_task writers default to shared workspace", async () => {
 		const { call } = await setupForkTask([], { offersIsolation: true });
 		const result = await call({
