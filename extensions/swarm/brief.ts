@@ -66,6 +66,12 @@ export const paramsSchema = z.object({
 		"How a result can be checked by running something (tests, commands, a reproduction, a real session), or `none` when only reading can judge it.",
 	),
 	changes: z.enum(CHANGES).describe("`none`: read-only work. `files`: the work edits files in the checkout."),
+	paths: z
+		.array(text())
+		.optional()
+		.describe(
+			'Files or directories the work will change, relative to the working directory; only with `changes: "files"`. While the orchestrator runs they are leased to it: you and agents outside this swarm cannot edit them. Omit when the targets are not known yet.',
+		),
 	constraints: z
 		.array(text())
 		.optional()
@@ -114,6 +120,9 @@ export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): st
 		...(brief.shared === undefined ? [] : [section("Shared reading", brief.shared)]),
 		section("Verification", brief.verify),
 		section("Changes", CHANGE[brief.changes]),
+		...(brief.paths === undefined || brief.changes !== "files"
+			? []
+			: [section("Leased paths — only this swarm edits them while it runs", brief.paths.map((leased) => `- ${leased}`).join("\n"))]),
 		...(brief.constraints === undefined
 			? []
 			: [section("Constraints", brief.constraints.map((constraint) => `- ${constraint}`).join("\n"))]),
@@ -139,6 +148,7 @@ export function briefSummary(brief: Brief): string {
 		`Aspects: ${brief.aspects.join(" | ")}`,
 		`Surface: ${brief.surface}`,
 		`Changes: ${brief.changes}`,
+		...(brief.paths === undefined ? [] : [`Paths: ${brief.paths.join(" | ")}`]),
 		`Stakes: ${brief.stakes}`,
 	];
 	if (brief.constraints && brief.constraints.length > 0) {

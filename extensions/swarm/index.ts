@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type {
 	AgentSession,
 	AgentToolResult,
@@ -14,6 +15,7 @@ import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
+import { claim, describeConflict, findConflict, type Leases, leasesFor, release, type Target } from "../_shared/leases.ts";
 import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
 import { checkOrchestratorEval, evaluateToolCallBoundary } from "./boundary.ts";
 import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
@@ -67,6 +69,15 @@ const startedText = (id: string, killedNotice: string): string => {
 };
 
 type Report = "notify" | "quiet";
+
+type SwarmLease = { readonly leases: Leases; readonly targets: readonly Target[] };
+
+function swarmLease(brief: Brief, cwd: string): SwarmLease | undefined {
+	if (brief.changes !== "files" || brief.paths === undefined || brief.paths.length === 0) return undefined;
+	const leases = leasesFor(cwd);
+	if (leases === undefined) return undefined;
+	return { leases, targets: brief.paths.map((leased): Target => ({ path: path.resolve(cwd, leased), scope: "tree" })) };
+}
 
 async function mainDelegation(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
 	const mode = await mainMode(ctx);
@@ -135,6 +146,13 @@ async function executeSwarm(
 			}
 
 			const cwd = ctx.cwd ?? parent.sessionManager.getCwd();
+			const lease = swarmLease(brief, cwd);
+			const held = lease === undefined ? undefined : await findConflict(lease.leases, ctx.agent.id, lease.targets);
+			if (held !== undefined) {
+				return fail(
+					`${describeConflict(held)} Wait for its result, narrow \`paths\`, or stop it with \`${SWARM_MESSAGE_TOOL}\` kind \`stop\` first.`,
+				);
+			}
 			const hasForkTask = parent.getToolByName("fork_task") !== undefined;
 			const preflight = await runSwarmPreflight(cwd, hasForkTask);
 			const item: TaskItem = {
@@ -154,6 +172,15 @@ async function executeSwarm(
 			const id = result.isError ? undefined : details?.async?.jobId;
 			if (id === undefined) return result;
 			briefs.set(id, brief);
+			if (lease !== undefined) {
+				const raced = await claim(lease.leases, id, lease.targets, "job");
+				if (raced !== undefined) pi.logger.warn(`${SWARM_TOOL}: ${describeConflict(raced)}`, { orchestrator: id });
+				const settle = () =>
+					release(lease.leases, id).catch((error: unknown) =>
+						pi.logger.warn(`${SWARM_TOOL}: releasing leases failed`, { error: errorText(error) }),
+					);
+				parent.asyncJobManager?.getJob(id)?.promise.then(settle, settle);
+			}
 			return { ...result, content: [{ type: "text", text: startedText(id, formatKilledNotice(conflict.killed)) }] };
 		});
 	} catch (error) {
