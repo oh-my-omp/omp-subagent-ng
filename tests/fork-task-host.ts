@@ -113,6 +113,7 @@ export type ForkHost = {
 	readonly logs: LogRecord[];
 	readonly errors: ExtensionError[];
 	readonly spawned: string[];
+	readonly dispatched: Readonly<Record<string, unknown>>[];
 	host(
 		identity: ExtensionAgentIdentity,
 		sessionManager: SessionManager,
@@ -159,6 +160,7 @@ export async function forkHost(script: (request: WireRequest) => Reply): Promise
 	const logs: LogRecord[] = [];
 	const errors: ExtensionError[] = [];
 	const spawned: string[] = [];
+	const dispatched: Readonly<Record<string, unknown>>[] = [];
 	const sessions = new Set<AgentSession>();
 	let parentFile: string | undefined;
 	let parentRunner: ExtensionRunner | undefined;
@@ -199,6 +201,7 @@ export async function forkHost(script: (request: WireRequest) => Reply): Promise
 				);
 				if (outcome && "block" in outcome && outcome.block) throw new Error(outcome.reason);
 				spawned.push(item.name);
+				dispatched.push(item);
 				progress.push({ index, id: item.name });
 			}
 			return { content: [{ type: "text", text: "dispatched" }], details: { progress } };
@@ -274,6 +277,7 @@ export async function forkHost(script: (request: WireRequest) => Reply): Promise
 		logs,
 		errors,
 		spawned,
+		dispatched,
 		host,
 		parent: async (extensions = []) => {
 			const hosted = await host(

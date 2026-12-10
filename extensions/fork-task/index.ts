@@ -307,7 +307,11 @@ async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: Pre
 			...(planMode ? {} : { isolated: workspace.kind !== "shared" }),
 			...(item.effort !== undefined ? { effort: item.effort } : {}),
 			...(outputSchema !== undefined ? { outputSchema } : {}),
-			...(item.schemaMode !== undefined ? { schemaMode: item.schemaMode } : {}),
+			...(item.schemaMode !== undefined
+				? { schemaMode: item.schemaMode }
+				: item.outputSchema !== undefined
+					? { schemaMode: "strict" as const }
+					: {}),
 		},
 		note: shakeSummary && `${name}: ${shakeSummary}`,
 	};

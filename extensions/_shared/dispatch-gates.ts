@@ -138,13 +138,14 @@ const CHECKS: readonly Check[] = [
 			"Does this one assignment cover more than one topic, so that it should have been split into separate assignments for separate workers?",
 			"A topic is one subject: one question to answer, one outcome to deliver, one area to investigate. The number of files, documents, steps, or edits does not matter: one change applied across many files, or several documents written about the same subject, is still one topic.",
 			"It covers several topics when it asks one worker to handle distinct subjects that do not depend on each other, for example a broad investigation sweeping several separate areas or questions, or unrelated features, bugs, or commands put into one assignment.",
-			"Not several topics: steps toward one outcome; one change together with its verification; several questions about the same subject; one subject spread over many files.",
+			"Not several topics: steps toward one outcome; one change together with a check scoped to that change; several questions about the same subject; one subject spread over many files.",
+			"Several topics also when it pairs a code change with running the repository's whole build, lint or test suite: that verification is an assignment of its own, run once by one verifier or `flow` `command` gate after every worker finished.",
 			"For this question the shared context is background only. Judge the assignment text.",
 			"`true` if the assignment covers more than one topic, `false` otherwise.",
 		].join("\n"),
 		memory: "pass-repeats",
 		reason: (labels) =>
-			`你没有好好规划任务：${labels} 把多个主题塞给了一个 agent，按主题拆成多个 item 后重新派发；确认是单一主题的项可以原样重新派发，第二次直接放行。`,
+			`你没有好好规划任务：${labels} 把多个主题塞给了一个 agent，按主题拆成多个 item 后重新派发；全仓构建、lint 或测试套件也算单独的主题，交给一个 verifier 或 flow 的 command 门禁在所有 worker 结束后统一跑一次。确认是单一主题的项可以原样重新派发，第二次直接放行。`,
 	},
 	{
 		id: "report-limit",

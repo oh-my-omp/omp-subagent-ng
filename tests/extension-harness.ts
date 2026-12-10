@@ -207,9 +207,13 @@ export function hostSessions(): HostSessions {
 	};
 }
 
-export type ToolCallOutcome = Pick<ToolCallEventResult, "block" | "reason">;
+export type ToolCallOutcome = Pick<ToolCallEventResult, "block" | "reason" | "input">;
 
-const toolCallOutcome: zod.ZodLikeSchema<ToolCallOutcome> = z.object({ block: z.boolean().optional(), reason: z.string().optional() });
+const toolCallOutcome: zod.ZodLikeSchema<ToolCallOutcome> = z.object({
+	block: z.boolean().optional(),
+	reason: z.string().optional(),
+	input: z.record(z.string(), z.unknown()).optional(),
+});
 
 export type LoadedExtension = {
 	readonly extension: Extension;
