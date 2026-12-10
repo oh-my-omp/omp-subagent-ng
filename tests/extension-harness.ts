@@ -1,10 +1,16 @@
+import { Database } from "bun:sqlite";
+import { Agent } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import {
+	AgentSession,
 	type Extension,
 	type ExtensionAgentIdentity,
 	type ExtensionContext,
 	type ExtensionEvent,
 	type ExtensionFactory,
+	ModelRegistry,
+	SessionManager,
+	Settings,
 	type ToolCallEvent,
 	type ToolCallEventResult,
 	type ToolDefinition,
@@ -13,6 +19,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { logger } from "@oh-my-pi/pi-utils";
 
@@ -164,6 +171,39 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 		get dispose() {
 			return take("dispose");
 		},
+	};
+}
+
+type SessionOptions = Partial<Pick<ConstructorParameters<typeof AgentSession>[0], "asyncJobManager" | "sessionManager" | "settings">>;
+
+export type HostSessions = {
+	readonly modelRegistry: ModelRegistry;
+	create(options?: SessionOptions): AgentSession;
+	disposeAll(): Promise<void>;
+	close(): void;
+};
+
+export function hostSessions(): HostSessions {
+	const db = new Database(":memory:");
+	const modelRegistry = new ModelRegistry(new AuthStorage(new SqliteAuthCredentialStore(db)));
+	const sessions: AgentSession[] = [];
+	return {
+		modelRegistry,
+		create: (options = {}) => {
+			const session = new AgentSession({
+				agent: new Agent(),
+				settings: options.settings ?? Settings.isolated(),
+				sessionManager: options.sessionManager ?? SessionManager.inMemory(process.cwd()),
+				modelRegistry,
+				asyncJobManager: options.asyncJobManager,
+			});
+			sessions.push(session);
+			return session;
+		},
+		disposeAll: async () => {
+			for (const session of sessions.splice(0)) await session.dispose();
+		},
+		close: () => db.close(),
 	};
 }
 
