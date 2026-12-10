@@ -87,9 +87,39 @@ describe("delegation guard", () => {
 		expect(await call("read")).toBeUndefined();
 	});
 
-	test("a swarm extension that did not load is reported at startup and keeps the main agent's delegation tools blocked", async () => {
+	test("the task call subagent_swarm makes under its own call id launches the orchestrator; that id is refused once the call returns", async () => {
+		const { loaded, main } = await setup({ delegation: "swarm", tools: ALL });
+		const taskCall = (toolCallId: string) => loaded.toolCall({ type: "tool_call", toolName: "task", toolCallId, input: {} }, main);
+		expect(
+			await loaded.toolCall({ type: "tool_call", toolName: "subagent_swarm", toolCallId: "swarm-1", input: {} }, main),
+		).toBeUndefined();
+
+		expect(await taskCall("swarm-1")).toBeUndefined();
+		expect((await taskCall("other-1"))?.block).toBe(true);
+
+		await loaded.emit(
+			{
+				type: "tool_result",
+				toolName: "subagent_swarm",
+				toolCallId: "swarm-1",
+				input: {},
+				content: [],
+				isError: false,
+				details: undefined,
+			},
+			main,
+		);
+		expect((await taskCall("swarm-1"))?.block).toBe(true);
+	});
+
+	test("a swarm extension that did not load is reported at the first prompt, not at startup, and keeps the main agent's delegation tools blocked", async () => {
 		const { call, loaded, main, notes, logs } = await setup({ delegation: "swarm", tools: ["read", "task", "fork_task", "flow"] });
 		await loaded.emit({ type: "session_start" }, main);
+		expect(notes).toEqual([]);
+
+		const [reminder] = await loaded.emit({ type: "before_agent_start", reason: "prompt", prompt: "hi", systemPrompt: [] }, main);
+		expect(JSON.stringify(reminder)).toContain('source=\\"omp-subagent-ng/delegation\\"');
+		expect(JSON.stringify(reminder)).toContain("swarm delegation is broken");
 		expect(notes).toHaveLength(1);
 		expect(notes[0]).toStartWith("error: omp-subagent-ng: swarm delegation is broken in this session");
 		expect(notes[0]).toContain("`subagent_swarm` (extensions/swarm/index.ts)");
@@ -98,10 +128,6 @@ describe("delegation guard", () => {
 		const refused = await call("task");
 		expect(refused?.block).toBe(true);
 		expect(refused?.reason).toContain("stay blocked instead of falling back to direct delegation");
-
-		const [reminder] = await loaded.emit({ type: "before_agent_start", reason: "prompt", prompt: "hi", systemPrompt: [] }, main);
-		expect(JSON.stringify(reminder)).toContain('source=\\"omp-subagent-ng/delegation\\"');
-		expect(JSON.stringify(reminder)).toContain("swarm delegation is broken");
 	});
 
 	test("direct mode and a recursion cap without room for the orchestrator leave the main agent's tools alone", async () => {

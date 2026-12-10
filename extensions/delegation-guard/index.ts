@@ -65,25 +65,26 @@ export default function delegationGuard(pi: ExtensionAPI): void {
 		return undefined;
 	};
 
-	const report = async (ctx: ExtensionContext): Promise<void> => {
-		if (!(await inSwarmMode(ctx))) return;
-		const problem = integrityProblem(missingEntrypoints(registeredTools(pi)));
-		if (problem === undefined) return;
-		pi.logger.error(problem);
-		if (ctx.hasUI) ctx.ui.notify(problem, "error");
-	};
+	const launching = new Set<string>();
 
 	pi.on("before_subagent_spawn", (event, ctx) => guardSpawn(event, ctx).catch((error: unknown) => fail("the spawn check", error)));
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
-		if (ctx.agent.kind !== "main" || !DELEGATION_TOOLS.some((tool) => tool === event.toolName)) return undefined;
+		if (ctx.agent.kind !== "main") return undefined;
+		if (event.toolName === SWARM_TOOL) {
+			launching.add(event.toolCallId);
+			return undefined;
+		}
+		if (!DELEGATION_TOOLS.some((tool) => tool === event.toolName)) return undefined;
+		if (event.toolName === "task" && launching.has(event.toolCallId)) return undefined;
 		try {
 			return (await inSwarmMode(ctx)) ? { block: true, reason: delegationRefusal(pi, event.toolName) } : undefined;
 		} catch (error) {
 			return fail("the delegation tool check", error);
 		}
 	});
-	pi.on("session_start", (_event, ctx) => report(ctx).catch((error: unknown) => fail("the startup integrity check", error)));
-	pi.on("session_switch", (_event, ctx) => report(ctx).catch((error: unknown) => fail("the startup integrity check", error)));
+	pi.on("tool_result", (event) => {
+		if (event.toolName === SWARM_TOOL) launching.delete(event.toolCallId);
+	});
 	pi.on("turn_start", () => {
 		stream.turnStarted();
 	});
@@ -92,7 +93,12 @@ export default function delegationGuard(pi: ExtensionAPI): void {
 			if (!(await inSwarmMode(ctx))) return undefined;
 			const problem = integrityProblem(missingEntrypoints(registeredTools(pi)));
 			const delta: Delta = problem === undefined ? { kind: "none" } : { kind: "text", body: problem };
-			return stream.atPrompt(ctx, delta);
+			const reminder = stream.atPrompt(ctx, delta);
+			if (reminder !== undefined && problem !== undefined) {
+				pi.logger.error(problem);
+				if (ctx.hasUI) ctx.ui.notify(problem, "error");
+			}
+			return reminder;
 		} catch (error) {
 			return fail("the integrity reminder", error);
 		}
