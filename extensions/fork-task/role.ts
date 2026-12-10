@@ -2,8 +2,7 @@ import * as os from "node:os";
 import type { AgentDefinition, AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { cfgTaskAgentModelOverrides, cfgTaskDisabledAgents } from "@oh-my-pi/pi-coding-agent/task/settings";
-
-export const FORK_AGENT = "fork:self";
+import { FORK_AGENT } from "../_shared/orchestrator.ts";
 
 type RoleResolution =
 	| { readonly kind: "none" }

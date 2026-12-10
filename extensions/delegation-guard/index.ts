@@ -6,10 +6,9 @@ import type {
 	ToolCallEventResult,
 } from "@oh-my-pi/pi-coding-agent";
 import { createDeltaStream, type Delta } from "../../omomp-shared/context-delta.ts";
+import { mainMode } from "../_shared/delegation-mode.ts";
 import { errorText } from "../_shared/errors.ts";
-import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
-import { mainMode } from "../swarm/settings.ts";
-import { DELEGATION_TOOLS, SWARM_MESSAGE_TOOL } from "../swarm/tools.ts";
+import { DELEGATION_TOOLS, ORCHESTRATOR_AGENT, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "../_shared/orchestrator.ts";
 
 export const CORE_ENTRYPOINTS = [
 	{ tool: "fork_task", entry: "extensions/fork-task/index.ts" },

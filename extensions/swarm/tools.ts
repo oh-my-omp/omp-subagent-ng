@@ -1,14 +1,9 @@
-import { SWARM_TOOL } from "../_shared/orchestrator.ts";
-
-export const SWARM_MESSAGE_TOOL = "swarm_message";
+import type { Delegation } from "../_shared/delegation-mode.ts";
+import { DELEGATION_TOOLS, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "../_shared/orchestrator.ts";
 
 export const SWARM_TOOLS = [SWARM_TOOL, SWARM_MESSAGE_TOOL] as const;
 
-export const DELEGATION_TOOLS = ["task", "fork_task", "flow"] as const;
-
 export const ORCHESTRATOR_FORBIDDEN_TOOLS = ["wait"] as const;
-
-export type Delegation = "direct" | "swarm";
 
 export function mainToolSet(active: readonly string[], registered: ReadonlySet<string>, delegation: Delegation): string[] | undefined {
 	const delegating = new Set<string>(DELEGATION_TOOLS);
@@ -37,8 +32,4 @@ export function orchestratorToolSet(active: readonly string[]): string[] | undef
 	const forbidden = new Set<string>(ORCHESTRATOR_FORBIDDEN_TOOLS);
 	if (!active.some((name) => forbidden.has(name))) return undefined;
 	return active.filter((name) => !forbidden.has(name));
-}
-
-export function orchestrationRoom(maxRecursionDepth: number, depth: number): boolean {
-	return maxRecursionDepth < 0 || depth + 2 <= maxRecursionDepth;
 }

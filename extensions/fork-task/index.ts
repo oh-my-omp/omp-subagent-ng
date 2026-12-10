@@ -23,6 +23,7 @@ import { createDispatchJudge, type DispatchAsk, type DispatchJudge, extensionLog
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
 import { checkSharedWriters, type IsolationCandidate, settleSharedWriters } from "../_shared/isolation-gate.ts";
+import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import {
 	applyOverlay,
@@ -38,7 +39,7 @@ import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, replicaFilePath, writeReplicaFile } from "./replica-file.ts";
-import { FORK_AGENT, type RoleResolver, roleResolver } from "./role.ts";
+import { type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
 import { type ForkSource, placeWorkspace, resolveSource } from "./source.ts";
 import { serveSources } from "./source-channel.ts";

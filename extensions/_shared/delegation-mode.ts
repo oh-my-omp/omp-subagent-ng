@@ -2,10 +2,15 @@ import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { getPluginSettings } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
 import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
 import manifest from "../../package.json";
-import { callerSession } from "../_shared/caller-session.ts";
-import { type Delegation, orchestrationRoom } from "./tools.ts";
+import { callerSession } from "./caller-session.ts";
 
 const PLUGIN = "omp-subagent-ng";
+
+export type Delegation = "direct" | "swarm";
+
+export function orchestrationRoom(maxRecursionDepth: number, depth: number): boolean {
+	return maxRecursionDepth < 0 || depth + 2 <= maxRecursionDepth;
+}
 
 export async function readDelegation(ctx: Pick<ExtensionContext, "cwd">): Promise<Delegation> {
 	const raw: unknown = (await getPluginSettings(PLUGIN, ctx.cwd)).delegation;
