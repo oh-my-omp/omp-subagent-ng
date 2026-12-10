@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import type { AgentSession, ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	type AskReply,
 	BoundedSet,
@@ -12,15 +16,19 @@ import {
 } from "../extensions/_shared/dispatch-gates.ts";
 import { resetIsolationState } from "../extensions/_shared/isolation-gate.ts";
 import { registerForkTask } from "../extensions/fork-task/index.ts";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { loadExtension } from "./extension-harness.ts";
 
 type Logged = { readonly level: "info" | "warn"; readonly message: string; readonly data: Record<string, unknown> | undefined };
 
 const VERDICTS_LOG = "omp-subagent-ng fork_task verdicts";
 
-const mainCtx = {
+const sessionsDir = mkdtempSync(join(tmpdir(), "report-limit-"));
+afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
+const mainCtx = stubExtensionContext({
 	agent: { kind: "main", id: "caller", name: "main", depth: 0 },
-	sessionManager: { getCwd: () => "/repo", getSessionId: () => "caller-session", getSessionFile: () => "/tmp/caller-session.jsonl" },
-} as unknown as ExtensionContext;
+	sessionManager: SessionManager.inMemory("/repo"),
+});
 
 function harness(answers: ReadonlyArray<readonly [string, AskReply]>) {
 	const logs: Logged[] = [];
@@ -157,51 +165,42 @@ describe("fork_task dispatch rules", () => {
 		AgentRegistry.resetGlobalForTests();
 	});
 
-	function setupForkTask(
+	async function setupForkTask(
 		answers: ReadonlyArray<readonly [string, AskReply]>,
 		options?: { readonly offersIsolation?: boolean; readonly agentName?: string; readonly agentKind?: "main" | "sub" },
 	) {
 		const prompts: string[] = [];
-		let registered: ToolDefinition | undefined;
-		const pi = {
-			on: () => {},
-			registerTool: (tool: ToolDefinition) => {
-				registered = tool;
-			},
-			getAllTools: () =>
-				options?.offersIsolation
-					? [
-							{
-								name: "task",
-								parameters: { properties: { tasks: { items: { properties: { isolated: {} } } } } },
-							},
-						]
-					: [],
-			events: {},
-			logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
-		} as unknown as ExtensionAPI;
 
 		const ask: DispatchAsk = () => async (_system, prompt) => {
 			prompts.push(prompt);
 			const hit = answers.find(([key]) => prompt.includes(key));
 			return hit?.[1] ?? { kind: "text", text: "split: false\nreport-limit: false" };
 		};
-		registerForkTask(pi, ask);
-		if (!registered) throw new Error("fork_task was not registered");
+		const loaded = await loadExtension((pi) => registerForkTask(pi, ask));
+		loaded.runtime.getAllTools = () =>
+			options?.offersIsolation
+				? [
+						{
+							name: "task",
+							description: "Delegate tasks",
+							sourceInfo: { path: "<builtin:task>", source: "builtin", scope: "temporary", origin: "top-level" },
+							parameters: {
+								type: "object",
+								properties: { tasks: { type: "array", items: { type: "object", properties: { isolated: { type: "boolean" } } } } },
+							},
+						},
+					]
+				: [];
+		const registered = loaded.tool("fork_task");
+		const sessionManager = SessionManager.create(process.cwd(), sessionsDir);
 
 		const session = {
-			sessionId: "caller-session",
+			sessionId: sessionManager.getSessionId(),
 			settings: Settings.isolated({ "async.enabled": true, "task.maxRecursionDepth": 2 }),
 			asyncJobManager: {},
 			getToolByName: (name: string) => (name === "task" ? {} : undefined),
 			getPlanModeState: () => ({ enabled: false }),
-			sessionManager: {
-				ensureOnDisk: async () => {},
-				flush: async () => {},
-				getCwd: () => process.cwd(),
-				getSessionId: () => "caller-session",
-				getSessionFile: () => "/tmp/caller-session.jsonl",
-			},
+			sessionManager,
 		} as unknown as AgentSession;
 
 		AgentRegistry.global().register({
@@ -210,23 +209,23 @@ describe("fork_task dispatch rules", () => {
 			kind: options?.agentKind ?? "main",
 			status: "running",
 			session,
-			sessionFile: "/tmp/caller-session.jsonl",
+			sessionFile: sessionManager.getSessionFile(),
 		});
 
-		const ctx = {
+		const ctx = stubExtensionContext({
 			cwd: process.cwd(),
 			agent: { id: "caller", name: options?.agentName ?? "main", kind: options?.agentKind ?? "main", depth: 0 },
-			sessionManager: session.sessionManager,
-			getAsyncJobSnapshot: () => ({ running: [] }),
-		} as unknown as ExtensionContext;
+			sessionManager,
+			getAsyncJobSnapshot: () => null,
+		});
 		resetIsolationState(ctx);
-		const call = (input: unknown) => (registered as ToolDefinition).execute("call-1", input as never, undefined, undefined, ctx);
+		const call = (input: Parameters<typeof registered.execute>[1]) => registered.execute("call-1", input, undefined, undefined, ctx);
 
 		return { prompts, call };
 	}
 
 	test("trims whitespace around task:* agent names before matching", async () => {
-		const { prompts, call } = setupForkTask([CAPPED]);
+		const { prompts, call } = await setupForkTask([CAPPED]);
 		const result = await call({
 			context: "repo",
 			tasks: [{ agent: "  task:low  ", name: "worker", task: "汇报不超过 50 字" }],
@@ -238,7 +237,7 @@ describe("fork_task dispatch rules", () => {
 	});
 
 	test("reminds once when two fork_task writers default to shared workspace", async () => {
-		const { call } = setupForkTask([], { offersIsolation: true });
+		const { call } = await setupForkTask([], { offersIsolation: true });
 		const result = await call({
 			context: "repo",
 			tasks: [
@@ -255,7 +254,7 @@ describe("fork_task dispatch rules", () => {
 	});
 
 	test("does not remind when workspace shared is explicitly requested", async () => {
-		const { call } = setupForkTask([], { offersIsolation: true });
+		const { call } = await setupForkTask([], { offersIsolation: true });
 		const result = await call({
 			context: "repo",
 			tasks: [

@@ -1,8 +1,9 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog";
-import type { AgentSession, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { type AgentSession, AuthStorage, ModelRegistry } from "@oh-my-pi/pi-coding-agent";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import {
 	BoundedSet,
 	createDispatchJudge,
@@ -11,6 +12,8 @@ import {
 	JUDGE_SHARED_ROLE,
 	SPLIT_CHECK_ROLE,
 } from "../extensions/_shared/dispatch-gates.ts";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { MAIN_AGENT } from "./extension-harness.ts";
 
 const HAIKU = getBundledModel("anthropic", "claude-haiku-4-5");
 const SONNET = getBundledModel("anthropic", "claude-sonnet-4-5");
@@ -23,15 +26,16 @@ beforeEach(() => {
 });
 
 let poolReads = 0;
-const modelRegistry = {
-	getAvailable: () => {
-		poolReads += 1;
-		return [HAIKU, SONNET];
-	},
-	getApiKey: async () => undefined,
-	resolver: () => undefined,
+const auth = await AuthStorage.create(":memory:");
+afterAll(() => auth.close());
+const modelRegistry = new ModelRegistry(auth, undefined, { ignoreLocalModelConfig: true, settings, cacheDbPath: ":memory:" });
+modelRegistry.getAvailable = () => {
+	poolReads += 1;
+	return [HAIKU, SONNET];
 };
+modelRegistry.getApiKey = async () => undefined;
 
+const sessionManager = SessionManager.inMemory("/repo");
 AgentRegistry.global().register({
 	id: "Main",
 	displayName: "Main",
@@ -39,20 +43,20 @@ AgentRegistry.global().register({
 	status: "running",
 	sessionFile: "/tmp/dispatch-gates-batch.jsonl",
 	session: {
-		sessionId: "main-session",
+		sessionId: sessionManager.getSessionId(),
 		settings,
-		sessionManager: {},
+		sessionManager,
 		modelRegistry,
 		agent: { telemetry: undefined, metadataForProvider: () => undefined },
 	} as unknown as AgentSession,
 });
 afterAll(() => AgentRegistry.resetGlobalForTests());
 
-const ctx = {
-	agent: { kind: "main", id: "Main", name: "main", depth: 0 },
-	sessionManager: { getCwd: () => "/repo", getSessionId: () => "main-session", getSessionFile: () => undefined },
+const ctx = stubExtensionContext({
+	agent: MAIN_AGENT,
+	sessionManager,
 	modelRegistry,
-} as unknown as ExtensionContext;
+});
 
 const batch = (tag: string, size: number): DispatchCall => ({
 	context: `batch ${tag}`,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { inspectEval, type Load, type LoadTarget, registerEvalGuard } from "../extensions/flow/eval-guard.ts";
+import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { loadExtension } from "./extension-harness.ts";
 
 const DISPATCH_PY = 'for key in keys:\n    handles[key] = agent(brief, agent="task:free1", label=key)';
 
@@ -160,22 +161,16 @@ describe("eval guard: scripts included with %load", () => {
 	});
 });
 
-type ToolCallVerdict = { readonly block: true; readonly reason: string } | undefined;
-
-function guardedSession(activeTools: readonly string[]): (language: "js" | "py", code: string) => Promise<ToolCallVerdict> {
-	let handler: ((event: { toolName: string; input: unknown }, ctx: ExtensionContext) => Promise<ToolCallVerdict>) | undefined;
-	const pi = {
-		on: (event: string, registered: typeof handler) => {
-			if (event === "tool_call") handler = registered;
-		},
-		getActiveTools: () => [...activeTools],
-		logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
-	} as unknown as ExtensionAPI;
-	registerEvalGuard(pi);
-	const ctx = { cwd: "/repo" } as unknown as ExtensionContext;
-	return async (language, code) => {
-		if (handler === undefined) throw new Error("the eval guard registered no tool_call handler");
-		return handler({ toolName: "eval", input: { language, code } }, ctx);
+function guardedSession(activeTools: readonly string[]) {
+	const loading = loadExtension(registerEvalGuard);
+	const ctx = stubExtensionContext({ cwd: "/repo" });
+	return async (language: "js" | "py", code: string) => {
+		const loaded = await loading;
+		loaded.runtime.getActiveTools = () => [...activeTools];
+		const verdict = await loaded.toolCall({ type: "tool_call", toolName: "eval", toolCallId: "eval-1", input: { language, code } }, ctx);
+		if (verdict === undefined) return undefined;
+		if (verdict.block !== true || verdict.reason === undefined) throw new Error("eval refusal must block with a reason");
+		return { block: verdict.block, reason: verdict.reason };
 	};
 }
 
