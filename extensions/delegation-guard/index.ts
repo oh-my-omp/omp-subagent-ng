@@ -21,8 +21,6 @@ export const CORE_ENTRYPOINTS = [
 const REMEDY =
 	"Upgrade the plugin (`omp plugin upgrade omp-subagent-ng`) and restart omp, or hand delegation back to the main agent with `omp plugin config omp-subagent-ng --set delegation=direct`.";
 
-const DELEGATING = new Set<string>(DELEGATION_TOOLS);
-
 export function missingEntrypoints(registered: ReadonlySet<string>): readonly string[] {
 	return CORE_ENTRYPOINTS.filter(({ tool }) => !registered.has(tool)).map(({ tool, entry }) => `\`${tool}\` (${entry})`);
 }
@@ -78,7 +76,7 @@ export default function delegationGuard(pi: ExtensionAPI): void {
 
 	pi.on("before_subagent_spawn", (event, ctx) => guardSpawn(event, ctx).catch((error: unknown) => fail("the spawn check", error)));
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
-		if (ctx.agent.kind !== "main" || !DELEGATING.has(event.toolName)) return undefined;
+		if (ctx.agent.kind !== "main" || !DELEGATION_TOOLS.some((tool) => tool === event.toolName)) return undefined;
 		try {
 			return (await inSwarmMode(ctx)) ? { block: true, reason: delegationRefusal(pi, event.toolName) } : undefined;
 		} catch (error) {

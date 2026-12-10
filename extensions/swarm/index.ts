@@ -15,7 +15,7 @@ import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
-import { evaluateToolCallBoundary } from "./boundary.ts";
+import { checkOrchestratorEval, evaluateToolCallBoundary } from "./boundary.ts";
 import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
 import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
@@ -200,7 +200,11 @@ export default function swarm(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "write" && state.inFlightDeliveries.has(event.toolCallId)) return undefined;
 		const isMainSwarm = ctx.agent.kind === "main" && (await mainDelegation(pi, ctx, "quiet")) === "swarm";
-		const verdict = evaluateToolCallBoundary(event.toolName, event.input, ctx, isMainSwarm);
+		const boundary = evaluateToolCallBoundary(event.toolName, event.input, ctx, isMainSwarm);
+		const verdict =
+			boundary.kind === "allow" && event.toolName === "eval" && ctx.agent.name === ORCHESTRATOR_AGENT
+				? await checkOrchestratorEval(event.input)
+				: boundary;
 		return verdict.kind === "block" ? { block: true, reason: verdict.reason } : undefined;
 	});
 	pi.on("session_start", async (_event, ctx) => {

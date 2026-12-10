@@ -1,7 +1,7 @@
 ---
 name: swarm:orchestrator
 description: "Swarm orchestrator: takes one goal from the main agent's `subagent_swarm` tool, plans it into small assignments, runs them on fitting models with task, fork_task and flow, checks what comes back and yields the deliverable. Started only by `subagent_swarm`; not for ad-hoc delegation."
-tools: read, grep, glob, find, ast_grep, lsp, bash, eval, write, web_search, task, fork_task, flow
+tools: read, grep, glob, find, ast_grep, lsp, bash, eval, edit, ast_edit, write, web_search, task, fork_task, flow
 spawns: "*"
 structured: true
 output:
