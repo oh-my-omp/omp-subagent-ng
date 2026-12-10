@@ -1,91 +1,88 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Agent } from "@oh-my-pi/pi-agent-core";
-import { UsageService } from "@oh-my-pi/pi-ai/auth/usage";
 import { AgentSession, AuthStorage } from "@oh-my-pi/pi-coding-agent";
-import { stopAgentRun } from "@oh-my-pi/pi-coding-agent/async/job-control";
+import * as jobControl from "@oh-my-pi/pi-coding-agent/async/job-control";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { AGENT_KILL_LABEL } from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
+import * as transcriptMessages from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
+import { describeProbeGaps, type MemberKind, probeMembers } from "../omomp-shared/host-probe.ts";
 
-type Shape = "function" | "getter" | "missing" | `value:${string}`;
-
-function shapeOf(target: object, member: string): Shape {
-	for (let owner: object | null = target; owner !== null; owner = Object.getPrototypeOf(owner)) {
-		const descriptor = Object.getOwnPropertyDescriptor(owner, member);
-		if (descriptor === undefined) continue;
-		if (typeof descriptor.get === "function") return "getter";
-		return typeof descriptor.value === "function" ? "function" : `value:${typeof descriptor.value}`;
-	}
-	return "missing";
+function expectNoGaps(owner: string, target: object, expected: Readonly<Record<string, MemberKind>>): void {
+	expect(describeProbeGaps(owner, probeMembers(target, expected))).toBe("");
 }
 
-function assignable(target: object, member: string): boolean {
-	return Object.getOwnPropertyDescriptor(target, member)?.writable === true;
-}
-
-function shapes(target: object, members: readonly string[]): Record<string, Shape> {
-	return Object.fromEntries(members.map((member) => [member, shapeOf(target, member)]));
+function missingAccessors(target: object, members: readonly string[]): string[] {
+	return members.filter((member) => {
+		for (let owner: object | null = target; owner !== null; owner = Object.getPrototypeOf(owner)) {
+			const descriptor = Object.getOwnPropertyDescriptor(owner, member);
+			if (descriptor !== undefined) return typeof descriptor.get !== "function";
+		}
+		return true;
+	});
 }
 
 describe("host members this package reaches past the public extension API", () => {
 	test("Agent: fork-task wraps streamFn and pins the system prompt; role-chain reads telemetry and provider metadata", () => {
 		const agent = new Agent();
-		expect(shapes(agent, ["streamFn", "addBeforeModelCallHook", "setSystemPrompt", "metadataForProvider", "state", "telemetry"])).toEqual({
+		expectNoGaps("Agent", agent, {
 			streamFn: "function",
 			addBeforeModelCallHook: "function",
 			setSystemPrompt: "function",
 			metadataForProvider: "function",
-			state: "getter",
-			telemetry: "getter",
+			state: "object",
 		});
-		expect(assignable(agent, "streamFn")).toBe(true);
+		expect(missingAccessors(agent, ["state", "telemetry"])).toEqual([]);
+		expect(Object.getOwnPropertyDescriptor(agent, "streamFn")?.writable).toBe(true);
 	});
 
 	test("AgentSession: fork-task parks the request on dispose and reads the sent system prompt; swarm stops jobs; subagent-usage reads auth usage", () => {
+		expectNoGaps("AgentSession.prototype", AgentSession.prototype, { addDisposer: "function" });
 		expect(
-			shapes(AgentSession.prototype, [
-				"addDisposer",
+			missingAccessors(AgentSession.prototype, [
 				"systemPrompt",
 				"systemPromptSources",
 				"thinkingLevel",
 				"asyncJobManager",
 				"modelRegistry",
 			]),
-		).toEqual({
-			addDisposer: "function",
-			systemPrompt: "getter",
-			systemPromptSources: "getter",
-			thinkingLevel: "getter",
-			asyncJobManager: "getter",
-			modelRegistry: "getter",
-		});
+		).toEqual([]);
 	});
 
-	test("auth usage: subagent-usage reads history and the provider of each usage channel", () => {
-		expect(shapeOf(AuthStorage.prototype, "usage")).toBe("getter");
-		expect(shapes(UsageService.prototype, ["history", "providerFor"])).toEqual({ history: "function", providerFor: "function" });
+	test("auth usage: subagent-usage reads history and the provider of each usage channel from a real auth storage", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "osm-host-probe-"));
+		const storage = await AuthStorage.create(join(dir, "agent.db"));
+		try {
+			expectNoGaps("AuthStorage", storage, { usage: "object" });
+			expectNoGaps("AuthStorage.usage", storage.usage, { history: "function", providerFor: "function" });
+		} finally {
+			storage.close();
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("swarm stop: the kill path goes through the host's job control and the global lifecycle and registry", () => {
-		expect(typeof stopAgentRun).toBe("function");
-		expect(typeof AGENT_KILL_LABEL).toBe("string");
-		expect(shapeOf(AgentLifecycleManager, "global")).toBe("function");
-		expect(shapeOf(AgentRegistry, "global")).toBe("function");
+		expectNoGaps("async/job-control", jobControl, { stopAgentRun: "function" });
+		expectNoGaps("session/transcript/messages", transcriptMessages, { AGENT_KILL_LABEL: "string" });
+		expectNoGaps("AgentLifecycleManager", AgentLifecycleManager, { global: "function" });
+		expectNoGaps("AgentRegistry", AgentRegistry, { global: "function" });
 	});
 
-	test("a member the host renamed, turned read-only or dropped is reported, not passed", () => {
+	test("a member the host renamed, retyped, turned read-only or dropped is reported, not passed", () => {
 		class Renamed {
-			readonly streamFn = () => undefined;
+			readonly streamFn = "not a function";
 			get state() {
 				return {};
 			}
 		}
 		const sealed = Object.freeze(new Renamed());
-		expect(shapes(sealed, ["streamFn", "state", "setSystemPrompt"])).toEqual({
-			streamFn: "function",
-			state: "getter",
-			setSystemPrompt: "missing",
-		});
-		expect(assignable(sealed, "streamFn")).toBe(false);
+		const gaps = probeMembers(sealed, { streamFn: "function", state: "object", setSystemPrompt: "function" });
+		expect(describeProbeGaps("Agent", gaps)).toBe(
+			["Agent.streamFn: expected function, found string", "Agent.setSystemPrompt: expected function, found undefined"].join("\n"),
+		);
+		expect(missingAccessors(sealed, ["state", "telemetry"])).toEqual(["telemetry"]);
+		expect(Object.getOwnPropertyDescriptor(sealed, "streamFn")?.writable).toBe(false);
 	});
 });
