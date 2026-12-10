@@ -31,9 +31,11 @@ prompt 的措辞无法绕过这一点。
 
 内置的 `task` 在 `task.disabledAgents` 里（连同 `scout`、`sonic`、
 `security-reviewer`），所以 "*" 加上省略字段就是硬性的 preflight 失败。显式列表顺手堵上
-这个坑——但要慎重选第一项，因为它是不声不响的默认值。`swarm-orchestrator.md` 和
-`task-high.md` 第一项都是 `task:mid`（默认 worker 档次）；`task-low.md` 和
-`task-mid.md` 只列 `mentor:default`；`task-free.md` 不声明 `spawns`。
+这个坑——但要慎重选第一项，因为它是不声不响的默认值。`task-high.md` 第一项是
+`task:low`（默认叶子档）；`swarm-orchestrator.md` 保留 `spawns: "*"`，让项目与用户
+agent 仍可派发，它的提示词要求每次调用都写明 `agent`；`task-low.md` 和 `task-mid.md`
+只列 `mentor:default`；`task-free.md` 与 `task-readonly.md` 既不声明 `spawns` 也没有
+`task` 工具。
 
 
 3. `task.disabledAgents` 里的名字即使列进 allowlist 也会失败
@@ -143,7 +145,7 @@ prewalk 清空。调试派发问题时，先确认自己不在 plan mode，否�
 安全的。frontmatter 用 omp 自己的解析器读取：只有 `completionJudge`（或
 `completion-judge`）下的 YAML 布尔 `true` 算数；加引号的 `"true"`、其他大小写的键或
 解析失败的 frontmatter 都不算。没有它，子代理的 `yield` 直接放行，不做评判。仓库自带的
-`task-mid`、`task-low` 声明了它；`task:high` 和 `task:free` 没有。
+`task-mid`、`task-low` 声明了它；`task:high`、`task:free` 和 `task:readonly` 没有。
 
 
 15. `splitCheck: true` 让该 agent 接受派发闸门的 `split` 检查
@@ -152,4 +154,17 @@ prewalk 清空。调试派发问题时，先确认自己不在 plan mode，否�
 且 `agent` 定义文件的 frontmatter 声明了 `splitCheck: true` 的派发项。宿主会忽略未知的
 frontmatter 键，所以加这个键是安全的。与第 14 条相同，只有 `splitCheck`（或
 `split-check`）下的 YAML 布尔 `true` 算数。没有 `agent` 的项不做 split 检查。
-仓库自带的 `task-mid`、`task-low` 声明了它；`task:high` 和 `task:free` 没有。
+仓库自带的 `task-mid`、`task-low` 声明了它；`task:high`、`task:free` 和 `task:readonly` 没有。
+
+
+16. `tools` 只是起始集合；`strictTools: true` 才让它成为上限
+-----------------------------------------------------------
+宿主可能给子代理 `tools` 列表里没有的工具，所以只列读工具的定义本身并不只读。
+`role-guard` 扩展在定义声明了 `strictTools: true` 的子代理里，拒绝 `tools` 与 `yield`
+之外的每个工具调用，以及每个不是读取的 `lsp` 动作（`diagnostics`、`definition`、
+`references`、`hover`、`symbols`、`type_definition`、`implementation`、`status`、
+`capabilities` 之外的）。与第 14 条相同，只有 YAML 布尔 `true` 算数。仓库自带的
+`task-readonly`、`mentor-default`、`discuss-steady`、`discuss-divergent` 声明了它。
+共享写入者隔离闸门把以下角色算作读者：工具全是只读工具的、声明 `readOnly: true` 的
+（`reviewer.md`，它保留 `bash` 用于查看），以及声明 `strictTools: true` 且只有只读工具与
+`lsp` 的。

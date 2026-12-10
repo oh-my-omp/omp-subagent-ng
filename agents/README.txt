@@ -33,9 +33,11 @@ The two forms differ in what an omitted `agent` field resolves to:
 The bundled `task` sits in `task.disabledAgents` (along with `scout`,
 `sonic`, `security-reviewer`), so "*" plus an omitted field is a hard
 preflight failure. An explicit list closes that trap for free — but choose the first
-entry deliberately, because it is the silent default. `swarm-orchestrator.md` and
-`task-high.md` list `task:mid` (the default worker tier) first; `task-low.md` and
-`task-mid.md` list only `mentor:default`; `task-free.md` omits `spawns` altogether.
+entry deliberately, because it is the silent default. `task-high.md` lists `task:low`
+(the default leaf tier) first; `swarm-orchestrator.md` keeps `spawns: "*"` so project and
+user agents stay reachable, and its prompt makes it name `agent` on every call;
+`task-low.md` and `task-mid.md` list only `mentor:default`; `task-free.md` and
+`task-readonly.md` omit `spawns` and the `task` tool altogether.
 
 
 3. Names in `task.disabledAgents` fail even when allowlisted
@@ -161,7 +163,7 @@ key is safe to add. The frontmatter is read with omp's own parser: only the
 YAML boolean `true` under `completionJudge` (or `completion-judge`) counts; a
 quoted `"true"`, another key casing, or a frontmatter that does not parse does
 not. Without it the subagent's yields pass unjudged. The shipped
-`task-mid` and `task-low` declare it; `task:high` and `task:free` do not.
+`task-mid` and `task-low` declare it; `task:high`, `task:free` and `task:readonly` do not.
 
 
 15. `splitCheck: true` opts the agent into the `split` dispatch check
@@ -172,4 +174,19 @@ in the swarm orchestrator's session (`swarm:orchestrator`) only, for items whose
 the host, so the key is safe to add. As in item 14, only the YAML boolean `true`
 under `splitCheck` (or `split-check`) counts. Items without `agent` are not
 split-checked. The shipped `task-mid` and `task-low` declare it;
-`task:high` and `task:free` do not.
+`task:high`, `task:free` and `task:readonly` do not.
+
+
+16. `tools` is only a starting set; `strictTools: true` makes it the limit
+--------------------------------------------------------------------------
+The host can hand a subagent tools its `tools` list does not name, so a definition
+that lists only read tools is not read-only by itself. The `role-guard` extension
+refuses, in a subagent whose definition declares `strictTools: true`, every call to a
+tool outside `tools` and `yield`, and every `lsp` action that is not a read
+(`diagnostics`, `definition`, `references`, `hover`, `symbols`, `type_definition`,
+`implementation`, `status`, `capabilities`). As in item 14, only the YAML boolean
+`true` counts. The shipped `task-readonly`, `mentor-default`, `discuss-steady` and
+`discuss-divergent` declare it. The shared-writer isolation gate counts a role as a
+reader when its tools are all read-only, when it declares `readOnly: true`
+(`reviewer.md`, which keeps `bash` for inspection), or when it declares
+`strictTools: true` with only read-only tools and `lsp`.

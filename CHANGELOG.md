@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### Added
+
+- The `delegation-guard` extension keeps swarm delegation closed when it cannot load: in `swarm` mode the main agent's `task`, `fork_task` and `flow` calls and its spawns other than the orchestrator stay blocked, and when `fork_task`, `flow`, `subagent_swarm` or `swarm_message` did not register, the session shows an error notice and a `<system-reminder source="omp-subagent-ng/delegation">` naming the missing entry points and the fix, instead of the main agent silently falling back to direct delegation
+- The `task:readonly` agent takes pure read-only slices (audits, lookups, claim checks) with `read`, `grep`, `glob`, `find`, `ast_grep`, `lsp` read actions and `web_search`; without its own `task.agentModelOverrides` entry it runs on the model set for `task:low`
+- `strictTools: true` in an agent's frontmatter limits its subagent to the tools it declares plus `yield`, and `lsp` to read actions; `task:readonly`, `mentor:default`, `discuss:steady` and `discuss:divergent` declare it, and any other call is refused with the allowed list
+- `subagent_swarm` takes `paths`: with `changes: "files"` they are leased to the orchestrator until its job settles, and a launch over a path another running swarm holds is refused. Subagents in a shared checkout lease the files they `edit`, `write`, `delete` or `ast_edit` until they yield, so the main agent and agents outside the holder's subtree get a `lease-conflict` refusal instead of racing the edit
+- `task` and `fork_task` refuse a `task:low` item whose own assignment or `solutionSpace` asks it to run runtime E2E work (a real `omp` session, a PTY, a sandbox, a browser, an acceptance run), naming the item and pointing to `task:mid` or a `flow` `command` gate; paths, quoted names, negated clauses, the shared `context` and other tiers' items are not read
+- `flow` op `execute` defines `boxes`, supplies every entry of `inputs` and runs in one call; every step is judged on the state the earlier steps leave, and when one is refused nothing is applied and each reason names its step. `flow.execute(spec, opts)` in `flow.js` makes the same call
+- A `flow` command box takes `parse: "json"` or `parse: "lines"` to turn its output into a JSON value or an array of non-blank lines, and an optional `out` JSON Schema the parsed value must match; output that is not JSON fails with the new `parse` exception and a mismatch with `schema`
+
+### Changed
+
+- `flow` takes `boxes` and `inputs` as objects as well as JSON text, and `value` as any JSON value; a string `value` is still read as JSON text
+- `task` items and `fork_task` items that give an explicit `outputSchema` default to `schemaMode: "strict"`; an explicit `schemaMode`, or an item without `outputSchema`, keeps its mode
+- Leaf work defaults to `task:low`: the orchestrator prompt and the `task:low`, `task:mid` and `task:high` definitions send scoped edits, lookups and routine checks to `task:low`, pure read-only checks to `task:readonly`, and only cross-file synthesis, subtle debugging and real runtime E2E to `task:mid`; `task:high` lists `task:low` first in `spawns`, and `task:mid` consults its mentor only for genuine design or diagnostic ambiguity
+- The `swarm:orchestrator` prompt carries an inline scout-fork pattern and a canonical one-call flow (extract with a `command` box, map on `task:low`, one gate), and scopes its strict boundaries to the orchestrator itself, so a fork of it edits its leaf slice
+- The orchestrator's `bash` and `eval` run read-only inspection only: builds, tests, lints, installs, writes and other mutating commands are refused with a pointer to a `flow` `command` box, a verifier child or a subagent. Its active tools keep everything but `wait`
+- A shared-checkout `fork_task` child is told to make the pure scoped change and leave builds, lints and tests to one verifier or `flow` `command` gate; an isolated child keeps the scoped verification mandate. The orchestrator's `split` check counts a whole-repository build or test run as an assignment of its own
+- `task-completion-judge` judges a follow-up the parent sends after a delivered `yield` as a new round, against the follow-up and the tool calls made since it, instead of against the first assignment or not at all; a `yield` of `{status: "blocked", …}` backed by tool-call evidence of a blocker outside the worker's control passes without a todo reminder
+- `isolation-nudge` no longer counts read-only roles (`readOnly: true`, or `strictTools` with read-only tools) as shared-checkout writers; `reviewer`, `flow:scout`, `flow:adjudicator` and `flow:guardian` declare `readOnly: true`
+
+### Fixed
+
+- `subagent_swarm`'s conflict check no longer stops a running orchestrator that did not answer the probe in time, errored or replied off format: the launch is refused as `probe_busy_or_uncertain` and the orchestrator keeps running; only an orchestrator whose session or job is gone is stopped
+- A `fork:self` child of a swarm orchestrator can no longer call `task`, `fork_task` or `flow`, and the main agent can no longer reach an orchestrator's child through `agent://<orchestrator>.<child>/<path>` writes
+
 ## [0.7.6] - 2026-12-11
 
 ### Fixed
