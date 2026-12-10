@@ -10,8 +10,8 @@ await (async () => {
 		const { text } = await call(args);
 		print(text);
 	};
-	const define = (boxes, opts) =>
-		verdict({ op: "define", boxes: JSON.stringify(boxes), ...(opts?.noEscape === undefined ? {} : { noEscape: opts.noEscape }) });
+	const sealed = (noEscape) => (noEscape === undefined ? {} : { noEscape });
+	const define = (boxes, opts) => verdict({ op: "define", boxes, ...sealed(opts?.noEscape) });
 	const supply = (name, value) => verdict({ op: "supply", name, value: JSON.stringify(value) });
 	globalThis.flow = {
 		define,
@@ -19,6 +19,16 @@ await (async () => {
 			const full = presets.specOf(spec);
 			await define(full.boxes, { noEscape: opts?.noEscape ?? full.noEscape });
 			for (const [name, value] of Object.entries({ ...full.inputs, ...opts?.inputs })) await supply(name, value);
+		},
+		execute: (spec, opts) => {
+			const full = presets.specOf(spec);
+			const inputs = { ...full.inputs, ...opts?.inputs };
+			return verdict({
+				op: "execute",
+				boxes: full.boxes,
+				...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+				...sealed(opts?.noEscape ?? full.noEscape),
+			});
 		},
 		presets: { swarm: presets.swarm, loop: presets.loop },
 		merge: presets.merge,

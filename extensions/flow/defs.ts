@@ -77,6 +77,33 @@ export function parseJson(text: string): Result<Json> {
 	}
 }
 
+function plainJson(node: unknown, at: string, problems: string[]): Json {
+	if (node === null || typeof node === "boolean" || typeof node === "string") return node;
+	if (typeof node === "number") {
+		if (Number.isFinite(node)) return node;
+		problems.push(`${at}: ${node} is not a JSON number`);
+		return null;
+	}
+	if (Array.isArray(node)) return node.map((element, index) => plainJson(element, `${at}[${index}]`, problems));
+	if (typeof node === "object") {
+		const prototype: unknown = Object.getPrototypeOf(node);
+		if (prototype === Object.prototype || prototype === null) {
+			const copy: Record<string, Json> = {};
+			for (const [key, value] of Object.entries(node)) copy[key] = plainJson(value, `${at}.${key}`, problems);
+			return copy;
+		}
+	}
+	problems.push(`${at}: not a JSON value`);
+	return null;
+}
+
+export function jsonOf(value: unknown): Result<Json> {
+	if (typeof value === "string") return parseJson(value);
+	const problems: string[] = [];
+	const json = plainJson(value, "$", problems);
+	return problems.length > 0 ? { ok: false, problems } : { ok: true, value: json };
+}
+
 export function parseRef(text: string): Result<Ref> {
 	const bad = (why: string): Result<Ref> => ({ ok: false, problems: [`reference "${text}": ${why}`] });
 	const each = text.endsWith("[]");

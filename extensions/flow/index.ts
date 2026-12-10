@@ -30,7 +30,18 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
 import { headerCwd, type Inheritance, inheritSourceWorkspace, writeOverlay, writePrepare } from "../_shared/workspace.ts";
-import { type AgentBox, type CommandBox, fill, isObject, type Json, parseJson, type Result, shellWord } from "./defs.ts";
+import {
+	type AgentBox,
+	type CommandBox,
+	fill,
+	isObject,
+	type Json,
+	type JsonObject,
+	jsonOf,
+	parseJson,
+	type Result,
+	shellWord,
+} from "./defs.ts";
 import { DESCRIPTION, flowTopics, registerFlowTopics } from "./docs.ts";
 import { registerEvalGuard } from "./eval-guard.ts";
 import { inheritKeptBranch, inheritReleasedPatch, keptTaskBranch } from "./inherit.ts";
@@ -41,34 +52,56 @@ import { type Allowed, allowedOf, briefOf, commandOutcome, interpret, yieldSchem
 import { markSplittable, registerSplitTool, type SplitAnswer, type SplitAsk, serveSplits } from "./split.ts";
 import { renderSplitRequest, SPLIT_REQUEST, type SplitDecider, type SplitRequest, type SplitUi, type Verdict } from "./split-request.ts";
 import { definitionKey, type Earlier, type Item, modelKey, type Outcome, type Phase, partsOf } from "./state.ts";
-import { type Command, Store } from "./store.ts";
+import { type Command, type Step, Store } from "./store.ts";
 
-const OPS = ["define", "supply", "run", "stop", "status", "value", "retract", "keep", "retry", "answer", "agree", "disagree"] as const;
+const OPS = [
+	"define",
+	"supply",
+	"run",
+	"execute",
+	"stop",
+	"status",
+	"value",
+	"retract",
+	"keep",
+	"retry",
+	"answer",
+	"agree",
+	"disagree",
+] as const;
 type Op = (typeof OPS)[number];
 
 const paramsSchema = z.object({
 	op: z
 		.enum(OPS)
 		.describe(
-			"What to do. `define`: add, replace or drop boxes. `supply`: give an outside input its value. `run`: start the flow or resume a stopped one. `stop`: stop a running flow. `status`: report the whole state. `value`: read stored values. `retract`: remove items or inputs and what was computed from them. `keep`: let stale items stand. `retry`: let failed items fire again unchanged. `answer`: answer an item's raise. `agree`: approve the split a running session asks for; it yields and each part runs as an isolated fork of it. `disagree`: refuse that split; the session continues with your reason.",
+			"What to do. `define`: add, replace or drop boxes. `supply`: give an outside input its value. `run`: start the flow or resume a stopped one. `execute`: `define`, `supply` every entry of `inputs`, then `run`, in one call that is applied whole or refused whole. `stop`: stop a running flow. `status`: report the whole state. `value`: read stored values. `retract`: remove items or inputs and what was computed from them. `keep`: let stale items stand. `retry`: let failed items fire again unchanged. `answer`: answer an item's raise. `agree`: approve the split a running session asks for; it yields and each part runs as an isolated fork of it. `disagree`: refuse that split; the session continues with your reason.",
 		),
 	boxes: z
-		.string()
+		.union([z.string(), z.record(z.string(), z.unknown())])
 		.optional()
 		.describe(
-			"JSON text of an object mapping box names to box definitions; `null` drops a box. Required by `define`, which takes nothing else but `noEscape`.",
+			"An object mapping box names to box definitions, or that object as JSON text; `null` drops a box. Required by `define` and `execute`.",
+		),
+	inputs: z
+		.union([z.string(), z.record(z.string(), z.unknown())])
+		.optional()
+		.describe(
+			"With `execute`, optional: an object mapping outside input names to their values, or that object as JSON text; each entry is supplied before the run.",
 		),
 	noEscape: z
 		.boolean()
 		.optional()
 		.describe(
-			"With `define`, optional: `true` keeps everything inside the flow (a raise no box answers is not offered to sessions, splits are approved without asking you, `run` needs every input), `false` lifts that; omitted leaves it as it is.",
+			"With `define` or `execute`, optional: `true` keeps everything inside the flow (a raise no box answers is not offered to sessions, splits are approved without asking you, `run` needs every input), `false` lifts that; omitted leaves it as it is.",
 		),
 	name: z.string().optional().describe("Name of the outside input, the `<name>` of `input.<name>`. Required by `supply`."),
 	value: z
-		.string()
+		.unknown()
 		.optional()
-		.describe("JSON text of a value. Required by `supply` (the input's value) and by `answer` (the answer to the raise)."),
+		.describe(
+			'A JSON value, or a string holding JSON text: a string is always read as JSON text, so the string `#12` is written `"\\"#12\\""` and null `"null"`. Required by `supply` (the input\'s value) and by `answer` (the answer to the raise).',
+		),
 	keys: z
 		.array(z.string())
 		.optional()
@@ -88,16 +121,18 @@ const progressSchema = z.object({ progress: z.array(z.object({ id: z.string() })
 
 type Request =
 	| { readonly kind: "command"; readonly command: Command }
+	| { readonly kind: "execute"; readonly steps: readonly Step[] }
 	| { readonly kind: "status" }
 	| { readonly kind: "value"; readonly keys: readonly string[] }
 	| { readonly kind: "decide"; readonly key: string; readonly verdict: Verdict };
 
-type Field = "boxes" | "noEscape" | "name" | "value" | "keys" | "reason";
+type Field = "boxes" | "inputs" | "noEscape" | "name" | "value" | "keys" | "reason";
 
 const FIELDS: Record<Op, Partial<Record<Field, "required" | "optional">>> = {
 	define: { boxes: "required", noEscape: "optional" },
 	supply: { name: "required", value: "required" },
 	run: {},
+	execute: { boxes: "required", inputs: "optional", noEscape: "optional" },
 	stop: { reason: "optional" },
 	status: {},
 	value: { keys: "required" },
@@ -109,35 +144,51 @@ const FIELDS: Record<Op, Partial<Record<Field, "required" | "optional">>> = {
 	disagree: { keys: "required", reason: "required" },
 };
 
+export const requestOf = (raw: unknown): Result<Request> => parseRequest(paramsSchema.parse(raw));
+
 function parseRequest(params: Params): Result<Request> {
 	const problems: string[] = [];
 	const allowed = FIELDS[params.op];
-	for (const field of ["boxes", "noEscape", "name", "value", "keys", "reason"] as const) {
+	for (const field of ["boxes", "inputs", "noEscape", "name", "value", "keys", "reason"] as const) {
 		if (params[field] !== undefined && allowed[field] === undefined) problems.push(`\`${field}\` does not belong to \`${params.op}\``);
 		if (params[field] === undefined && allowed[field] === "required") problems.push(`\`${params.op}\` needs \`${field}\``);
 	}
-	const json = (field: "boxes" | "value"): Json => {
-		const parsed = parseJson(params[field] ?? "null");
+	const json = (field: "boxes" | "inputs" | "value"): Json | undefined => {
+		if (params[field] === undefined) return undefined;
+		const parsed = jsonOf(params[field]);
 		if (parsed.ok) return parsed.value;
 		problems.push(...parsed.problems.map((problem) => `\`${field}\`: ${problem}`));
-		return null;
+		return undefined;
 	};
+	const objectOf = (field: "boxes" | "inputs", shape: string): JsonObject => {
+		const value = json(field);
+		if (value === undefined) return {};
+		if (isObject(value)) return value;
+		problems.push(`\`${field}\` is a JSON object of ${shape}`);
+		return {};
+	};
+	const defineOf = (): Command => ({
+		kind: "define",
+		boxes: objectOf("boxes", "box names to boxes"),
+		...(params.noEscape === undefined ? {} : { noEscape: params.noEscape }),
+	});
 	const keys = params.keys ?? [];
 	const command = (value: Command): Request => ({ kind: "command", command: value });
 	let request: Request;
 	switch (params.op) {
-		case "define": {
-			const boxes = json("boxes");
-			if (!isObject(boxes)) problems.push("`boxes` is a JSON object of box names to boxes");
-			request = command({
-				kind: "define",
-				boxes: isObject(boxes) ? boxes : {},
-				...(params.noEscape === undefined ? {} : { noEscape: params.noEscape }),
-			});
+		case "define":
+			request = command(defineOf());
+			break;
+		case "execute": {
+			const define = defineOf();
+			const supplies = Object.entries(objectOf("inputs", "input names to values")).map(
+				([name, value]): Step => ({ label: `supply ${name}`, command: { kind: "supply", name, value } }),
+			);
+			request = { kind: "execute", steps: [{ label: "define", command: define }, ...supplies, { label: "run", command: { kind: "run" } }] };
 			break;
 		}
 		case "supply":
-			request = command({ kind: "supply", name: params.name ?? "", value: json("value") });
+			request = command({ kind: "supply", name: params.name ?? "", value: json("value") ?? null });
 			break;
 		case "run":
 			request = command({ kind: "run" });
@@ -165,7 +216,7 @@ function parseRequest(params: Params): Result<Request> {
 			break;
 		case "answer":
 			if (keys.length !== 1) problems.push("`answer` takes exactly one key");
-			request = command({ kind: "answer", key: keys[0] ?? "", value: json("value") });
+			request = command({ kind: "answer", key: keys[0] ?? "", value: json("value") ?? null });
 			break;
 		case "agree":
 			if (keys.length !== 1) problems.push("`agree` takes exactly one key");
@@ -773,7 +824,7 @@ async function executeFlow(
 		isError: true,
 	});
 	try {
-		const request = parseRequest(paramsSchema.parse(rawParams));
+		const request = requestOf(rawParams);
 		if (!request.ok) return refuse(request.problems);
 		const parent = callerSession(ctx);
 		if (!parent) return refuse(["could not resolve the calling session in the agent registry"]);
@@ -783,9 +834,21 @@ async function executeFlow(
 			content: [{ type: "text" as const, text: lines.join("\n") }],
 			details: { ...details, agents: flowAgents(flow, jobsOf(parent.asyncJobManager)) },
 		});
-		const mentioned =
-			request.value.kind === "command" && request.value.command.kind === "define" ? agentsIn(request.value.command.boxes) : [];
+		const commands =
+			request.value.kind === "command"
+				? [request.value.command]
+				: request.value.kind === "execute"
+					? request.value.steps.map((step) => step.command)
+					: [];
+		const mentioned = commands.flatMap((command) => (command.kind === "define" ? agentsIn(command.boxes) : []));
 		store.observe((await lookUpAgents(parent, [...new Set([...store.agentNames(), ...mentioned])])).marks);
+		const driven = (): string => {
+			const job = ensureDriver(rt, parent, flow);
+			return job === undefined
+				? "The flow is already being driven in the background."
+				: `The flow runs in the background as job \`${job}\`; its verdict is delivered to you when it stops or comes to rest. End your turn rather than waiting for its sessions.`;
+		};
+		const noJobs = "a flow runs as a background job; this session has no background job manager";
 
 		switch (request.value.kind) {
 			case "status":
@@ -807,24 +870,21 @@ async function executeFlow(
 			}
 			case "command": {
 				const command = request.value.command;
-				if (command.kind === "run" && !parent.asyncJobManager) {
-					return refuse(["a flow runs as a background job; this session has no background job manager"]);
-				}
+				if (command.kind === "run" && !parent.asyncJobManager) return refuse([noJobs]);
 				const verdict = store.submit(command);
 				if (!verdict.accepted) return refuse(verdict.refusals, verdict.lines);
 				pruneBoards(flow);
 				const lines = [...verdict.lines];
-				if (command.kind === "run") {
-					const job = ensureDriver(rt, parent, flow);
-					lines.push(
-						job === undefined
-							? "The flow is already being driven in the background."
-							: `The flow runs in the background as job \`${job}\`; its verdict is delivered to you when it stops or comes to rest. End your turn rather than waiting for its sessions.`,
-					);
-				} else {
-					flow.kick();
-				}
+				if (command.kind === "run") lines.push(driven());
+				else flow.kick();
 				return reply(lines, { accepted: true, mode: store.state.mode.kind });
+			}
+			case "execute": {
+				if (!parent.asyncJobManager) return refuse([noJobs]);
+				const verdict = store.submitAll(request.value.steps);
+				if (!verdict.accepted) return refuse(verdict.refusals, verdict.lines);
+				pruneBoards(flow);
+				return reply([...verdict.lines, driven()], { accepted: true, mode: store.state.mode.kind });
 			}
 			default: {
 				const unreachable: never = request.value;

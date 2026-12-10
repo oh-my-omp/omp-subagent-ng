@@ -9,7 +9,7 @@ Topics — read the one a call needs before making it:
 
 const BOXES = `# Box definitions
 
-\`define\` takes one JSON object mapping box names to boxes. Boxes it does not mention keep their definition; \`null\` drops a box. A call with any problem is refused whole and lists every problem.
+\`define\` and \`execute\` take one object mapping box names to boxes, as an object or as its JSON text. Boxes the call does not mention keep their definition; \`null\` drops a box. A call with any problem is refused whole and lists every problem.
 
 An agent box runs one fresh subagent session per item:
 
@@ -155,6 +155,7 @@ One flow belongs to one session. Its state is an append-only log of actions kept
 | \`define\` | Adds, replaces or drops boxes, and takes \`noEscape\` (see noEscape). |
 | \`supply\` | Gives an outside input its value. Supplying a different value removes every result computed from the old one. |
 | \`run\` | Starts the flow, or resumes a stopped one. Returns at once; the flow goes on in the background as one job, and its verdict is delivered to you when the flow stops or comes to rest. With nothing else to do, end your turn: the \`wait\` tool returns for every single session of the flow, not for the flow. |
+| \`execute\` | \`define\` with \`boxes\` and \`noEscape\`, \`supply\` for every entry of \`inputs\`, then \`run\`, as one call. Each step is judged on the state the earlier steps leave; when one is refused nothing is applied, and every reason names its step (\`define\`, \`supply <name>\`, \`run\`). |
 | \`stop\` | Stops a running flow and cancels its sessions. |
 | \`status\` | The whole state: every box, input and item. |
 | \`value\` | The stored value of each key: \`input.<name>\`, an item, or a box (the array of its items' results; for a box whose items split, of its leaves'). |
@@ -212,7 +213,7 @@ const EVAL = `# Calling the flow from an eval cell
 
 Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python cells only compute: a Python cell that calls \`tool.flow(...)\`, \`judge\`, \`judge_batch\` or \`completion\` is refused as well, so call the flow from a JavaScript cell.
 
-In a JavaScript cell the tool is \`tool.flow\`. Definitions and values travel as JSON text:
+In a JavaScript cell the tool is \`tool.flow\`. \`boxes\` and \`inputs\` are passed as objects; \`value\` is a JSON value, and a string \`value\` is read as JSON text, so stringify a value that is itself a string:
 
 \`\`\`js
 const issue = JSON.parse(await sh\`gh issue view 12 --json title,body\`);
@@ -222,11 +223,11 @@ print(r.text);
 
 The call resolves to \`{text, details}\`: \`text\` is the verdict, \`details.accepted\` says whether the call was applied, and \`details.values\` holds the values of a \`value\` call by key. A refused call resolves with \`hasError: true\`; it does not throw. Nothing reaches the transcript unless the cell prints it.
 
-\`define\` takes \`noEscape\` beside \`boxes\`:
+\`define\` takes \`noEscape\` beside \`boxes\`, and \`execute\` defines, supplies and runs in one call:
 
 \`\`\`js
 const boxes = { work: { agent: "flow:worker", brief: "…{{issue}}", in: { issue: "input.issue" }, out: { type: "object" } } };
-await tool.flow({ op: "define", boxes: JSON.stringify(boxes), noEscape: true });
+await tool.flow({ op: "execute", boxes, inputs: { issue }, noEscape: true });
 \`\`\`
 
 The skill's helper wraps this. Load it once per kernel, in a cell of its own:
@@ -247,6 +248,7 @@ const { slices } = await flow.value("scout");
 | Function | Returns |
 |---|---|
 | \`flow.define(boxes, opts)\`, \`flow.supply(name, value)\`, \`flow.run()\`, \`flow.stop(reason)\`, \`flow.status()\` | nothing; the verdict is printed |
+| \`flow.use(spec, opts)\`, \`flow.execute(spec, opts)\` | nothing; the verdicts are printed. \`use\` defines the spec and supplies its inputs; \`execute\` also runs it, through one \`execute\` call |
 | \`flow.retract(...keys)\`, \`flow.keep(...keys)\`, \`flow.retry(...keys)\`, \`flow.answer(key, value)\`, \`flow.agree(key)\`, \`flow.disagree(key, reason)\` | nothing; the verdict is printed |
 | \`flow.value(key)\` | the stored value of that key; prints nothing |
 
