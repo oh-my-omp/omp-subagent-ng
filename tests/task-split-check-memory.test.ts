@@ -22,7 +22,10 @@ const ask: DispatchAsk = () => async (_systemPrompt, prompt) => {
 	return { kind: "text", text: [...answers.values()][0] ?? "split: false" };
 };
 
-type ToolCallHandler = (event: { toolName: string; input: Record<string, unknown> }, ctx: ExtensionContext) => Promise<ToolCallOutcome | undefined>;
+type ToolCallHandler = (
+	event: { toolName: string; input: Record<string, unknown> },
+	ctx: ExtensionContext,
+) => Promise<ToolCallOutcome | undefined>;
 
 const loadSplitCheck = async (): Promise<{ handler: ToolCallHandler }> => {
 	const loaded = await loadExtension((api) =>
