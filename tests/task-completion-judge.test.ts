@@ -90,8 +90,22 @@ async function setup(
 	});
 	const toolCall: ToolCallHandler = (event, context) => loaded.toolCall({ type: "tool_call", ...event }, context);
 	const warnings = () => logs.filter((record) => record.level === "warn").map((record) => record.message);
-	return { toolCall, ctx, warnings };
+	return { toolCall, ctx, warnings, sessionManager };
 }
+
+const delivered = (sessionManager: SessionManager, id: string, data: Record<string, unknown>): void => {
+	sessionManager.appendMessage(assistantToolCall(id, "yield", { data }));
+	sessionManager.appendMessage(toolResult(id, "yield", "Result submitted."));
+};
+
+const message = (sessionManager: SessionManager, text: string, fromParent: boolean): void => {
+	sessionManager.appendCustomMessageEntry("irc:incoming", `<message>${text}</message>`, true, {
+		id: `m-${text.length}`,
+		from: fromParent ? "Main" : "Peer",
+		message: text,
+		...(fromParent ? { fromParent: true } : {}),
+	});
+};
 
 describe("task-completion-judge", () => {
 	beforeEach(() => {
@@ -253,6 +267,46 @@ describe("task-completion-judge", () => {
 		expect(await passed.toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "x" } } }, passed.ctx)).toBeUndefined();
 		expect(await passed.toolCall({ toolName: "yield", toolCallId: "y-3", input: { data: { report: "x" } } }, passed.ctx)).toBeUndefined();
 		expect(seenPrompts).toHaveLength(2);
+	});
+
+	test("a follow-up from the parent after a delivered yield opens a new round judged against the follow-up alone", async () => {
+		const { toolCall, ctx, sessionManager } = await setup({ mode: "none" });
+		expect(await toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "done" } } }, ctx)).toBeUndefined();
+		expect(await toolCall({ toolName: "yield", toolCallId: "y-1b", input: { data: { report: "again" } } }, ctx)).toBeUndefined();
+		expect(seenPrompts).toHaveLength(1);
+		delivered(sessionManager, "y-1", { report: "done" });
+
+		message(sessionManager, "FYI the CI is green", false);
+		expect(await toolCall({ toolName: "yield", toolCallId: "y-peer", input: { data: { report: "noted" } } }, ctx)).toBeUndefined();
+		expect(seenPrompts).toHaveLength(1);
+
+		message(sessionManager, "Also document feature X in README.md", true);
+		sessionManager.appendMessage(assistantToolCall("tc-docs", "edit", { path: "README.md" }));
+		sessionManager.appendMessage(toolResult("tc-docs", "edit", "edited"));
+		judgeReply = "NOT_DONE\nREADME.md was edited but the feature X section is missing.";
+		const bounced = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "documented" } } }, ctx);
+		expect(bounced?.block).toBe(true);
+		expect(bounced?.reason).toContain("feature X section is missing");
+		expect(seenPrompts[1]).toContain("<assignment>\nAlso document feature X in README.md\n</assignment>");
+		expect(seenPrompts[1]).not.toContain("Implement feature X and run tests");
+		expect(seenPrompts[1]).toContain('<tool-calls shown="1" total="1">');
+	});
+
+	test("a declared blocked submission is judged on its evidence and skips the todo reminder when accepted", async () => {
+		const { toolCall, ctx } = await setup(todoWith([{ phase: "Ship", title: "Publish the release", explanation: null }]), [
+			{ name: "bash", args: { command: "gh release create v1" }, text: "HTTP 401: Bad credentials" },
+		]);
+		judgeReply = "DONE\nThe 401 from gh shows the missing credential.";
+		const outcome = await toolCall(
+			{
+				toolName: "yield",
+				toolCallId: "y-1",
+				input: { data: { status: "blocked", report: "gh release create fails with HTTP 401; the release token is missing" } },
+			},
+			ctx,
+		);
+		expect(outcome).toBeUndefined();
+		expect(seenPrompts[0]).toContain("<declared-status>\nblocked: the worker reports a blocker instead of the result\n</declared-status>");
 	});
 
 	test("non-terminal yields and agents that do not declare completionJudge pass without a judge call", async () => {
