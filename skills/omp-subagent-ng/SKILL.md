@@ -35,6 +35,8 @@ await flow.supply("issue", issue);
 await flow.run();
 ```
 
+`flow.execute({ boxes, inputs: { issue } })` does the same three steps in one call: every step is judged first, and when one is refused nothing is applied and the reason names the step.
+
 Every call prints the store's verdict: the headline, what holds the flow back, the `next:` operations open now, and what changed; `noEscape: on` follows the headline while that mode is on. `run` returns at once; end the turn instead of waiting, and the flow's verdict arrives when it comes to rest or stops.
 
 - `scout.slices[]` fans out: one `work` item per slice. When `scout` itself has many items, every item's slices fan out under its path (`work#2.0` from `scout#2`), and `scout.slices` is the array of every item's slices. A box may take several `[]` inputs; they pair by leaf path, an element at a shorter path pairing with every longer path that continues it (an unsplit slice with each part of a split item), and a path that only some of them reach is reported `unpaired` and keeps the flow from completing.
@@ -48,7 +50,7 @@ The fields, references, checks, sessions and exceptions are in `help://flow/boxe
 
 ## Presets and your own templates
 
-`flow.use(spec, opts)` defines a spec and supplies its inputs. A spec is `{ boxes, inputs?, noEscape? }` or a plain boxes map; `opts.noEscape` overrides the spec's, and the spec's inputs are supplied first, then `opts.inputs`. Presets return such specs and call nothing:
+`flow.use(spec, opts)` defines a spec and supplies its inputs; `flow.execute(spec, opts)` also runs it, in one call. A spec is `{ boxes, inputs?, noEscape? }` or a plain boxes map; `opts.noEscape` overrides the spec's, and the spec's inputs are supplied first, then `opts.inputs`. Presets return such specs and call nothing:
 
 ```js
 await flow.use(flow.presets.swarm(

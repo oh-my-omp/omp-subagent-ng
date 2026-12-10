@@ -13,6 +13,8 @@ export type Command =
 	| { readonly kind: "run" }
 	| { readonly kind: "stop"; readonly reason: string };
 
+export type Step = { readonly label: string; readonly command: Command };
+
 export type Verdict = {
 	readonly accepted: boolean;
 	readonly refusals: readonly string[];
@@ -180,6 +182,23 @@ export class Store {
 		const { actions, refusals } = judge(this.#state, command);
 		for (const action of actions) this.#dispatch(action);
 		return { accepted: refusals.length === 0, refusals, lines: this.changes() };
+	}
+
+	submitAll(steps: readonly Step[]): Verdict {
+		let state = this.#state;
+		const planned: Action[] = [];
+		for (const { label, command } of steps) {
+			const { actions, refusals } = judge(state, command);
+			if (refusals.length > 0) {
+				return { accepted: false, refusals: refusals.map((refusal) => `${label}: ${refusal}`), lines: this.changes() };
+			}
+			for (const action of actions) {
+				planned.push(action);
+				state = reduce(state, action);
+			}
+		}
+		for (const action of planned) this.#dispatch(action);
+		return { accepted: true, refusals: [], lines: this.changes() };
 	}
 
 	changes(): string[] {
