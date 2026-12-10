@@ -6,6 +6,7 @@ import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentRegistry, type RegisterInput } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import {
 	checkMainSwarmWrite,
+	checkOrchestratorEval,
 	checkOrchestratorToolCall,
 	evaluateToolCallBoundary,
 	isTerminalYieldInput,
@@ -66,14 +67,17 @@ describe("main tool set", () => {
 		expect(mainToolSet(["read", "task", "fork_task", "flow"], REGISTERED, "direct")).toBeUndefined();
 	});
 
-	test("orchestratorToolSet strips wait, edit, ast_edit, and delete", () => {
+	test("orchestratorToolSet strips only wait, keeping edit, ast_edit and delete in the prefix its forks share", () => {
 		expect(orchestratorToolSet(["read", "write", "wait", "edit", "ast_edit", "delete", "task", "flow"])).toEqual([
 			"read",
 			"write",
+			"edit",
+			"ast_edit",
+			"delete",
 			"task",
 			"flow",
 		]);
-		expect(orchestratorToolSet(["read", "write", "task", "flow"])).toBeUndefined();
+		expect(orchestratorToolSet(["read", "write", "edit", "task", "flow"])).toBeUndefined();
 	});
 });
 
@@ -537,6 +541,66 @@ describe("hard boundaries", () => {
 		expect(checkOrchestratorToolCall("write", { path: "local://report.md", content: "x" }, "Orch", reg).kind).toBe("allow");
 		expect(checkOrchestratorToolCall("write", { path: "agent://Orch.Child", content: "x" }, "Orch", reg).kind).toBe("allow");
 		expect(checkOrchestratorToolCall("write", { path: "proc://Orch.Child/kill", content: "" }, "Orch", reg).kind).toBe("allow");
+	});
+
+	test.each([
+		["git status --porcelain 2>&1 | head -20"],
+		["rg -n 'a > b' src | wc -l"],
+		["git -C ../repo log --oneline -5 && git diff --stat"],
+		["find . -name '*.ts' | xargs wc -l"],
+		["gh pr view 12 --json body"],
+		["for f in *.md; do wc -l $f; done"],
+		["cat <<EOF\nbun test\nEOF"],
+	])("orchestrator bash runs read-only inspection: %s", (command) => {
+		expect(checkOrchestratorToolCall("bash", { command }, "Orch", registryWith([])).kind).toBe("allow");
+	});
+
+	test.each([
+		["bun test", "`bun test`"],
+		["cd sub && npm run lint", "`npm run lint`"],
+		["timeout 60 cargo build", "`timeout 60 cargo build`"],
+		["git commit -am wip", "`git commit -am wip`"],
+		["git branch -D old", "`git branch -D old`"],
+		["sed -i 's/a/b/' src/a.ts", "`sed -i 's/a/b/' src/a.ts`"],
+		["echo x > src/a.ts", "redirection to `src/a.ts`"],
+		["find . -name '*.log' | xargs rm", "`xargs rm`"],
+		['echo "$(rm -rf build)"', "`rm -rf build`"],
+		["gh pr merge 12 --squash", "`gh pr merge 12 --squash`"],
+		["./scripts/check.sh", "`./scripts/check.sh`"],
+	])("orchestrator bash refuses %s", (command, offender) => {
+		const verdict = checkOrchestratorToolCall("bash", { command }, "Orch", registryWith([]));
+		expect(verdict.kind).toBe("block");
+		if (verdict.kind !== "block") return;
+		expect(verdict.reason).toContain(offender);
+		expect(verdict.reason).toContain("`flow` `command` box");
+	});
+
+	test("orchestrator eval cells may compute and inspect but not run builds, tests or writes", async () => {
+		const allowed = [
+			{ language: "js", code: "const out = await sh`git status`;\nprint(JSON.parse(text).a, /x/.exec(s))" },
+			{ language: "js", code: "await write('local://plan.md', plan)" },
+			{ language: "js", code: "await tool.flow({ op: 'define', boxes: { gate: { command: 'bun test' } } })" },
+			{ language: "py", code: "out = !git log -3\nprint(open('README.md').read()[:200])" },
+		];
+		for (const input of allowed) expect((await checkOrchestratorEval(input)).kind).toBe("allow");
+
+		const refused: readonly (readonly [Record<string, string>, string])[] = [
+			[{ language: "js", code: "await sh`bun test`" }, "`bun test`"],
+			[{ language: "js", code: "await sh(command)" }, "not a plain string literal"],
+			[{ language: "js", code: "await write('src/a.ts', text)" }, "write('src/a.ts', text)"],
+			[{ language: "js", code: "import fs from 'node:fs';\nfs.writeFileSync('a.ts', 'x')" }, "fs.writeFileSync"],
+			[{ language: "js", code: "Bun.spawn(['bun', 'run', 'build'])" }, "Bun.spawn"],
+			[{ language: "py", code: "!bun run lint" }, "`bun run lint`"],
+			[{ language: "py", code: "%%bash\ncargo test\n" }, "`cargo test`"],
+			[{ language: "py", code: "import subprocess\nsubprocess.run(['make'])" }, "subprocess.run"],
+			[{ language: "py", code: "from pathlib import Path\nPath('a.ts').write_text('x')" }, "write_text"],
+			[{ language: "py", code: "open('a.ts', 'w').write('x')" }, "open('a.ts', 'w')"],
+		];
+		for (const [input, offender] of refused) {
+			const verdict = await checkOrchestratorEval(input);
+			expect(verdict.kind).toBe("block");
+			if (verdict.kind === "block") expect(verdict.reason).toContain(offender);
+		}
 	});
 
 	test("orchestrator cannot submit terminal yield while children are running, but incremental yield is allowed", () => {

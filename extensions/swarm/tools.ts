@@ -6,7 +6,7 @@ export const SWARM_TOOLS = [SWARM_TOOL, SWARM_MESSAGE_TOOL] as const;
 
 export const DELEGATION_TOOLS = ["task", "fork_task", "flow"] as const;
 
-export const ORCHESTRATOR_FORBIDDEN_TOOLS = ["wait", "edit", "ast_edit", "delete"] as const;
+export const ORCHESTRATOR_FORBIDDEN_TOOLS = ["wait"] as const;
 
 export type Delegation = "direct" | "swarm";
 

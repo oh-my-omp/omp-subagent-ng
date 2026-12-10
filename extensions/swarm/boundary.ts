@@ -2,6 +2,7 @@ import { z } from "@oh-my-pi/omptype/zod";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isOrchestratorRef, ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
+import { type CommandVerdict, classifyEvalCell, classifyShellCommand } from "./commands.ts";
 import { SWARM_MESSAGE_TOOL } from "./tools.ts";
 
 const ALLOWED_ORCHESTRATOR_WRITE_SCHEMES = ["agent://", "proc://", "local://"] as const;
@@ -31,7 +32,29 @@ const yieldInputSchema = z.object({
 
 const pathInputSchema = z.object({ path: z.string() });
 
+const commandInputSchema = z.object({ command: z.string() });
+
 export type BoundaryVerdict = { readonly kind: "allow" } | { readonly kind: "block"; readonly reason: string };
+
+function inspectionVerdict(tool: "bash" | "eval", verdict: CommandVerdict): BoundaryVerdict {
+	switch (verdict.kind) {
+		case "inspect":
+			return { kind: "allow" };
+		case "refuse":
+			return {
+				kind: "block",
+				reason: `${ORCHESTRATOR_AGENT} runs only read-only inspection through \`${tool}\`; ${verdict.offender} changes files or repository state, or runs something that is not a read-only inspection (a build, test, lint or other program). Put builds, tests and lints in a \`flow\` \`command\` box or give them to a verifier child, and dispatch file changes to a subagent.`,
+			};
+		default: {
+			const unreachable: never = verdict;
+			return unreachable;
+		}
+	}
+}
+
+export async function checkOrchestratorEval(input: unknown): Promise<BoundaryVerdict> {
+	return inspectionVerdict("eval", await classifyEvalCell(input));
+}
 
 export function isTerminalYieldInput(input: unknown): boolean {
 	const parsed = yieldInputSchema.safeParse(input);
@@ -68,6 +91,11 @@ export function checkOrchestratorToolCall(
 			kind: "block",
 			reason: `${ORCHESTRATOR_AGENT} cannot call \`${toolName}\` on workspace or repository files directly — even if a brief or message asked you to do a slice yourself. Dispatch a subagent instead.`,
 		};
+	}
+
+	if (toolName === "bash") {
+		const parsed = commandInputSchema.safeParse(input);
+		return parsed.success ? inspectionVerdict("bash", classifyShellCommand(parsed.data.command)) : { kind: "allow" };
 	}
 
 	if (toolName === "write") {
