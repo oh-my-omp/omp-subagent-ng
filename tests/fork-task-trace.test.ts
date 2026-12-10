@@ -18,6 +18,58 @@ const FORK_CALL = "call_fork";
 const SIBLINGS = ["Alpha", "Beta", "Gamma"] as const;
 const RUNNABLE = ["Alpha", "Beta"] as const;
 
+type Backstop =
+	| { readonly kind: "real-omp"; readonly suite: string; readonly test: string; readonly runs: string }
+	| { readonly kind: "repository"; readonly file: string }
+	| { readonly kind: "delivery"; readonly how: string };
+
+type BlindSpot = { readonly substitutes: string; readonly unseen: string; readonly backstops: readonly Backstop[] };
+
+const SHARED_FORK_E2E: Backstop = {
+	kind: "real-omp",
+	suite: "oh-my-omp/shared test/harness-exempt-e2e.test.ts",
+	test: "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns",
+	runs: "daily in the trace-e2e job of oh-my-omp/shared upstream-watch.yml against the newest host, one child on anthropic-messages",
+};
+
+const REAL_MODEL_DELIVERY: Backstop = {
+	kind: "delivery",
+	how: "the real-model omp e2e run before a change that touches fork_task is delivered",
+};
+
+const EXERCISED_API = "openai-completions";
+
+const BLIND_SPOTS = {
+	provider: {
+		substitutes: `the model endpoint: a scripted ${EXERCISED_API} server on 127.0.0.1 that answers by the last message`,
+		unseen:
+			"the codecs of the other wire APIs (anthropic-messages, openai-responses), provider-side prompt caching and compaction, rate limits, and the tool calls a real model makes",
+		backstops: [SHARED_FORK_E2E, REAL_MODEL_DELIVERY],
+	},
+	taskTool: {
+		substitutes: "the host's task tool: a stand-in that emits before_subagent_spawn for each item and spawns nothing",
+		unseen:
+			"how the host's task executor starts a fork child: the agent definition, model and tool set it gives the child, and the hook order between before_subagent_spawn and the child's first request",
+		backstops: [SHARED_FORK_E2E],
+	},
+	childHosting: {
+		substitutes:
+			"the child session: the test opens each staged transcript itself and assembles AgentSession, Agent and ExtensionRunner by hand",
+		unseen:
+			"changes in how the host's own session factory wires the context, payload and response hooks and opens a staged transcript; more than one sibling under the real executor has no other check",
+		backstops: [SHARED_FORK_E2E, { kind: "repository", file: "tests/host-surface-probe.test.ts" }],
+	},
+	dispatchJudge: {
+		substitutes: "the dispatch judge's model: a fixed `split: false` and `report-limit: false` reply",
+		unseen: "the verdicts and latency of a real judge model",
+		backstops: [
+			{ kind: "repository", file: "tests/report-limit.test.ts" },
+			{ kind: "repository", file: "tests/task-split-check-memory.test.ts" },
+			REAL_MODEL_DELIVERY,
+		],
+	},
+} satisfies Readonly<Record<string, BlindSpot>>;
+
 const forkInput = {
 	context: "trace batch",
 	tasks: [
@@ -154,6 +206,22 @@ describe("fork_task trace invariants", () => {
 		]);
 	});
 
+	test("a probe extension that changes the child's model and tool declarations is reported at both", async () => {
+		const { host, parentNext, inherited } = await forkedBatch();
+		expect(parentNext.tools?.length ?? 0).toBeGreaterThan(0);
+		const reshapeRequest: ExtensionFactory = (pi) => {
+			pi.on("before_provider_request", (event) => {
+				const payload = wireRequestSchema.parse(event.payload);
+				return { ...payload, model: `${payload.model}-probe`, tools: payload.tools?.slice(0, -1) };
+			});
+		};
+		const request = await firstChildRequest(host, "Alpha", [reshapeRequest]);
+		expect(wirePrefixViolations(parentNext, inherited, request)).toEqual([
+			{ at: "model", detail: expect.stringContaining("-probe") },
+			{ at: "tools", detail: "tool declarations differ from the parent's request" },
+		]);
+	});
+
 	test("tampering one sibling's transcript is reported at the tampered line", async () => {
 		const { host } = await forkedBatch();
 		const [alpha, beta, gamma] = await siblingsOf(host);
@@ -185,5 +253,20 @@ describe("fork_task trace invariants", () => {
 			const siblings = [alpha, beta, gamma].map((original) => (original.name === sibling.name ? sibling : original));
 			expect(siblingViolations(siblings).map((violation) => violation.at)).toEqual([at]);
 		}
+	});
+});
+
+describe("upstream drift the trace host cannot see", () => {
+	test("each substituted input source is registered with the drift it hides and a backstop that exists", async () => {
+		const host = await forkHost(script);
+		hosts.push(host);
+		const parent = await host.parent();
+		expect(parent.session.model?.api).toBe(EXERCISED_API);
+		const files = Object.values(BLIND_SPOTS).flatMap((spot: BlindSpot) =>
+			spot.backstops.flatMap((backstop) => (backstop.kind === "repository" ? [backstop.file] : [])),
+		);
+		const missing: string[] = [];
+		for (const file of files) if (!(await Bun.file(path.join(import.meta.dir, "..", file)).exists())) missing.push(file);
+		expect(missing).toEqual([]);
 	});
 });
