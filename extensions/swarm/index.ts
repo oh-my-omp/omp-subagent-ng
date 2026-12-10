@@ -2,8 +2,6 @@ import type {
 	AgentSession,
 	AgentToolResult,
 	AgentToolUpdateCallback,
-	BeforeSubagentSpawnEvent,
-	BeforeSubagentSpawnEventResult,
 	ExtensionAPI,
 	ExtensionContext,
 	TaskItem,
@@ -22,7 +20,7 @@ import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief
 import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
-import { readDelegation } from "./settings.ts";
+import { depthProblem, mainMode } from "./settings.ts";
 import { type Delegation, mainToolSet, orchestrationRoom, orchestratorToolSet, SWARM_MESSAGE_TOOL } from "./tools.ts";
 import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, registerSwarmTopics } from "./topics.ts";
 
@@ -68,25 +66,28 @@ const startedText = (id: string, killedNotice: string): string => {
 	return lines.join("\n");
 };
 
-const depthProblem = (maxRecursionDepth: number, depth: number): string =>
-	`the orchestrator dispatches subagents of its own, so \`task.maxRecursionDepth\` must be ${depth + 2} or more, or -1 (unlimited); it is ${maxRecursionDepth}`;
-
 type Report = "notify" | "quiet";
 
 async function mainDelegation(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
-	if (ctx.agent.kind !== "main") return undefined;
-	const session = callerSession(ctx);
-	if (!session) return undefined;
-	const delegation = await readDelegation(ctx);
-	if (delegation === "direct") return delegation;
-	const maxRecursionDepth = cfgTaskMaxRecursionDepth.get(session.settings);
-	if (orchestrationRoom(maxRecursionDepth, ctx.agent.depth)) return delegation;
-	if (report === "notify") {
-		const problem = `omp-subagent-ng: swarm mode is off for this session: ${depthProblem(maxRecursionDepth, ctx.agent.depth)}`;
-		pi.logger.warn(problem);
-		if (ctx.hasUI) ctx.ui.notify(problem, "warning");
+	const mode = await mainMode(ctx);
+	if (mode === undefined) return undefined;
+	switch (mode.kind) {
+		case "direct":
+		case "swarm":
+			return mode.kind;
+		case "no-room": {
+			if (report === "notify") {
+				const problem = `omp-subagent-ng: swarm mode is off for this session: ${mode.problem}`;
+				pi.logger.warn(problem);
+				if (ctx.hasUI) ctx.ui.notify(problem, "warning");
+			}
+			return "direct";
+		}
+		default: {
+			const unreachable: never = mode;
+			return unreachable;
+		}
 	}
-	return "direct";
 }
 
 async function alignSessionTools(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
@@ -101,21 +102,6 @@ async function alignSessionTools(pi: ExtensionAPI, ctx: ExtensionContext, report
 	const next = mainToolSet(pi.getActiveTools(), registered, delegation);
 	if (next !== undefined) await applyActiveTools(pi, next);
 	return delegation;
-}
-
-const nestedReason = `\`${ORCHESTRATOR_AGENT}\` is started only by the main agent's \`${SWARM_TOOL}\` tool. Dispatch the work itself with \`task\` (an agent such as a task tier), \`fork_task\` or \`flow\`.`;
-
-async function guardSpawn(
-	pi: ExtensionAPI,
-	event: BeforeSubagentSpawnEvent,
-	ctx: ExtensionContext,
-): Promise<BeforeSubagentSpawnEventResult | undefined> {
-	if (ctx.agent.kind !== "main") return event.agent === ORCHESTRATOR_AGENT ? { block: true, reason: nestedReason } : undefined;
-	if (event.agent === ORCHESTRATOR_AGENT || (await mainDelegation(pi, ctx, "quiet")) !== "swarm") return undefined;
-	return {
-		block: true,
-		reason: `In swarm mode the main agent does not start \`${event.agent}\` itself: hand the work to an orchestrator with \`${SWARM_TOOL}\`, or send a typed update with \`${SWARM_MESSAGE_TOOL}\`.`,
-	};
 }
 
 async function executeSwarm(
@@ -211,7 +197,6 @@ export default function swarm(pi: ExtensionAPI): void {
 			return undefined;
 		});
 
-	pi.on("before_subagent_spawn", (event, ctx) => guardSpawn(pi, event, ctx));
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "write" && state.inFlightDeliveries.has(event.toolCallId)) return undefined;
 		const isMainSwarm = ctx.agent.kind === "main" && (await mainDelegation(pi, ctx, "quiet")) === "swarm";

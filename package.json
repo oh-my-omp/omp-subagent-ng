@@ -28,7 +28,8 @@
 			"./extensions/isolation-nudge/index.ts",
 			"./extensions/task-completion-judge/index.ts",
 			"./extensions/user-prompt-inject/index.ts",
-			"./extensions/subagent-usage/index.ts"
+			"./extensions/subagent-usage/index.ts",
+			"./extensions/delegation-guard/index.ts"
 		],
 		"settings": {
 			"delegation": {
