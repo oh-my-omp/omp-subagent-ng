@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-11
+
 ### Added
 
 - The `delegation-guard` extension keeps swarm delegation closed when it cannot load: in `swarm` mode the main agent's `task`, `fork_task` and `flow` calls and its spawns other than the orchestrator stay blocked, and when `fork_task`, `flow`, `subagent_swarm` or `swarm_message` did not register, the first prompt brings an error notice and a `<system-reminder source="omp-subagent-ng/delegation">` naming the missing entry points and the fix, instead of the main agent silently falling back to direct delegation; the `task` call `subagent_swarm` makes to start the orchestrator passes, and extensions OMP defers at startup are not reported as missing
