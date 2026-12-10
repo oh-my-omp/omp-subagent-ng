@@ -29,6 +29,7 @@
 			"./extensions/task-completion-judge/index.ts",
 			"./extensions/user-prompt-inject/index.ts",
 			"./extensions/subagent-usage/index.ts",
+			"./extensions/role-guard/index.ts",
 			"./extensions/delegation-guard/index.ts"
 		],
 		"settings": {
