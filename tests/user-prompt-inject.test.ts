@@ -1,0 +1,296 @@
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { ToolResultMessage, UserMessage } from "@oh-my-pi/pi-ai";
+import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import userPromptInject from "../extensions/user-prompt-inject/index.ts";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { assistantToolCall, type LogRecord, loadExtension, MAIN_AGENT, recordingLogger, stubSessionHandle } from "./extension-harness.ts";
+
+const root = mkdtempSync(join(tmpdir(), "osm-prompt-inject-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => AgentRegistry.resetGlobalForTests());
+
+const CONVERSATION: AgentMessage[] = [
+	{ role: "user", content: "start the slice", timestamp: 1700 },
+	{ role: "user", content: "and keep going", timestamp: 1701 },
+];
+
+const WORKER: ExtensionAgentIdentity = { kind: "sub", id: "Worker-1", name: "osm-worker", depth: 1, parentId: "Main" };
+
+function userPrompt(text: string, attribution: "user" | "agent" = "user"): UserMessage {
+	return { role: "user", content: [{ type: "text", text }], attribution, timestamp: 1 };
+}
+
+function developer(text: string): AgentMessage {
+	return { role: "developer", content: [{ type: "text", text }], attribution: "agent", timestamp: 1700 };
+}
+
+type Workspace = { readonly cwd: string; readonly rootSession: SessionManager };
+
+async function workspace(
+	specs: Readonly<Record<string, string>>,
+	prompts: readonly (UserMessage | ToolResultMessage)[],
+): Promise<Workspace> {
+	const top = mkdtempSync(join(root, "ws-"));
+	const cwd = join(top, "packages", "app");
+	mkdirSync(join(top, ".git"), { recursive: true });
+	mkdirSync(join(top, ".omp"), { recursive: true });
+	mkdirSync(cwd, { recursive: true });
+	for (const [name, body] of Object.entries(specs))
+		writeFileSync(join(name.startsWith("cwd/") ? cwd : join(top, ".omp"), name.replace(/^cwd\//, "")), body);
+	const rootSession = SessionManager.create(top, top);
+	for (const message of prompts) rootSession.appendMessage(message);
+	rootSession.appendMessage(assistantToolCall("root-read", "read", { path: "README.md" }));
+	await rootSession.flush();
+	return { cwd, rootSession };
+}
+
+function registerRoot(rootSession: SessionManager | null): void {
+	AgentRegistry.global().register({
+		id: "Main",
+		displayName: "Main",
+		kind: "main",
+		status: "running",
+		session: rootSession === null ? null : stubSessionHandle({ instanceKey: "root-thread:1", sessionManager: rootSession }),
+		sessionFile: rootSession?.getSessionFile(),
+	});
+}
+
+async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
+	const logs: LogRecord[] = [];
+	const loaded = await loadExtension((api) => userPromptInject(stubExtensionApi({ on: api.on, logger: recordingLogger(logs) })), { cwd });
+	const ctx = stubExtensionContext({ agent, cwd });
+	await loaded.emit({ type: "session_start" }, ctx);
+	return {
+		logs,
+		warnings: () => logs.filter((log) => log.level === "warn").map((log) => log.message),
+		context: async (messages: AgentMessage[] = CONVERSATION) => {
+			const [result] = await loaded.emit({ type: "context", messages }, ctx);
+			return result;
+		},
+	};
+}
+
+const spec = (frontmatter: string, body: string): string => `---\n${frontmatter}\n---\n${body}\n`;
+
+describe("user-prompt-inject", () => {
+	test("renders scalar, negative, sliced and ask-answer placeholders into one developer block ahead of the untouched conversation", async () => {
+		const ws = await workspace(
+			{
+				"PROMPT-INJECT-brief.md": spec(
+					"target: osm-worker",
+					"first={{user_prompt[0]}} last={{ user_prompt[-1] }}\n{{user_prompt[1:e]}}\n{{ ask_answers }}",
+				),
+			},
+			[
+				userPrompt("alpha"),
+				userPrompt("delegated noise", "agent"),
+				userPrompt("beta"),
+				{
+					role: "toolResult",
+					toolCallId: "ask-1",
+					toolName: "ask",
+					content: [{ type: "text", text: "Postgres" }],
+					isError: false,
+					details: { answers: [{ name: "db", question: "Which DB?", answer: "Postgres" }] },
+					timestamp: 2,
+				},
+				userPrompt("gamma"),
+			],
+		);
+		registerRoot(ws.rootSession);
+		const worker = await start(ws.cwd);
+		const before = structuredClone(CONVERSATION);
+		expect(await worker.context()).toEqual({
+			messages: [
+				developer(
+					[
+						'<user-prompt-inject name="brief">',
+						"first=alpha last=gamma",
+						'<user_prompt index="1">\nbeta\n</user_prompt>\n<user_prompt index="2">\ngamma\n</user_prompt>',
+						'<ask_answer index="0">\nWhich DB? → Postgres\n</ask_answer>',
+						"</user-prompt-inject>",
+					].join("\n"),
+				),
+				...CONVERSATION,
+			],
+		});
+		expect(CONVERSATION).toEqual(before);
+		expect(worker.warnings()).toEqual([]);
+	});
+
+	test("out-of-range scalars render empty, negative slice bounds count from the end, and bounds clamp to the prompt list", async () => {
+		const ws = await workspace(
+			{
+				"PROMPT-INJECT-bounds.md": spec(
+					"target: '*'\nname: bounds",
+					"[{{user_prompt[9]}}][{{user_prompt[-9]}}]{{user_prompt[-9:1]}}|{{user_prompt[2:1]}}|{{user_prompt[1:99]}}|{{user_prompt[-1:e]}}|{{user_prompt[0:-1]}}",
+				),
+			},
+			[userPrompt("p0"), userPrompt("p1")],
+		);
+		registerRoot(ws.rootSession);
+		const worker = await start(ws.cwd);
+		expect(await worker.context()).toEqual({
+			messages: [
+				developer(
+					'<user-prompt-inject name="bounds">\n[][]<user_prompt index="0">\np0\n</user_prompt>||<user_prompt index="1">\np1\n</user_prompt>|<user_prompt index="1">\np1\n</user_prompt>|<user_prompt index="0">\np0\n</user_prompt>\n</user-prompt-inject>',
+				),
+				...CONVERSATION,
+			],
+		});
+	});
+
+	test("targets match agent names case-insensitively, * matches every subagent, and anyone else gets the context unchanged", async () => {
+		const ws = await workspace(
+			{
+				"PROMPT-INJECT-named.md": spec('target: [Osm-Worker, "osm-reviewer"]', "named {{user_prompt[0]}}"),
+				"cwd/PROMPT-INJECT-everyone.md": spec("target: *", "everyone"),
+			},
+			[userPrompt("only")],
+		);
+		registerRoot(ws.rootSession);
+		const worker = await start(ws.cwd);
+		expect(await worker.context()).toEqual({
+			messages: [
+				developer(
+					'<user-prompt-inject name="everyone">\neveryone\n</user-prompt-inject>\n\n<user-prompt-inject name="named">\nnamed only\n</user-prompt-inject>',
+				),
+				...CONVERSATION,
+			],
+		});
+		const stranger = await start(ws.cwd, { ...WORKER, id: "Stranger-1", name: "osm-stranger" });
+		expect(await stranger.context()).toEqual({
+			messages: [developer('<user-prompt-inject name="everyone">\neveryone\n</user-prompt-inject>'), ...CONVERSATION],
+		});
+		const main = await start(ws.cwd, MAIN_AGENT);
+		expect(await main.context()).toBeUndefined();
+		expect(main.logs).toEqual([]);
+	});
+
+	test("the bundled user-goal spec reaches the mentor with the user's requests and ask answers", async () => {
+		const ws = await workspace({}, [userPrompt("ship the release")]);
+		registerRoot(ws.rootSession);
+		const mentor = await start(ws.cwd, { ...WORKER, id: "Mentor-1", name: "mentor:default" });
+		const result = await mentor.context();
+		expect(result).toMatchObject({ messages: [{ role: "developer", attribution: "agent" }, ...CONVERSATION] });
+		expect(JSON.stringify(result)).toContain('<user-prompt-inject name=\\"user-goal\\">');
+		expect(JSON.stringify(result)).toContain('<user_prompt index=\\"0\\">\\nship the release\\n</user_prompt>');
+		const worker = await start(ws.cwd);
+		expect(await worker.context()).toBeUndefined();
+	});
+
+	test("invalid specs are skipped with one warning each, disabled specs silently, and valid ones still apply", async () => {
+		const ws = await workspace(
+			{
+				"PROMPT-INJECT-no-target.md": spec("name: x", "body"),
+				"PROMPT-INJECT-empty.md": spec("target: *", "   "),
+				"PROMPT-INJECT-bad-placeholder.md": spec("target: *", "{{user_prompt[x]}}"),
+				"PROMPT-INJECT-no-frontmatter.md": "target: *\nbody\n",
+				"PROMPT-INJECT-off.md": spec("target: *\nenabled: false", "never"),
+				"PROMPT-INJECT-ok.md": spec("target: *", "ok"),
+			},
+			[userPrompt("p")],
+		);
+		registerRoot(ws.rootSession);
+		const worker = await start(ws.cwd);
+		expect(worker.warnings().map((message) => message.replace(/skipping .*PROMPT-INJECT-/, "skipping PROMPT-INJECT-"))).toEqual([
+			'user-prompt-inject: skipping PROMPT-INJECT-bad-placeholder.md: unsupported placeholder "{{user_prompt[x]}}" (use user_prompt[i], user_prompt[a:b] where b may be e, or ask_answers)',
+			"user-prompt-inject: skipping PROMPT-INJECT-empty.md: empty body",
+			"user-prompt-inject: skipping PROMPT-INJECT-no-frontmatter.md: missing frontmatter",
+			"user-prompt-inject: skipping PROMPT-INJECT-no-target.md: missing target",
+		]);
+		expect(await worker.context()).toEqual({
+			messages: [developer('<user-prompt-inject name="ok">\nok\n</user-prompt-inject>'), ...CONVERSATION],
+		});
+	});
+
+	test("across turns the block stays byte-identical until the root receives a new prompt, then follows the root's live branch", async () => {
+		const ws = await workspace({ "PROMPT-INJECT-all.md": spec("target: *\nname: all", "{{user_prompt[0:e]}}") }, [userPrompt("first")]);
+		registerRoot(ws.rootSession);
+		const worker = await start(ws.cwd);
+		const block = (...prompts: string[]) =>
+			developer(
+				`<user-prompt-inject name="all">\n${prompts.map((text, index) => `<user_prompt index="${index}">\n${text}\n</user_prompt>`).join("\n")}\n</user-prompt-inject>`,
+			);
+		const turnOne = await worker.context();
+		expect(await worker.context()).toEqual(turnOne);
+		expect(turnOne).toEqual({ messages: [block("first"), ...CONVERSATION] });
+
+		const forkPoint = ws.rootSession.getLeafId();
+		ws.rootSession.appendMessage(userPrompt("second"));
+		ws.rootSession.appendMessage(assistantToolCall("root-2", "read", { path: "a.ts" }));
+		await ws.rootSession.flush();
+		expect(await worker.context()).toEqual({ messages: [block("first", "second"), ...CONVERSATION] });
+
+		if (forkPoint === null) throw new Error("root has no leaf");
+		ws.rootSession.branch(forkPoint);
+		ws.rootSession.appendMessage(userPrompt("second, reworded"));
+		await ws.rootSession.flush();
+		expect(await worker.context()).toEqual({ messages: [block("first", "second, reworded"), ...CONVERSATION] });
+
+		const longer: AgentMessage[] = [...CONVERSATION, { role: "user", content: "third turn", timestamp: 1702 }];
+		expect(await worker.context(longer)).toEqual({ messages: [block("first", "second, reworded"), ...longer] });
+	});
+
+	test("a nested subagent reaches the root through its parent chain", async () => {
+		const ws = await workspace({ "PROMPT-INJECT-all.md": spec("target: *\nname: all", "{{user_prompt[-1]}}") }, [userPrompt("root ask")]);
+		registerRoot(ws.rootSession);
+		AgentRegistry.global().register({
+			id: "Worker-1",
+			displayName: "Worker-1",
+			kind: "sub",
+			parentId: "Main",
+			status: "running",
+			session: null,
+		});
+		const nested = await start(ws.cwd, { kind: "sub", id: "Worker-1.Leaf", name: "osm-leaf", depth: 2, parentId: "Worker-1" });
+		expect(await nested.context()).toEqual({
+			messages: [developer('<user-prompt-inject name="all">\nroot ask\n</user-prompt-inject>'), ...CONVERSATION],
+		});
+	});
+
+	test("an unreachable root injects nothing and warns once per distinct reason", async () => {
+		const ws = await workspace({ "PROMPT-INJECT-all.md": spec("target: *", "x") }, [userPrompt("p")]);
+		const orphan = await start(ws.cwd, { ...WORKER, parentId: "Ghost" });
+		expect(await orphan.context()).toBeUndefined();
+		expect(await orphan.context()).toBeUndefined();
+		registerRoot(null);
+		const detached = await start(ws.cwd);
+		expect(await detached.context()).toBeUndefined();
+		AgentRegistry.global().register({ id: "A", displayName: "A", kind: "sub", parentId: "B", status: "running", session: null });
+		AgentRegistry.global().register({ id: "B", displayName: "B", kind: "sub", parentId: "A", status: "running", session: null });
+		const looped = await start(ws.cwd, { ...WORKER, parentId: "A" });
+		expect(await looped.context()).toBeUndefined();
+		expect([...orphan.warnings(), ...detached.warnings(), ...looped.warnings()]).toEqual([
+			"user-prompt-inject: Worker-1: ancestor Ghost not in registry; not injecting",
+			"user-prompt-inject: Worker-1: root Main has no live session; not injecting",
+			"user-prompt-inject: Worker-1: parent cycle at A; not injecting",
+		]);
+	});
+
+	test("the block name comes from the file label or the name field, escaped for the tag", async () => {
+		const ws = await workspace(
+			{
+				"PROMPT-INJECT-from-label.md": spec("target: *", "a"),
+				"PROMPT-INJECT-z.md": spec('target: *\nname: "<b> & \\"c\\""', "b"),
+			},
+			[userPrompt("p")],
+		);
+		registerRoot(ws.rootSession);
+		const worker = await start(ws.cwd);
+		expect(await worker.context()).toEqual({
+			messages: [
+				developer(
+					'<user-prompt-inject name="from-label">\na\n</user-prompt-inject>\n\n<user-prompt-inject name="&lt;b&gt; &amp; \\&quot;c\\&quot;">\nb\n</user-prompt-inject>',
+				),
+				...CONVERSATION,
+			],
+		});
+	});
+});

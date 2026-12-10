@@ -12,6 +12,7 @@ import {
 	type zod,
 } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
+import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { logger } from "@oh-my-pi/pi-utils";
 
@@ -61,6 +62,107 @@ export function recordingLogger(records: LogRecord[]): typeof logger {
 		},
 		error: (message, context) => {
 			records.push({ level: "error", message, context });
+		},
+	};
+}
+
+export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members: Pick<AgentSessionHandle, Key>): AgentSessionHandle {
+	const given: Partial<AgentSessionHandle> = members;
+	const take = <Member extends keyof AgentSessionHandle>(key: Member & string): AgentSessionHandle[Member] => {
+		const value = given[key];
+		if (value === undefined) throw new Error(`AgentSessionHandle.${key} is not stubbed`);
+		return value;
+	};
+	return {
+		get instanceKey() {
+			return take("instanceKey");
+		},
+		get agent() {
+			return take("agent");
+		},
+		get sessionManager() {
+			return take("sessionManager");
+		},
+		get isStreaming() {
+			return take("isStreaming");
+		},
+		get runStartedAt() {
+			return given.runStartedAt;
+		},
+		get ircWakesPending() {
+			return take("ircWakesPending");
+		},
+		get hasPendingWake() {
+			return take("hasPendingWake");
+		},
+		get messages() {
+			return take("messages");
+		},
+		get sessionFile() {
+			return given.sessionFile;
+		},
+		get model() {
+			return given.model;
+		},
+		get thinkingLevel() {
+			return given.thinkingLevel;
+		},
+		get servingModel() {
+			return given.servingModel;
+		},
+		get effectiveExtensionRoots() {
+			return take("effectiveExtensionRoots");
+		},
+		get hindsightActive() {
+			return take("hindsightActive");
+		},
+		get subscribe() {
+			return take("subscribe");
+		},
+		get subscribeRunState() {
+			return take("subscribeRunState");
+		},
+		get getSessionStats() {
+			return take("getSessionStats");
+		},
+		get getAdvisorStatusOverview() {
+			return take("getAdvisorStatusOverview");
+		},
+		get getSessionAgents() {
+			return take("getSessionAgents");
+		},
+		get hasQueuedIrcFrom() {
+			return take("hasQueuedIrcFrom");
+		},
+		get hasIrcInterrupts() {
+			return take("hasIrcInterrupts");
+		},
+		get emitIrcRelayObservation() {
+			return take("emitIrcRelayObservation");
+		},
+		get deliverIrcMessage() {
+			return take("deliverIrcMessage");
+		},
+		get waitForIrcReplies() {
+			return take("waitForIrcReplies");
+		},
+		get prompt() {
+			return take("prompt");
+		},
+		get steer() {
+			return take("steer");
+		},
+		get abort() {
+			return take("abort");
+		},
+		get applyAgentModelChange() {
+			return take("applyAgentModelChange");
+		},
+		get setWorkPoolYieldItems() {
+			return take("setWorkPoolYieldItems");
+		},
+		get dispose() {
+			return take("dispose");
 		},
 	};
 }
