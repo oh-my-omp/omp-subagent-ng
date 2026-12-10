@@ -6,11 +6,10 @@ import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { logger } from "@oh-my-pi/pi-utils";
 import { type CompletionJudgePorts, installTaskCompletionJudge } from "../extensions/task-completion-judge/index.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { isTodoReadRequest, TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
-import { assistantToolCall, loadExtension, type ToolCallOutcome, toolResult } from "./extension-harness.ts";
+import { assistantToolCall, type LogRecord, loadExtension, recordingLogger, type ToolCallOutcome, toolResult } from "./extension-harness.ts";
 
 const sessionsDir = mkdtempSync(join(tmpdir(), "osm-completion-judge-"));
 afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
@@ -52,7 +51,7 @@ async function setup(
 	todoResponse?: { readonly mode: "none" } | { readonly mode: "reply"; readonly value: unknown },
 	outputs: readonly ToolOutput[] = EDIT_OUTPUT,
 ) {
-	const warnings: string[] = [];
+	const logs: LogRecord[] = [];
 	const events = new EventBus();
 	events.on(TODO_READ_EVENT, (request) => {
 		if (todoResponse?.mode === "reply" && isTodoReadRequest(request)) request.reply(todoResponse.value);
@@ -60,16 +59,7 @@ async function setup(
 	const loaded = await loadExtension(
 		(api) =>
 			installTaskCompletionJudge(
-				stubExtensionApi({
-					on: api.on,
-					events: api.events,
-					logger: {
-						...logger,
-						warn: (message: string) => {
-							warnings.push(message);
-						},
-					},
-				}),
+				stubExtensionApi({ on: api.on, events: api.events, logger: recordingLogger(logs) }),
 				ports,
 			),
 		{ events },
@@ -96,6 +86,7 @@ async function setup(
 		sessionManager,
 	});
 	const toolCall: ToolCallHandler = (event, context) => loaded.toolCall({ type: "tool_call", ...event }, context);
+	const warnings = () => logs.filter((record) => record.level === "warn").map((record) => record.message);
 	return { toolCall, ctx, warnings };
 }
 
@@ -119,7 +110,7 @@ describe("task-completion-judge", () => {
 		expect(first?.reason).toContain("Tests were not run.");
 		expect(seenRoles[0]).toEqual(["task-completion-judge", "omp-subagent-ng", "default"]);
 		expect(seenPrompts[0]).toContain("<worker-goal>\n(none)\n</worker-goal>");
-		expect(warnings).toEqual([]);
+		expect(warnings()).toEqual([]);
 
 		const second = await toolCall({ toolName: "yield", toolCallId: "y-2", input: { data: { report: "done again" } } }, ctx);
 		expect(second).toBeUndefined();
@@ -131,11 +122,11 @@ describe("task-completion-judge", () => {
 		expect((await unavail.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, unavail.ctx))?.block).toBe(
 			true,
 		);
-		expect(unavail.warnings).toEqual([]);
+		expect(unavail.warnings()).toEqual([]);
 
 		const bad = await setup({ mode: "reply", value: { kind: "bogus" } });
 		expect((await bad.toolCall({ toolName: "yield", toolCallId: "y-1", input: { data: { report: "x" } } }, bad.ctx))?.block).toBe(true);
-		expect(bad.warnings.length).toBeGreaterThan(0);
+		expect(bad.warnings().length).toBeGreaterThan(0);
 	});
 
 	test("a 1.5 KB tool result and a 10 KB report reach the judge whole", async () => {

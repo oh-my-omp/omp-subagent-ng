@@ -13,6 +13,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import { logger } from "@oh-my-pi/pi-utils";
 
 export const MAIN_AGENT: ExtensionAgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
 
@@ -38,6 +39,30 @@ export function assistantToolCall(id: string, name: string, args: Record<string,
 
 export function toolResult(toolCallId: string, toolName: string, text: string, timestamp = 0): ToolResultMessage {
 	return { role: "toolResult", toolCallId, toolName, content: [{ type: "text", text }], isError: false, timestamp };
+}
+
+export type LogRecord = {
+	readonly level: "debug" | "info" | "warn" | "error";
+	readonly message: string;
+	readonly context: Parameters<typeof logger.info>[1];
+};
+
+export function recordingLogger(records: LogRecord[]): typeof logger {
+	return {
+		...logger,
+		debug: (message, context) => {
+			records.push({ level: "debug", message, context });
+		},
+		info: (message, context) => {
+			records.push({ level: "info", message, context });
+		},
+		warn: (message, context) => {
+			records.push({ level: "warn", message, context });
+		},
+		error: (message, context) => {
+			records.push({ level: "error", message, context });
+		},
+	};
 }
 
 export type ToolCallOutcome = Pick<ToolCallEventResult, "block" | "reason">;
