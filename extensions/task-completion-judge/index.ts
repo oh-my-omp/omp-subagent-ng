@@ -28,7 +28,8 @@ const SUBMISSION_CHAR_LIMIT = 24_000;
 
 const SYSTEM_PROMPT = [
 	"You audit whether a worker agent actually completed the assignment it was given.",
-	"You receive: the assignment, the shared background context (may be empty), the worker's todo goal (may be absent), the worker's last tool calls with their results in order, and the result the worker is now submitting.",
+	"You receive: the assignment, the shared background context (may be empty), the worker's todo goal (may be absent), the worker's last tool calls with their results in order, the result the worker is now submitting, and a declared status when the worker declares the submission `blocked`.",
+	"When the worker already delivered an earlier assignment and was then sent a follow-up, the assignment is that latest follow-up and the tool calls are the ones made since it arrived: judge the follow-up alone, not the earlier work.",
 	"The todo goal is the worker's own restatement of the work: its objective, how it measures the result, and how far it must go to count as done. The assignment stays the standard; the goal adds checks. Answer NOT_DONE when the goal narrows the assignment, when the stated measure was never applied in the tool calls, or when its done-when bar is not met.",
 	"Judge from the tool-call evidence, not from the worker's own claims. A claim in the submitted result that no tool call backs up does not count as done.",
 	"DONE: everything the assignment asks for was delivered, and the tool calls show it (the edits or artifacts exist, the required commands ran, the required verification ran and passed).",
@@ -36,7 +37,7 @@ const SYSTEM_PROMPT = [
 	"An assignment that only asks the worker to review, audit or check existing work (code, a diff, a PR, evidence records, a claim) and report on it delivers findings, not changes. For it, DONE means the worker covered the scope it was given and every finding rests on what its tool calls read or ran, including findings that the reviewed work is broken, incomplete, unverified or unproven. A gap, failure or missing verification in the reviewed work is such a finding, not something the worker left undone: never answer NOT_DONE because of it, and never ask the worker to fix the reviewed work or to run checks the assignment did not ask it to run. Such a review is NOT_DONE when it skipped part of its scope, did not read the evidence it was told to check, or states conclusions its tool calls do not back.",
 	"Only the last tool calls are shown; earlier work may exist. Do not answer NOT_DONE only because early steps are not visible, but the end state the assignment requires must be supported by what is shown or by the submitted result consistently with it.",
 	"Long tool arguments, tool results and the submitted result are abridged for this audit only: a `…[N chars omitted]…` marker shows where the audit cut N characters out of the middle of text the worker did receive or write in full. It is neither a failed tool call nor a sign that the worker skipped reading. Never answer NOT_DONE because text sits inside an omitted span, or because a line, field or claim the worker cites falls there; judge the call status and what is shown, and whether the visible parts agree with the submitted result.",
-	"A worker that honestly reports a blocker that kept it from doing its own assignment has not completed it: answer NOT_DONE and name the blocker.",
+	"A worker may stop at a blocker outside its control or outside its assignment's scope (a missing credential, an unavailable external service, a decision only the requester can make, a defect outside the assigned scope) and report it instead of the result, often with a declared status `blocked`. Answer DONE when the submission names the blocker, the tool calls show it was actually hit (the failing command, response or missing file), and every part of the assignment the blocker does not stop was done. Answer NOT_DONE when the blocker is asserted without tool-call evidence, when the worker could have resolved it within its assignment, or when work the blocker does not stop was left undone.",
 	"Answer format: the first line is exactly `DONE` or `NOT_DONE`. The following lines give one short paragraph in Chinese with the concrete evidence; for NOT_DONE, name exactly what is missing.",
 ].join("\n");
 
@@ -53,6 +54,7 @@ type YieldInput = z.infer<typeof yieldInputSchema>;
 
 type OpenRound = { readonly kind: "open"; readonly bounced: boolean; readonly todoPrompted: boolean };
 type Round = OpenRound | { readonly kind: "settled" };
+type RoundState = { readonly key: string; readonly round: Round };
 
 const FIRST_ROUND: OpenRound = { kind: "open", bounced: false, todoPrompted: false };
 const SETTLED: Round = { kind: "settled" };
@@ -78,6 +80,7 @@ type CallResult = { readonly isError: boolean; readonly text: string };
 type ResultsByCallId = ReadonlyMap<string, CallResult>;
 
 type Transcript = {
+	readonly round: string;
 	readonly assignment: string;
 	readonly calls: readonly ToolCallRecord[];
 	readonly resultsByCallId: ResultsByCallId;
@@ -168,12 +171,33 @@ const taskStart = (view: readonly SessionEntry[]): number => {
 	return start;
 };
 
+const followUpSchema = z.object({ message: z.string(), fromParent: z.literal(true) });
+
+const followUpOf = (entry: SessionEntry): string | undefined => {
+	if (entry.type === "message" && entry.message.role === "user") return textOf(entry.message.content);
+	if (entry.type !== "custom_message" || entry.customType !== "irc:incoming") return undefined;
+	const details = followUpSchema.safeParse(entry.details);
+	return details.success ? details.data.message : undefined;
+};
+
+const isTerminalYield = (name: string, args: ToolCall["arguments"]): boolean => {
+	if (name !== "yield") return false;
+	const input = yieldInputSchema.safeParse(args);
+	return input.success && classifyYield(input.data).kind !== "not_terminal";
+};
+
+const blockedSchema = z.object({ status: z.literal("blocked") });
+
 const readTranscript = (ctx: ExtensionContext): Transcript | undefined => {
 	const view = ctx.sessionManager.getBranch();
 	const start = taskStart(view);
 	const init = view[start];
 	if (init?.type !== "session_init") return undefined;
-	const calls: ToolCallRecord[] = [];
+	let round = init.id;
+	let assignment = init.task;
+	let calls: ToolCallRecord[] = [];
+	let delivered = false;
+	const terminalYields = new Set<string>();
 	const resultsByCallId = new Map<string, CallResult>();
 	const settledJobs = new Map<string, CallResult>();
 	for (let index = start + 1; index < view.length; index++) {
@@ -186,18 +210,30 @@ const readTranscript = (ctx: ExtensionContext): Transcript | undefined => {
 			settledJobs.set(job.toolCallId, { isError: result.isError, text });
 			continue;
 		}
+		const followUp = delivered ? followUpOf(entry) : undefined;
+		if (followUp !== undefined) {
+			round = entry.id;
+			assignment = followUp;
+			calls = [];
+			delivered = false;
+			terminalYields.clear();
+			continue;
+		}
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role === "assistant") {
 			for (const block of message.content) {
-				if (block.type === "toolCall") calls.push({ id: block.id, name: block.name, args: block.arguments, message });
+				if (block.type !== "toolCall") continue;
+				calls.push({ id: block.id, name: block.name, args: block.arguments, message });
+				if (isTerminalYield(block.name, block.arguments)) terminalYields.add(block.id);
 			}
 		} else if (message.role === "toolResult") {
 			resultsByCallId.set(message.toolCallId, { isError: message.isError, text: textOf(message.content) });
+			if (!message.isError && terminalYields.has(message.toolCallId)) delivered = true;
 		}
 	}
 	for (const [toolCallId, result] of settledJobs) resultsByCallId.set(toolCallId, result);
-	return { assignment: init.task, calls, resultsByCallId };
+	return { round, assignment, calls, resultsByCallId };
 };
 
 const CONTEXT_HEADING = "⁂ Context\n";
@@ -239,7 +275,14 @@ const fitToolCalls = (prior: readonly ToolCallRecord[], results: ResultsByCallId
 	return kept.reverse();
 };
 
-const renderPrompt = (ctx: ExtensionContext, transcript: Transcript, yieldCallId: string, submission: string, todo: ReviewTodo): string => {
+const renderPrompt = (
+	ctx: ExtensionContext,
+	transcript: Transcript,
+	yieldCallId: string,
+	submission: string,
+	todo: ReviewTodo,
+	blocked: boolean,
+): string => {
 	const prior = transcript.calls.filter((call) => call.id !== yieldCallId);
 	const sharedContext = sharedContextOf(ctx) || "(none)";
 	const frame = (calls: readonly string[]): string =>
@@ -259,6 +302,7 @@ const renderPrompt = (ctx: ExtensionContext, transcript: Transcript, yieldCallId
 			"<submitted-result>",
 			submission,
 			"</submitted-result>",
+			...(blocked ? ["<declared-status>", "blocked: the worker reports a blocker instead of the result", "</declared-status>"] : []),
 		].join("\n");
 	const fixedTokens = estimateTokens(SYSTEM_PROMPT) + estimateTokens(frame([]));
 	return frame(fitToolCalls(prior, transcript.resultsByCallId, JUDGE_CONTEXT_TOKENS - JUDGE_RESERVED_TOKENS - fixedTokens));
@@ -334,7 +378,7 @@ type Outcome = { block: true; reason: string } | undefined;
 const passesWithoutReview = (round: OpenRound, todo: ReviewTodo): boolean =>
 	round.bounced && (round.todoPrompted || todo.openItems.length === 0);
 
-const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo): Decision => {
+const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo, blocked: boolean): Decision => {
 	switch (verdict.kind) {
 		case "unknown":
 			return { kind: "pass", next: round };
@@ -344,17 +388,18 @@ const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo): Decision 
 				kind: "block",
 				next: { ...round, bounced: true },
 				reason: [
-					"完成度鉴定：对照最初的任务和你最近的 tool call，这次任务还没有真正完成，yield 被退回。",
+					"完成度鉴定：对照你当前的任务和你最近的 tool call，这次任务还没有真正完成，yield 被退回。",
 					verdict.reason || "(鉴定未给出具体原因)",
-					"补完缺失的部分并实际验证后再 yield。之后不会再因完成度退回。",
+					'补完缺失的部分并实际验证后再 yield；遇到确实无法越过的外部或范围外阻塞，用 tool call 取得证据后以 `status: "blocked"` 如实交付。本轮之后不会再因完成度退回。',
 				].join("\n"),
 			};
 		case "done": {
-			const openItems = round.todoPrompted
-				? []
-				: todo.openItems.map(
-						({ phase, title, explanation }) => `${phase}: ${title} — ${explanation ?? "(no explanation yet: add one with op explain)"}`,
-					);
+			const openItems =
+				round.todoPrompted || blocked
+					? []
+					: todo.openItems.map(
+							({ phase, title, explanation }) => `${phase}: ${title} — ${explanation ?? "(no explanation yet: add one with op explain)"}`,
+						);
 			if (openItems.length === 0) return { kind: "pass", next: SETTLED };
 			return {
 				kind: "block",
@@ -378,7 +423,7 @@ export default function taskCompletionJudge(pi: ExtensionAPI): void {
 }
 
 export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJudgePorts): void {
-	const rounds = new Map<string, Round>();
+	const rounds = new Map<string, RoundState>();
 	const inFlight = new Map<string, Promise<Outcome>>();
 	registerCompactHandoff(
 		pi,
@@ -391,7 +436,6 @@ export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJu
 
 	const review = async (
 		sessionFile: string,
-		round: OpenRound,
 		toolCallId: string,
 		input: YieldInput,
 		call: Exclude<YieldCall, { kind: "not_terminal" }>,
@@ -404,19 +448,23 @@ export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJu
 		if (ref === undefined) return undefined;
 		const agentName = ref.displayName;
 		const agent = basename(sessionFile, ".jsonl");
+		const transcript = readTranscript(ctx);
+		if (transcript === undefined) {
+			pi.logger.info("task-completion-judge skipped: no session_init on branch", { agentName });
+			return undefined;
+		}
+		const stored = rounds.get(sessionFile);
+		const round = stored?.key === transcript.round ? stored.round : FIRST_ROUND;
+		if (round.kind === "settled") return undefined;
+		const settle = (next: Round): void => {
+			rounds.set(sessionFile, { key: transcript.round, round: next });
+		};
 		const declared = await beforeDeadline(ports.declaresJudge(ctx, agentName), signal);
 		if (declared.kind === "past_deadline") {
 			pi.logger.warn("task-completion-judge passed a yield at its deadline", { agent, agentName, stage: "agent definition" });
 			return undefined;
 		}
 		if (!declared.value) return undefined;
-
-		const transcript = readTranscript(ctx);
-		if (transcript === undefined) {
-			pi.logger.info("task-completion-judge skipped: no session_init on branch", { agentName });
-			rounds.set(sessionFile, SETTLED);
-			return undefined;
-		}
 		const todo = todoOrEmpty(readTodos(pi.events, ctx.agent.id), (error) => {
 			pi.logger.warn("task-completion-judge continuing without todo state", { agentName, error });
 		});
@@ -427,25 +475,31 @@ export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJu
 				todoPrompted: round.todoPrompted,
 				openItems: todo.openItems.length,
 			});
-			rounds.set(sessionFile, SETTLED);
+			settle(SETTLED);
 			return undefined;
 		}
 		const submission =
 			call.kind === "text"
 				? truncate(textOf(transcript.calls.find((record) => record.id === toolCallId)?.message.content ?? []), SUBMISSION_CHAR_LIMIT)
 				: truncate(stringify(input.data), SUBMISSION_CHAR_LIMIT);
-		const judged = await beforeDeadline(judge(ports, ctx, renderPrompt(ctx, transcript, toolCallId, submission, todo), signal), signal);
+		const blocked = call.kind === "data" && blockedSchema.safeParse(input.data).success;
+		const judged = await beforeDeadline(
+			judge(ports, ctx, renderPrompt(ctx, transcript, toolCallId, submission, todo, blocked), signal),
+			signal,
+		);
 		const verdict = judged.kind === "in_time" ? judged.value : DEADLINE_VERDICT;
 		pi.logger.info("task-completion-judge verdict", {
 			agent,
 			agentName,
+			round: transcript.round,
 			bounced: round.bounced,
 			todoPrompted: round.todoPrompted,
+			blocked,
 			...verdict,
 		});
 
-		const decision = decide(round, verdict, todo);
-		rounds.set(sessionFile, decision.next);
+		const decision = decide(round, verdict, todo, blocked);
+		settle(decision.next);
 		switch (decision.kind) {
 			case "pass":
 				return undefined;
@@ -477,15 +531,13 @@ export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJu
 			if (call.kind === "not_terminal") return undefined;
 			const pending = inFlight.get(sessionFile);
 			if (pending !== undefined) return await pending;
-			const round = rounds.get(sessionFile) ?? FIRST_ROUND;
-			if (round.kind === "settled") return undefined;
 
 			const deadline = new AbortController();
 			const timer = setTimeout(
 				() => deadline.abort(new DOMException(`task-completion-judge reached its ${DEADLINE_MS} ms deadline`, "TimeoutError")),
 				DEADLINE_MS,
 			);
-			const outcome = review(sessionFile, round, event.toolCallId, input, call, ctx, deadline.signal)
+			const outcome = review(sessionFile, event.toolCallId, input, call, ctx, deadline.signal)
 				.catch(failOpen)
 				.finally(() => {
 					clearTimeout(timer);
