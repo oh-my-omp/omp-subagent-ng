@@ -2,8 +2,9 @@ import { z } from "@oh-my-pi/omptype/zod";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isOrchestratorRef, ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
+import { FORK_AGENT } from "../fork-task/role.ts";
 import { type CommandVerdict, classifyEvalCell, classifyShellCommand } from "./commands.ts";
-import { SWARM_MESSAGE_TOOL } from "./tools.ts";
+import { DELEGATION_TOOLS, SWARM_MESSAGE_TOOL } from "./tools.ts";
 
 const ALLOWED_ORCHESTRATOR_WRITE_SCHEMES = ["agent://", "proc://", "local://"] as const;
 const FORBIDDEN_ORCHESTRATOR_FILE_TOOLS = new Set(["edit", "ast_edit", "delete"]);
@@ -126,20 +127,19 @@ export function checkOrchestratorToolCall(
 }
 
 type AgentUrlTarget =
-	| { readonly kind: "control" }
-	| { readonly kind: "message"; readonly id: string; readonly rootId: string; readonly isNested: boolean };
+	| { readonly kind: "control"; readonly rootId: string }
+	| { readonly kind: "message"; readonly rootId: string }
+	| { readonly kind: "grandchild"; readonly rootId: string; readonly target: string };
 
 function parseAgentUrl(rawPath: string): AgentUrlTarget | undefined {
 	const trimmed = rawPath.trim();
 	if (!trimmed.startsWith("agent://")) return undefined;
-	const withoutScheme = trimmed.slice("agent://".length);
-	const withoutQuery = withoutScheme.split("?", 1)[0] ?? "";
-	if (withoutQuery === "") return undefined;
-	const slashIndex = withoutQuery.indexOf("/");
-	if (slashIndex !== -1) return { kind: "control" };
-	const dotIndex = withoutQuery.indexOf(".");
-	const rootId = dotIndex === -1 ? withoutQuery : withoutQuery.slice(0, dotIndex);
-	return { kind: "message", id: withoutQuery, rootId, isNested: dotIndex !== -1 };
+	const target = trimmed.slice("agent://".length).split("?", 1)[0] ?? "";
+	const id = target.split("/", 1)[0] ?? "";
+	if (id === "") return undefined;
+	const dotIndex = id.indexOf(".");
+	if (dotIndex !== -1) return { kind: "grandchild", rootId: id.slice(0, dotIndex), target };
+	return target === id ? { kind: "message", rootId: id } : { kind: "control", rootId: id };
 }
 
 export function checkMainSwarmWrite(
@@ -152,23 +152,44 @@ export function checkMainSwarmWrite(
 	const parsed = pathInputSchema.safeParse(input);
 	if (!parsed.success) return { kind: "allow" };
 	const target = parseAgentUrl(parsed.data.path);
-	if (target === undefined || target.kind === "control") return { kind: "allow" };
+	if (target === undefined) return { kind: "allow" };
 
 	const rootRef = registry.get(target.rootId);
 	if (!rootRef || rootRef.parentId !== mainId || !isOrchestratorRef(rootRef)) {
 		return { kind: "allow" };
 	}
 
-	if (target.isNested) {
-		return {
-			kind: "block",
-			reason: `In swarm mode, the main agent cannot message an orchestrator's child directly (\`agent://${target.id}\`). Send a typed \`${SWARM_MESSAGE_TOOL}\` to \`${target.rootId}\` instead.`,
-		};
+	switch (target.kind) {
+		case "control":
+			return { kind: "allow" };
+		case "grandchild":
+			return {
+				kind: "block",
+				reason: `In swarm mode, the main agent cannot message or steer an orchestrator's child directly (\`agent://${target.target}\`). Send a typed \`${SWARM_MESSAGE_TOOL}\` to \`${target.rootId}\` instead.`,
+			};
+		case "message":
+			return {
+				kind: "block",
+				reason: `In swarm mode, do not send free-form IRC messages to orchestrator \`${target.rootId}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.rootId}\` has already finished.`,
+			};
+		default: {
+			const unreachable: never = target;
+			return unreachable;
+		}
 	}
+}
 
+export function checkOrchestratorForkToolCall(
+	toolName: string,
+	parentId: string | undefined,
+	registry: AgentRegistryApi = AgentRegistry.global(),
+): BoundaryVerdict {
+	if (!DELEGATION_TOOLS.some((tool) => tool === toolName) || parentId === undefined) return { kind: "allow" };
+	const parent = registry.get(parentId);
+	if (parent === undefined || !isOrchestratorRef(parent)) return { kind: "allow" };
 	return {
 		kind: "block",
-		reason: `In swarm mode, do not send free-form IRC messages to orchestrator \`${target.id}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.id}\` has already finished.`,
+		reason: `This fork of ${ORCHESTRATOR_AGENT} \`${parentId}\` does the assigned leaf slice itself and cannot dispatch: \`${toolName}\` is not available here. Edit the files with \`edit\`, \`ast_edit\` or \`write\`, and yield what is left for the orchestrator to dispatch.`,
 	};
 }
 
@@ -181,6 +202,9 @@ export function evaluateToolCallBoundary(
 ): BoundaryVerdict {
 	if (ctx.agent.name === ORCHESTRATOR_AGENT) {
 		return checkOrchestratorToolCall(toolName, input, ctx.agent.id, registry);
+	}
+	if (ctx.agent.name === FORK_AGENT) {
+		return checkOrchestratorForkToolCall(toolName, ctx.agent.parentId, registry);
 	}
 	if (ctx.agent.kind === "main" && isMainSwarmMode) {
 		return checkMainSwarmWrite(toolName, input, ctx.agent.id, registry);
