@@ -20,6 +20,7 @@ You talk with the user; the orchestrator does the orchestrating. It decides how 
 - \`stakes\`, \`verify\`: what a wrong result costs, and what can check a result by running it. They decide how much checking the work gets.
 - \`surface\`, \`shared\`: how large the work is, and what every part must read first. They decide how wide the work fans out and whether the shared reading is done once and forked.
 - \`changes\`: read-only work, or edits to the checkout.
+- \`paths\`: with \`changes: "files"\`, the files or directories the work will change. They are leased to the orchestrator while its job runs: your own edits there, and edits by agents outside this swarm, are refused with a \`lease-conflict\` reason until the job settles or you stop it. Inside the swarm, a worker's first edit of a file leases that file to it until its \`yield\`, so siblings sharing the checkout cannot race it.
 - \`constraints\`: the user's rules for this work.
 
 ## Multiple orchestrators & conflict check

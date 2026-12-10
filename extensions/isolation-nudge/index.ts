@@ -1,4 +1,12 @@
-import { type ExtensionAPI, type TaskItem, type TaskParams, z, type zod } from "@oh-my-pi/pi-coding-agent";
+import {
+	type ExtensionAPI,
+	type ExtensionContext,
+	type TaskItem,
+	type TaskParams,
+	type ToolCallEventResult,
+	z,
+	type zod,
+} from "@oh-my-pi/pi-coding-agent";
 import { defineStatelessNoiseGuard, registerCompactHandoff } from "../../omomp-shared/compact-handoff.ts";
 import { errorText } from "../_shared/errors.ts";
 import {
@@ -8,6 +16,7 @@ import {
 	resetIsolationState,
 	settleSharedWriters,
 } from "../_shared/isolation-gate.ts";
+import { claim, describeConflict, editTargets, findConflict, leasesFor, release } from "../_shared/leases.ts";
 
 const taskItemShape = {
 	task: z
@@ -51,6 +60,36 @@ const toCandidates = (items: readonly TaskItem[]): readonly IsolationCandidate[]
 		};
 	});
 
+const cwdOf = (ctx: ExtensionContext): string => ctx.cwd ?? ctx.sessionManager.getCwd();
+
+async function leaseCheck(toolName: string, input: unknown, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> {
+	const cwd = cwdOf(ctx);
+	const targets = editTargets(toolName, input, cwd);
+	if (targets === undefined || targets.length === 0) return undefined;
+	const leases = leasesFor(cwd);
+	if (leases === undefined) return undefined;
+	if (ctx.agent.kind === "main") {
+		const conflict = await findConflict(leases, ctx.agent.id, targets);
+		if (conflict === undefined) return undefined;
+		return {
+			block: true,
+			reason: `${describeConflict(conflict)} The main agent does not edit what a running swarm or worker has leased: wait for its result, send it a typed \`swarm_message\`, or stop it first.`,
+		};
+	}
+	const conflict = await claim(leases, ctx.agent.id, targets, "run");
+	if (conflict === undefined) return undefined;
+	return {
+		block: true,
+		reason: `${describeConflict(conflict)} Another agent is editing it in this shared checkout; tell your parent what needs to change there instead of racing it.`,
+	};
+}
+
+async function releaseLeases(ctx: ExtensionContext): Promise<void> {
+	if (ctx.agent.kind === "main") return;
+	const leases = leasesFor(cwdOf(ctx));
+	if (leases !== undefined) await release(leases, ctx.agent.id);
+}
+
 export default function isolationNudge(pi: ExtensionAPI): void {
 	registerCompactHandoff(
 		pi,
@@ -72,7 +111,14 @@ export default function isolationNudge(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "task") return undefined;
+		if (event.toolName !== "task") {
+			try {
+				return await leaseCheck(event.toolName, event.input, ctx);
+			} catch (error) {
+				pi.logger.warn("isolation-nudge skipped a path lease check", { tool: event.toolName, error: errorText(error) });
+				return undefined;
+			}
+		}
 		try {
 			const items = parseTaskItems(event.input);
 			if (items === null) return undefined;
@@ -90,7 +136,19 @@ export default function isolationNudge(pi: ExtensionAPI): void {
 		}
 	});
 
-	pi.on("tool_result", (event, ctx) => {
+	pi.on("session_shutdown", async (_event, ctx) => {
+		await releaseLeases(ctx).catch((error: unknown) =>
+			pi.logger.warn("isolation-nudge could not release path leases", { error: errorText(error) }),
+		);
+	});
+
+	pi.on("tool_result", async (event, ctx) => {
+		if (event.toolName === "yield" && !event.isError) {
+			await releaseLeases(ctx).catch((error: unknown) =>
+				pi.logger.warn("isolation-nudge could not release path leases", { error: errorText(error) }),
+			);
+			return;
+		}
 		if (event.toolName !== "task") return;
 		try {
 			settleSharedWriters(ctx, event.toolCallId, event.isError, event.details);

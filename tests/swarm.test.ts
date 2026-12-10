@@ -135,6 +135,12 @@ describe("brief", () => {
 		}
 	});
 
+	test("leased paths reach the assignment only for file-changing work", () => {
+		const editing = assignmentOf(paramsSchema.parse({ ...BRIEF, changes: "files", paths: ["src/cache", "docs/cache.md"] }));
+		expect(editing).toContain("# Leased paths — only this swarm edits them while it runs\n- src/cache\n- docs/cache.md");
+		expect(assignmentOf(paramsSchema.parse({ ...BRIEF, paths: ["src/cache"] }))).not.toContain("Leased paths");
+	});
+
 	test("solutionSpaceOf never demotes the orchestrator to routine labour", () => {
 		const routineBrief = paramsSchema.parse({ ...BRIEF, difficulty: "routine" });
 		const space = solutionSpaceOf(routineBrief);
