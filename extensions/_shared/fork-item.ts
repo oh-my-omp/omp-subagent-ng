@@ -52,7 +52,7 @@ export const itemSchema = z.object({
 		.enum(["permissive", "strict"])
 		.optional()
 		.describe(
-			"How the child's `yield` payload is enforced against the output schema. `permissive` keeps legacy retry-budget behavior; `strict` turns every invalid final payload into a failed `schema_violation`. Defaults to `permissive`, or the session's `outputSchemaMode`.",
+			"How the child's `yield` payload is enforced against the output schema. `permissive` keeps legacy retry-budget behavior; `strict` turns every invalid final payload into a failed `schema_violation`. Defaults to `strict` when this item gives `outputSchema`, otherwise to `permissive` or the session's `outputSchemaMode`.",
 		),
 });
 

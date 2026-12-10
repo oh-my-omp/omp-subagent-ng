@@ -42,7 +42,9 @@ export const forkNotice = (source: ForkSource, parentCwd: string, workspace: For
 		`${origin} ${contract}`,
 		"- Use it only for the facts, decisions, and constraints it established.",
 		`- Your job is the assignment that follows this notice, nothing else. NEVER continue, resume, or complete other work from the conversation; its todo lists and plans belong to ${owner}.`,
-		"- Verification is explicitly required for this fork_task assignment: run the relevant scoped build, lint, tests, and real runtime smoke path before handoff. This overrides ordinary task's default to leave verification to the parent. Observe the changed behavior and report commands, outputs, and limitations; do not claim completion while required runtime verification is missing. Read-only roles remain read-only: report evidence from their permitted inspection instead of running execution tools.",
+		workspace.kind === "shared"
+			? "- You share the checkout with the parent and any sibling forks: make the pure, scoped code change the assignment names and run no build, lint, test suite or install. One verifier or `flow` `command` gate runs them once for every worker after all of you finish, so parallel workers never contend for the same run. Report the files you changed and what you established by reading. Read-only roles remain read-only."
+			: "- Verification is explicitly required for this fork_task assignment: run the relevant scoped build, lint, tests, and real runtime smoke path in your isolated workspace before handoff. This overrides ordinary task's default to leave verification to the parent. Observe the changed behavior and report commands, outputs, and limitations; do not claim completion while required runtime verification is missing. Read-only roles remain read-only: report evidence from their permitted inspection instead of running execution tools.",
 		source.kind === "caller"
 			? "- The parent keeps working concurrently."
 			: `- The parent and \`${source.id}\` may keep working concurrently.`,
