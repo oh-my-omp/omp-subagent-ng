@@ -9,7 +9,14 @@ import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { type CompletionJudgePorts, installTaskCompletionJudge } from "../extensions/task-completion-judge/index.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { isTodoReadRequest, TODO_READ_EVENT } from "../omomp-shared/todo-read.ts";
-import { assistantToolCall, type LogRecord, loadExtension, recordingLogger, type ToolCallOutcome, toolResult } from "./extension-harness.ts";
+import {
+	assistantToolCall,
+	type LogRecord,
+	loadExtension,
+	recordingLogger,
+	type ToolCallOutcome,
+	toolResult,
+} from "./extension-harness.ts";
 
 const sessionsDir = mkdtempSync(join(tmpdir(), "osm-completion-judge-"));
 afterAll(() => rmSync(sessionsDir, { recursive: true, force: true }));
@@ -57,11 +64,7 @@ async function setup(
 		if (todoResponse?.mode === "reply" && isTodoReadRequest(request)) request.reply(todoResponse.value);
 	});
 	const loaded = await loadExtension(
-		(api) =>
-			installTaskCompletionJudge(
-				stubExtensionApi({ on: api.on, events: api.events, logger: recordingLogger(logs) }),
-				ports,
-			),
+		(api) => installTaskCompletionJudge(stubExtensionApi({ on: api.on, events: api.events, logger: recordingLogger(logs) }), ports),
 		{ events },
 	);
 
