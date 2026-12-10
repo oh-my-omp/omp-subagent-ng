@@ -603,6 +603,23 @@ describe("hard boundaries", () => {
 		}
 	});
 
+	test("a fork of the orchestrator edits its leaf slice but cannot dispatch, while other forks keep dispatching", () => {
+		const reg = registryWith([
+			orchestrator({ id: "Orch", parentId: "Main" }),
+			orchestrator({ id: "Worker", parentId: "Main", name: "task:mid" }),
+		]);
+		const fork = (parentId: string) => ({ agent: { id: `${parentId}.Leaf`, kind: "sub" as const, depth: 2, name: "fork:self", parentId } });
+		for (const tool of ["task", "fork_task", "flow"]) {
+			const verdict = evaluateToolCallBoundary(tool, {}, fork("Orch"), false, reg);
+			expect(verdict.kind).toBe("block");
+			if (verdict.kind === "block") expect(verdict.reason).toContain("cannot dispatch");
+			expect(evaluateToolCallBoundary(tool, {}, fork("Worker"), false, reg).kind).toBe("allow");
+		}
+		for (const tool of ["edit", "ast_edit", "write", "bash"]) {
+			expect(evaluateToolCallBoundary(tool, { path: "src/a.ts", command: "bun test" }, fork("Orch"), false, reg).kind).toBe("allow");
+		}
+	});
+
 	test("orchestrator cannot submit terminal yield while children are running, but incremental yield is allowed", () => {
 		const regWithRunning = registryWith([orchestrator({ id: "Orch.Worker1", parentId: "Orch", name: "task:mid", status: "running" })]);
 		const regAllIdle = registryWith([orchestrator({ id: "Orch.Worker1", parentId: "Orch", name: "task:mid", status: "idle" })]);
@@ -635,6 +652,12 @@ describe("hard boundaries", () => {
 		if (orchBlock.kind === "block") expect(orchBlock.reason).toContain("swarm_message");
 
 		expect(checkMainSwarmWrite("write", { path: "agent://NativePort/effort", content: "xhigh" }, "Main", reg).kind).toBe("allow");
+		for (const path of ["agent://NativePort.Layout/model", "agent://NativePort.Layout/effort", "agent://NativePort.Layout?x=1"]) {
+			const steer = checkMainSwarmWrite("write", { path, content: "task:high" }, "Main", reg);
+			expect(steer.kind).toBe("block");
+			if (steer.kind === "block") expect(steer.reason).toContain(path.slice("agent://".length).split("?")[0] ?? "");
+		}
+		expect(checkMainSwarmWrite("write", { path: "agent://Other.Child/model", content: "m" }, "Main", reg).kind).toBe("allow");
 		expect(checkMainSwarmWrite("write", { path: "src/app.ts", content: "ok" }, "Main", reg).kind).toBe("allow");
 
 		expect(
