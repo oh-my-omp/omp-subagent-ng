@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-11
+
 ### Fixed
 
 - `fork_task`, `flow` and `subagent_swarm` load again on omp 19.4.10 and later: those releases removed the `async.enabled` setting, so the three extensions failed to load with `Export named 'cfgAsyncEnabled' not found`; they now require only the session's background job manager, and their refusals no longer tell the user to turn on `async.enabled`
