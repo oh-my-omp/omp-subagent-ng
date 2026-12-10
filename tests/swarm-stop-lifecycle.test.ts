@@ -1,13 +1,44 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { Agent } from "@oh-my-pi/pi-agent-core";
+import { AgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
+import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { logger } from "@oh-my-pi/pi-utils";
+import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { assistantToolCall, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
+
+const tempDirs: string[] = [];
+afterEach(() => {
+	for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const db = new Database(":memory:");
+const modelRegistry = new ModelRegistry(new AuthStorage(new SqliteAuthCredentialStore(db)));
+const sessions: AgentSession[] = [];
+function createSession(asyncJobManager?: AsyncJobManager) {
+	const session = new AgentSession({
+		agent: new Agent(),
+		settings: Settings.isolated(),
+		sessionManager: SessionManager.inMemory(process.cwd()),
+		modelRegistry,
+		asyncJobManager,
+	});
+	sessions.push(session);
+	return session;
+}
+afterEach(async () => {
+	for (const session of sessions.splice(0)) await session.dispose();
+});
+afterAll(() => db.close());
+
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { AgentToolResult } from "@oh-my-pi/pi-coding-agent";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { getAgentTombstonePath } from "@oh-my-pi/pi-coding-agent/registry/agent-tombstone";
-import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+
 import { registerSubagentProgress } from "../extensions/fork-task/subagent-progress.ts";
 import { type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
 import { evaluateOrchestratorConflicts } from "../extensions/swarm/conflict.ts";
@@ -25,8 +56,6 @@ const BRIEF = paramsSchema.parse({
 	changes: "none",
 });
 
-const MAIN_CTX = { agent: { id: "Main", kind: "main", depth: 0, name: "Main" } } as unknown as ExtensionContext;
-
 afterEach(() => {
 	AgentLifecycleManager.resetGlobalForTests();
 	AgentRegistry.resetGlobalForTests();
@@ -36,29 +65,33 @@ type Live = { readonly id: string; readonly sessionFile: string; readonly calls:
 
 function swarmSession() {
 	const dir = mkdtempSync(join(tmpdir(), "swarm-stop-lifecycle-"));
+	tempDirs.push(dir);
 	const manager = new AsyncJobManager({});
 	const registry = AgentRegistry.global();
-	const parent = { sessionManager: { getSessionFile: () => undefined }, asyncJobManager: manager, subscribe: () => () => {} };
-	registry.register({ id: "Main", displayName: "Main", kind: "main", status: "running", session: parent as unknown as AgentSessionHandle });
+	const parent = createSession(manager);
+	const ctx = stubExtensionContext({ agent: MAIN_AGENT, sessionManager: parent.sessionManager });
+	registry.register({ id: "Main", displayName: "Main", kind: "main", status: "running", session: parent });
 	const briefs = new Map<string, Brief>();
 	const briefsByParent = new WeakMap<object, Map<string, Brief>>([[parent, briefs]]);
 	const asked: string[] = [];
 
 	const spawn = (id: string, parentId: string, agent: string): Live => {
 		const calls: string[] = [];
-		const session = {
-			runStartedAt: Date.now(),
-			activeToolExecutionUpdates: () => [],
-			runEphemeralTurn: async () => {
-				asked.push(id);
-				return { replyText: `${id} is still working` };
-			},
-			abort: async () => {
-				calls.push("abort");
-			},
-			dispose: async () => {
-				calls.push("dispose");
-			},
+		const session = createSession();
+		Object.defineProperty(session, "runStartedAt", { value: Date.now() });
+		session.runEphemeralTurn = async () => {
+			asked.push(id);
+			return { replyText: `${id} is still working`, assistantMessage: assistantToolCall(id, "read", {}) };
+		};
+		const abort = session.abort.bind(session);
+		session.abort = async (options) => {
+			calls.push("abort");
+			await abort(options);
+		};
+		const dispose = session.dispose.bind(session);
+		session.dispose = async (options) => {
+			calls.push("dispose");
+			await dispose(options);
 		};
 		const sessionFile = join(dir, `${id}.jsonl`);
 		writeFileSync(sessionFile, "");
@@ -69,7 +102,7 @@ function swarmSession() {
 			parentId,
 			status: "running",
 			sessionFile,
-			session: session as unknown as AgentSessionHandle,
+			session: session,
 		});
 		manager.register(
 			"task",
@@ -86,31 +119,14 @@ function swarmSession() {
 	};
 
 	const message = (raw: Record<string, string>, sent: string[] = []): Promise<AgentToolResult<unknown>> =>
-		executeSwarmMessage(briefsByParent, new Set(), `call-${raw.to}`, raw, undefined, undefined, MAIN_CTX, {
+		executeSwarmMessage(briefsByParent, new Set(), `call-${raw.to}`, raw, undefined, undefined, ctx, {
 			send: async (to, content) => {
 				sent.push(`${to}: ${content}`);
 				return { content: [{ type: "text", text: "ok" }] };
 			},
 		});
 
-	const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => unknown>();
-	registerSubagentProgress(
-		{
-			on: (event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) => handlers.set(event, handler),
-			appendEntry: () => {},
-			events: {},
-			logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
-		} as unknown as ExtensionAPI,
-		() => {},
-	);
-	const compact = (): void => {
-		handlers.get("session.compacting")?.({}, {
-			agent: { id: "Main" },
-			sessionManager: { getSessionFile: () => undefined, getBranch: () => [] },
-		} as unknown as ExtensionContext);
-	};
-
-	return { registry, manager, parent, briefs, asked, spawn, message, compact };
+	return { registry, manager, parent, ctx, briefs, asked, spawn, message };
 }
 
 describe("a stopped orchestrator leaves the live agent set for good", () => {
@@ -137,23 +153,26 @@ describe("a stopped orchestrator leaves the live agent set for good", () => {
 	});
 
 	test("a compaction after the stop asks the subagents still running and never the stopped orchestrator", async () => {
-		const { registry, asked, spawn, message, compact } = swarmSession();
+		const { registry, asked, spawn, message, ctx, parent } = swarmSession();
+		const loaded = await loadExtension((api) =>
+			registerSubagentProgress(stubExtensionApi({ on: api.on, events: api.events, logger: { ...logger, info: () => {} } }), () => {}),
+		);
 		const stopped = spawn("ReviewPR12", "Main", "swarm:orchestrator");
 		spawn("ReviewPR13", "Main", "swarm:orchestrator");
 		spawn("ReviewPR13.Worker", "ReviewPR13", "task:mid");
 
 		expect((await message({ to: stopped.id, kind: "stop", content: "superseded" })).isError).not.toBe(true);
-		compact();
+		await loaded.emit({ type: "session.compacting", sessionId: parent.sessionId, messages: parent.messages }, ctx);
 
 		expect(asked).toEqual(["ReviewPR13", "ReviewPR13.Worker"]);
 		expect(registry.get(stopped.id)?.sessionFile).toBe(stopped.sessionFile);
 	});
 
 	test("the conflict probe stops a dead orchestrator the same way and drops its brief", async () => {
-		const { registry, manager, parent, briefs, spawn } = swarmSession();
+		const { registry, manager, parent, ctx, briefs, spawn } = swarmSession();
 		const hung = spawn("OrchHung", "Main", "swarm:orchestrator");
 
-		const decision = await evaluateOrchestratorConflicts(MAIN_CTX, parent as never, BRIEF, briefs, undefined, {
+		const decision = await evaluateOrchestratorConflicts(ctx, parent, BRIEF, briefs, undefined, {
 			timeoutMs: 30,
 			probeSession: (_ref, _prompt, signal) => {
 				const reply = Promise.withResolvers<string>();
