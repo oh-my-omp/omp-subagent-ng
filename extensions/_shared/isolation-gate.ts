@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
-import { type AgentProgress, type AgentSession, type ExtensionAPI, type ExtensionContext, z, type zod } from "@oh-my-pi/pi-coding-agent";
+import {
+	type AgentDefinition,
+	type AgentProgress,
+	type AgentSession,
+	type ExtensionAPI,
+	type ExtensionContext,
+	z,
+	type zod,
+} from "@oh-my-pi/pi-coding-agent";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { READ_ONLY_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/task/read-only-policy";
 import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
+import { frontmatterOf } from "./agent-definition.ts";
 import { callerSession } from "./caller-session.ts";
 import { BoundedSet } from "./dispatch-gates.ts";
 
@@ -101,15 +110,27 @@ const renderReminder = (
 	].join("\n");
 };
 
+export async function isReadOnlyRole(definition: AgentDefinition | undefined): Promise<boolean> {
+	if (definition === undefined) return false;
+	const tools = definition.tools;
+	if (tools?.every((tool) => READ_ONLY_TOOL_NAMES.has(tool)) === true) return true;
+	const frontmatter = await frontmatterOf(definition);
+	if (frontmatter?.readOnly === true) return true;
+	return frontmatter?.strictTools === true && tools?.every((tool) => tool === "lsp" || READ_ONLY_TOOL_NAMES.has(tool)) === true;
+}
+
 async function sharedWriters(candidates: readonly IsolationCandidate[], cwd: string): Promise<readonly Writer[]> {
 	if (candidates.every((candidate) => candidate.isolated)) return [];
 	const { agents } = await discoverAgents(cwd);
-	return candidates.flatMap((candidate) => {
-		const name = candidate.agent?.trim();
-		const tools = name ? getAgent(agents, name)?.tools : undefined;
-		const readOnly = tools?.every((tool) => READ_ONLY_TOOL_NAMES.has(tool)) === true;
-		return candidate.isolated || readOnly ? [] : [{ index: candidate.index, label: candidate.label, candidate }];
-	});
+	const writers = await Promise.all(
+		candidates.map(async (candidate): Promise<readonly Writer[]> => {
+			if (candidate.isolated) return [];
+			const name = candidate.agent?.trim();
+			const readOnly = await isReadOnlyRole(name ? getAgent(agents, name) : undefined);
+			return readOnly ? [] : [{ index: candidate.index, label: candidate.label, candidate }];
+		}),
+	);
+	return writers.flat();
 }
 
 function pruneFinishedAgents(state: SessionState, ctx: ExtensionContext): readonly string[] {

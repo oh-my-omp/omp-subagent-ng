@@ -10,6 +10,7 @@ tools:
   - lsp
   - web_search
   - ast_grep
+readOnly: true
 output:
   properties:
     overall_correctness:

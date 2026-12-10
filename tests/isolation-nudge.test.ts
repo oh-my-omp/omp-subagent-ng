@@ -19,6 +19,18 @@ writeFileSync(
 	join(repo, ".omp", "agents", "osm-reader.md"),
 	"---\nname: osm-reader\ndescription: Reads code and reports findings\ntools: read, grep\n---\nRead the code and report.\n",
 );
+writeFileSync(
+	join(repo, ".omp", "agents", "osm-strict-lsp.md"),
+	"---\nname: osm-strict-lsp\ndescription: Reads with lsp\ntools: read, lsp\nstrictTools: true\n---\nRead and report.\n",
+);
+writeFileSync(
+	join(repo, ".omp", "agents", "osm-auditor.md"),
+	"---\nname: osm-auditor\ndescription: Reviews with bash\ntools: read, bash\nreadOnly: true\n---\nReview and report.\n",
+);
+writeFileSync(
+	join(repo, ".omp", "agents", "osm-shell.md"),
+	"---\nname: osm-shell\ndescription: Runs commands\ntools: read, bash, lsp\n---\nRun and report.\n",
+);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const TASK_TOOL: ToolInfo = {
@@ -134,6 +146,23 @@ describe("isolation-nudge", () => {
 		).toBeUndefined();
 		await h.nextTurn();
 		expect(await h.call("task", { task: "edit flat" })).toBeUndefined();
+	});
+
+	test("strictTools readers with lsp and readOnly review roles are not writers, while an unflagged bash role still is", async () => {
+		const h = await setup();
+		const readers = await h.dispatch([
+			{ name: "StrictLsp", agent: "osm-strict-lsp", task: "read with lsp" },
+			{ name: "Auditor", agent: "osm-auditor", task: "review the diff" },
+			{ name: "Edit", task: "edit one" },
+		]);
+		expect(readers.outcome).toBeUndefined();
+		await h.nextTurn();
+		const shell = await h.dispatch([
+			{ name: "Shell", agent: "osm-shell", task: "run things" },
+			{ name: "Edit2", task: "edit two" },
+		]);
+		expect(shell.outcome?.block).toBe(true);
+		expect(shell.outcome?.reason).toContain("`Shell`, `Edit2`");
 	});
 
 	test("items marked isolated: false count as writers but are never reminded", async () => {
