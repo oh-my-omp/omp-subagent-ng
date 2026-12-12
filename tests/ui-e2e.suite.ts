@@ -363,6 +363,16 @@ export default defineUiE2eSuite({
 				assert.deepEqual(await texts(screen, ".sf-section .sf-item-label"), SPLIT_PARTS);
 				assert.deepEqual(await texts(screen, ".sf-section .sf-buttons .sf-btn-label"), ["Agree", "Disagree"]);
 				for (const button of await screen.tree(".sf-section .sf-buttons button")) visible(button, "a split answer button");
+				// Read before any click puts the pointer on a button. The buttons sit side by side, so ternStylesDiffer
+				// (which counts x) would always differ; the primary variant is the fill.
+				const agree = await screen.findByText(".sf-section .sf-buttons button", "Agree");
+				const disagree = await screen.findByText(".sf-section .sf-buttons button", "Disagree");
+				assert.ok(agree && disagree);
+				assert.notEqual(
+					agree.computed.backgroundColor,
+					disagree.computed.backgroundColor,
+					`primary Agree (${ternStyleKey(agree.computed)}) and plain Disagree (${ternStyleKey(disagree.computed)}) share one fill`,
+				);
 				// The replayed request belongs to no running flow: Agree reports it stale at once; Disagree first asks
 				// for the reason, then reports it stale too.
 				await screen.click(".sf-section .sf-buttons button");
