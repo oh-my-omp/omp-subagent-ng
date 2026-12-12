@@ -108,7 +108,7 @@ describe("host native safety for non-snapshot task tool details", () => {
 					finalized: { set: () => {} },
 					cacheInvalidation: { set: () => {} },
 					servedModelMismatch: { set: () => {} },
-					turnStats: { set: () => {} },
+					turnUsage: { set: () => {} },
 					suppressedError: { set: () => {} },
 				}),
 				presentMessage: () => ({ id: "m" }),
