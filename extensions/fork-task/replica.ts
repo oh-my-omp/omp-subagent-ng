@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { AgentTool, StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { Context, Message, Model, SimpleStreamOptions, Tool, ToolChoice } from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { cfgProvidersCacheRetention } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { readOptional } from "../_shared/session-files.ts";
 import { parkedFilePath, parsePortableSource } from "./replica-file.ts";
 
@@ -15,7 +16,7 @@ type ModelKey = Pick<Model, "provider" | "id">;
  */
 export type RequestSnapshot = {
 	readonly model: ModelKey;
-	readonly context: Pick<Context, "systemPrompt" | "messages" | "tools">;
+	readonly context: Pick<Context, "systemPrompt" | "messages" | "tools" | "inactiveTools">;
 	readonly options: Pick<
 		SimpleStreamOptions,
 		"reasoning" | "disableReasoning" | "serviceTier" | "temperature" | "maxTokens" | "cacheRetention" | "sessionId" | "promptCacheKey"
@@ -91,6 +92,15 @@ function wireTool(tool: Tool): Tool {
 	};
 }
 
+function effectiveCacheRetention(
+	session: AgentSession,
+	explicit: SimpleStreamOptions["cacheRetention"],
+): SimpleStreamOptions["cacheRetention"] {
+	if (explicit !== undefined) return explicit;
+	const configured = cfgProvidersCacheRetention.get(session.settings);
+	return configured === "auto" ? undefined : configured;
+}
+
 export function observeRequests(session: AgentSession, warn: (message: string, error: unknown) => void): void {
 	if (observed.has(session)) return;
 	observed.add(session);
@@ -130,6 +140,7 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 					systemPrompt: context.systemPrompt,
 					messages: context.messages,
 					tools: context.tools?.map(wireTool),
+					...(context.inactiveTools !== undefined ? { inactiveTools: context.inactiveTools.map(wireTool) } : {}),
 				},
 				options: {
 					reasoning: options?.reasoning,
@@ -137,7 +148,7 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 					serviceTier: options?.serviceTier,
 					temperature: options?.temperature,
 					maxTokens: options?.maxTokens,
-					cacheRetention: options?.cacheRetention,
+					cacheRetention: effectiveCacheRetention(session, options?.cacheRetention),
 					sessionId: options?.sessionId,
 					promptCacheKey: options?.promptCacheKey,
 				},
@@ -295,13 +306,70 @@ function wireTools(source: Tool[] | undefined, choice: ToolChoice | undefined): 
 	return { tools: source, toolChoice: declared ? choice : undefined };
 }
 
+function hasForkNotice(messages: readonly Message[], noticeTimestamp: number): boolean {
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index]!;
+		if (message.role === "developer" && message.timestamp === noticeTimestamp) return true;
+	}
+	return false;
+}
+
+function matchesSourceMessage(left: Message, right: Message): boolean {
+	if (left.role !== right.role || left.timestamp !== right.timestamp) return false;
+	if (left.role === "toolResult" && right.role === "toolResult") return left.toolCallId === right.toolCallId;
+	return true;
+}
+
+function sourcePrefixSlice(source: readonly Message[], replay: PrefixReplay, current: readonly Message[]): Message[] | undefined {
+	const last = current.at(-1);
+	if (!last) return undefined;
+	if (replay.response !== undefined && last.role === "assistant" && last.timestamp === replay.response) {
+		return [...source, last];
+	}
+	let match = -1;
+	for (let index = source.length - 1; index >= 0; index--) {
+		if (!matchesSourceMessage(source[index]!, last)) continue;
+		if (match !== -1) return undefined;
+		match = index;
+	}
+	return match === -1 ? undefined : source.slice(0, match + 1);
+}
+
+function replicatedSideMessages(session: AgentSession, replay: Replay, source: readonly Message[], current: Message[]): Message[] {
+	switch (replay.kind) {
+		case "own":
+			return current;
+		case "prefix": {
+			if (!replaysPrefix(session, replay.notice)) return current;
+			if (hasForkNotice(current, replay.notice.timestamp)) return replicatedMessages(session, replay, source, current);
+			return sourcePrefixSlice(source, replay, current) ?? current;
+		}
+		default: {
+			const unreachable: never = replay;
+			return unreachable;
+		}
+	}
+}
+
 function replicateContext(session: AgentSession, replica: Replica, current: Context, tools: Tool[] | undefined): Context {
 	const source = replica.request.context;
 	return {
 		...current,
 		systemPrompt: source.systemPrompt,
 		tools,
+		inactiveTools: source.inactiveTools,
 		messages: replicatedMessages(session, replica.replay, source.messages, current.messages),
+	};
+}
+
+function replicateSideContext(session: AgentSession, replica: Replica, current: Context, tools: Tool[] | undefined): Context {
+	const source = replica.request.context;
+	return {
+		...current,
+		systemPrompt: source.systemPrompt,
+		tools,
+		inactiveTools: source.inactiveTools,
+		messages: replicatedSideMessages(session, replica.replay, source.messages, current.messages),
 	};
 }
 
@@ -317,8 +385,33 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 	});
 	session.addDisposer(detach);
 
-	const stream = session.agent.streamFn;
 	const source = replica.request;
+	if (session.model && sameModel(session.model, source.model)) {
+		cfgProvidersCacheRetention.override(session.settings, source.options.cacheRetention ?? "auto");
+		const promptCacheKey = source.options.promptCacheKey ?? source.options.sessionId;
+		if (promptCacheKey !== undefined) {
+			session.agent.promptCacheKey = promptCacheKey;
+		}
+	}
+
+	const rawConverted = new WeakMap<Message[], Message[]>();
+	const convertMessagesToLlm = session.convertMessagesToLlm.bind(session);
+	session.convertMessagesToLlm = async (messages, signal, model) => {
+		const converted = await convertMessagesToLlm(messages, signal, model);
+		const replicated = replicatedSideMessages(session, replica.replay, source.context.messages, converted);
+		if (replicated === converted) return converted;
+		rawConverted.set(replicated, converted);
+		return replicated;
+	};
+
+	const buildSideRequestContext = session.agent.buildSideRequestContext.bind(session.agent);
+	session.agent.buildSideRequestContext = async (llmMessages, sideSystemPrompt, signal) => {
+		const raw = rawConverted.get(llmMessages) ?? llmMessages;
+		const built = await buildSideRequestContext(raw, sideSystemPrompt, signal);
+		return replicateSideContext(session, replica, built, source.context.tools);
+	};
+
+	const stream = session.agent.streamFn;
 	const wrap: StreamFn = (model, context, options) => {
 		const wire = wireTools(source.context.tools, options?.toolChoice);
 		const replicated = replicateContext(session, replica, context, wire.tools);

@@ -76,6 +76,7 @@ const requestSchema = z.object({
 		systemPrompt: z.array(z.string()).optional(),
 		messages: z.array(z.unknown()),
 		tools: z.array(z.unknown()).optional(),
+		inactiveTools: z.array(z.unknown()).optional(),
 	}),
 	options: z.object({
 		reasoning: z.string().optional(),
@@ -97,6 +98,7 @@ function parseRequest(value: unknown): RequestSnapshot {
 			systemPrompt: context.systemPrompt,
 			messages: each(context.messages, isMessage, "messages"),
 			tools: context.tools && each(context.tools, isTool, "tools"),
+			...(context.inactiveTools !== undefined ? { inactiveTools: each(context.inactiveTools, isTool, "inactiveTools") } : {}),
 		},
 		options: {
 			...options,

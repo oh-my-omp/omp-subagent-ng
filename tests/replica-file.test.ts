@@ -19,6 +19,7 @@ const REQUEST: Replica["request"] = {
 		systemPrompt: ["sys"],
 		messages: [{ role: "user", content: "hi", timestamp: 1 }],
 		tools: [{ name: "read", description: "Read a file", parameters: { type: "object" } }],
+		inactiveTools: [{ name: "goal", description: "Goal mode", parameters: { type: "object" } }],
 	},
 	options: { disableReasoning: false, serviceTier: "priority", cacheRetention: "long" },
 };
@@ -72,6 +73,8 @@ describe("replica copies", () => {
 		await expect(readReplicaFile(file)).rejects.toThrow("messages is malformed");
 		await write({ ...REQUEST, context: { ...REQUEST.context, tools: [{ name: "read" }] } });
 		await expect(readReplicaFile(file)).rejects.toThrow("tools is malformed");
+		await write({ ...REQUEST, context: { ...REQUEST.context, inactiveTools: [{ name: "goal" }] } });
+		await expect(readReplicaFile(file)).rejects.toThrow("inactiveTools is malformed");
 		await write({ ...REQUEST, options: { serviceTier: "turbo" } });
 		await expect(readReplicaFile(file)).rejects.toThrow("serviceTier is malformed");
 		await write({ ...REQUEST, options: { reasoning: "turbo" } });
