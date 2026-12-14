@@ -442,8 +442,13 @@ export default defineUiE2eSuite({
 				}
 			},
 			async assertTern({ screen }) {
-				const toast = await screen.findByText(".toast span", USAGE_ENABLED);
-				const node = visible(toast?.tree, "the status toast");
+				const notice = await screen.findByText(".sf-row > .sf-text", USAGE_ENABLED);
+				const node = visible(notice?.tree, "the status notice");
+				const [x, y, , height] = node.rect;
+				const icon = (await screen.dump(".sf-row > .sf-icon")).find(
+					(candidate) => candidate.visible && Math.abs(candidate.rect[1] - y) < height && candidate.rect[0] < x,
+				);
+				assert.ok(icon !== undefined, "the Tern status notice carries no tone icon");
 				// Tern's tree cuts node text at 200 characters, inside the calibration path.
 				assert.match(node.text, /\(\/tmp\/omomp-ui-e2e-tern-subagent-usage-command-[^/]+\/home\/\.omp\//);
 			},
