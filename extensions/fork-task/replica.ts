@@ -1,7 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AgentTool, StreamFn } from "@oh-my-pi/pi-agent-core";
-import type { Context, Message, Model, SimpleStreamOptions, Tool, ToolChoice } from "@oh-my-pi/pi-ai";
+import { type AgentTool, type StreamFn, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import {
+	type Context,
+	type Message,
+	type Model,
+	type SimpleStreamOptions,
+	serviceTierFamily,
+	type Tool,
+	type ToolChoice,
+} from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { cfgProvidersCacheRetention } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { readOptional } from "../_shared/session-files.ts";
@@ -132,6 +140,7 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 		}
 	});
 	const stream = session.agent.streamFn;
+	// CACHE-PREFIX-EXEMPT(wire-request): observes the session's live wire request bytes without mutating them so fork_task can replicate the parent's cached prefix
 	session.agent.streamFn = (model, context, options) => {
 		const latest: ObservedRequest = {
 			request: {
@@ -388,6 +397,16 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 	const source = replica.request;
 	if (session.model && sameModel(session.model, source.model)) {
 		cfgProvidersCacheRetention.override(session.settings, source.options.cacheRetention ?? "auto");
+		if (replica.inheritReasoning) {
+			const level = source.options.disableReasoning ? ThinkingLevel.Off : source.options.reasoning;
+			if (level !== undefined) {
+				session.setThinkingLevel(level, false);
+			}
+		}
+		const tierFamily = serviceTierFamily(session.model);
+		if (tierFamily !== undefined && session.effectiveServiceTier(session.model) !== source.options.serviceTier) {
+			session.setServiceTierFamily(tierFamily, source.options.serviceTier);
+		}
 		const promptCacheKey = source.options.promptCacheKey ?? source.options.sessionId;
 		if (promptCacheKey !== undefined) {
 			session.agent.promptCacheKey = promptCacheKey;
@@ -396,6 +415,7 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 
 	const rawConverted = new WeakMap<Message[], Message[]>();
 	const convertMessagesToLlm = session.convertMessagesToLlm.bind(session);
+	// CACHE-PREFIX-EXEMPT(wire-request): aligns side requests and remote compaction with the replicated parent prefix so they hit the live turn's prompt cache
 	session.convertMessagesToLlm = async (messages, signal, model) => {
 		const converted = await convertMessagesToLlm(messages, signal, model);
 		const replicated = replicatedSideMessages(session, replica.replay, source.context.messages, converted);
@@ -405,6 +425,7 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 	};
 
 	const buildSideRequestContext = session.agent.buildSideRequestContext.bind(session.agent);
+	// CACHE-PREFIX-EXEMPT(wire-request): aligns side requests and remote compaction with the replicated parent prefix so they hit the live turn's prompt cache
 	session.agent.buildSideRequestContext = async (llmMessages, sideSystemPrompt, signal) => {
 		const raw = rawConverted.get(llmMessages) ?? llmMessages;
 		const built = await buildSideRequestContext(raw, sideSystemPrompt, signal);
@@ -430,6 +451,7 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 			parentSessionId: source.options.sessionId,
 		});
 	};
+	// CACHE-PREFIX-EXEMPT(wire-request): replays the source request's frozen wire prefix, tool declarations, and cache options so the fork child hits the parent's prompt cache
 	session.agent.streamFn = wrap;
 	return yieldTool && { tool: yieldTool, declared: source.context.tools?.some((tool) => tool.name === "yield") ?? false };
 }

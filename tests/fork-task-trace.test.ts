@@ -43,8 +43,8 @@ const BLIND_SPOTS = {
 	provider: {
 		substitutes: `the model endpoint: a scripted ${EXERCISED_API} server on 127.0.0.1 that answers by the last message`,
 		unseen:
-			"the codecs of the other wire APIs (anthropic-messages, openai-responses), provider-side prompt caching and compaction, rate limits, and the tool calls a real model makes",
-		backstops: [SHARED_FORK_E2E, REAL_MODEL_DELIVERY],
+			"live provider-side prompt caching and compaction billing, rate limits, and the tool calls a real model makes (anthropic-messages and openai-responses wire codecs and compaction alignment are covered by tests/fork-task-compaction-trace.test.ts)",
+		backstops: [SHARED_FORK_E2E, { kind: "repository", file: "tests/fork-task-compaction-trace.test.ts" }, REAL_MODEL_DELIVERY],
 	},
 	taskTool: {
 		substitutes: "the host's task tool: a stand-in that emits before_subagent_spawn for each item and spawns nothing",
@@ -165,7 +165,7 @@ describe("fork_task trace invariants", () => {
 		for (const name of RUNNABLE) {
 			const request = await firstChildRequest(host, name);
 			expect(wirePrefixViolations(parentNext, inherited, request)).toEqual([]);
-			expect(JSON.stringify(request.messages.at(-1))).toContain(`assignment for ${name}`);
+			expect(JSON.stringify(request.messages.slice(inherited))).toContain(`assignment for ${name}`);
 		}
 		expect(host.errors).toEqual([]);
 		expect(host.logs.filter((record) => record.level === "warn" || record.level === "error")).toEqual([]);

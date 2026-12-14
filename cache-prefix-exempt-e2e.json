@@ -8,6 +8,27 @@
 			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
 		},
 		{
+			"file": "extensions/fork-task/replica.ts",
+			"rule": "wire-request",
+			"reason": "observes the session's live wire request bytes without mutating them so fork_task can replicate the parent's cached prefix",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
+		},
+		{
+			"file": "extensions/fork-task/replica.ts",
+			"rule": "wire-request",
+			"reason": "aligns side requests and remote compaction with the replicated parent prefix so they hit the live turn's prompt cache",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
+		},
+		{
+			"file": "extensions/fork-task/replica.ts",
+			"rule": "wire-request",
+			"reason": "replays the source request's frozen wire prefix, tool declarations, and cache options so the fork child hits the parent's prompt cache",
+			"sharedSuite": "test/harness-exempt-e2e.test.ts",
+			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
+		},
+		{
 			"file": "extensions/fork-task/subagent-progress.ts",
 			"rule": "context-mutation",
 			"reason": "splices the subagent progress recorded at the latest compaction right after its summary; the block is fixed until the next compaction",
