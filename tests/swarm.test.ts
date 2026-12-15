@@ -719,13 +719,13 @@ describe("hard boundaries", () => {
 		expect(explicit.kind).toBe("allow");
 	});
 
-	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and documents non-redundant boundaries and REPL flow", () => {
+	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as observed-result probing into REPL flow", () => {
 		const prompt = readFileSync(join(import.meta.dir, "..", "agents", "swarm-orchestrator.md"), "utf8");
 		expect(prompt).not.toContain("subagent_usage");
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
 		expect(prompt).not.toContain("flow.presets.swarm");
 		expect(prompt).not.toContain("isolated_from_source");
-		for (const expected of ["task:readonly", 'from: "self"', "check_in", "REPL", "observed results", "skill://omp-subagent-ng"]) {
+		for (const expected of ['from: "self"', "check_in", "REPL", "observed results", "skill://omp-subagent-ng"]) {
 			expect(prompt).toContain(expected);
 		}
 	});
