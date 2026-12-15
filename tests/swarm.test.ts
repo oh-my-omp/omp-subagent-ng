@@ -726,7 +726,19 @@ describe("hard boundaries", () => {
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
 		expect(prompt).not.toContain("flow.presets.swarm");
 		expect(prompt).not.toContain("isolated_from_source");
-		for (const expected of ['from: "self"', "check_in", "REPL", "observed results", "skill://omp-subagent-ng"]) {
+		for (const expected of [
+			'from: "self"',
+			"check_in",
+			"REPL",
+			"observed results",
+			"skill://omp-subagent-ng",
+			"`flow` `tell`",
+			"isolated: false",
+			"isolated: true",
+			"must not touch",
+			"independent verifier",
+			"/tmp",
+		]) {
 			expect(prompt).toContain(expected);
 		}
 	});
