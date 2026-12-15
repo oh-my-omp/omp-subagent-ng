@@ -27,6 +27,7 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 const ACTION_KINDS = {
 	answered: true,
 	defined: true,
+	delivered: true,
 	fired: true,
 	halted: true,
 	idled: true,
@@ -39,6 +40,7 @@ const ACTION_KINDS = {
 	spawned: true,
 	started: true,
 	supplied: true,
+	told: true,
 } satisfies Record<Action["kind"], true>;
 
 const OUTCOME_KINDS = {
@@ -70,6 +72,8 @@ function eventful(): OpenFlow {
 	store.advance();
 	store.settle("solo", 1, done("out"));
 	store.spawned("work#0", 1, "FlowWork0");
+	store.submit({ kind: "tell", keys: ["work"], note: "failing tests on CI", value: { failing: ["a.test.ts"] } });
+	store.delivered("work#0", "FlowWork0", [1]);
 	store.settle("work#0", 1, done({ n: 0 }));
 	store.settle("work#1", 1, { kind: "raise", type: "question", detail: "which?", handoff: HANDOFF });
 	store.submit({ kind: "answer", key: "work#1", value: "this" });

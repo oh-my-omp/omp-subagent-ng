@@ -144,5 +144,7 @@ export function headline(state: State, survey: Survey): string[] {
 	if (survey.illegal.length > 0) lines.push(`illegal: ${survey.illegal.join(", ")}`);
 	const unanswered = survey.raised.filter((raise) => raise.handler === undefined).map((raise) => raise.key);
 	if (unanswered.length > 0) lines.push(`raised and unanswered: ${unanswered.join(", ")}`);
+	const mail = ordered(Object.keys(state.mail)).map((key) => `${key} (${state.mail[key]?.map((letter) => `#${letter.id}`).join(", ")})`);
+	if (mail.length > 0) lines.push(`messages waiting for a session: ${mail.join(", ")}`);
 	return lines;
 }

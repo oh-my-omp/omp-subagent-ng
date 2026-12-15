@@ -1,7 +1,7 @@
 import { isName, type Json, parseBox, stableText } from "./defs.ts";
 import { type Firing, lint, type Survey, survey } from "./plan.ts";
 import { delta, headline, type Marks, marksOf, wiring } from "./report.ts";
-import { type Action, definitionKey, EMPTY, markOf, modelKey, type Outcome, reduce, type State } from "./state.ts";
+import { type Action, definitionKey, EMPTY, type Letter, markOf, modelKey, type Outcome, reduce, type State } from "./state.ts";
 
 export type Command =
 	| { readonly kind: "define"; readonly boxes: Readonly<Record<string, Json>>; readonly noEscape?: boolean }
@@ -10,6 +10,7 @@ export type Command =
 	| { readonly kind: "keep"; readonly keys: readonly string[] }
 	| { readonly kind: "retry"; readonly keys: readonly string[] }
 	| { readonly kind: "answer"; readonly key: string; readonly value: Json }
+	| { readonly kind: "tell"; readonly keys: readonly string[]; readonly note: string; readonly value: Json }
 	| { readonly kind: "run" }
 	| { readonly kind: "stop"; readonly reason: string };
 
@@ -73,6 +74,15 @@ function judge(state: State, command: Command): { readonly actions: readonly Act
 		case "answer": {
 			if (state.items[command.key]?.phase.kind !== "raised") return refuse(`${command.key}: not an item that raised`);
 			return accept({ kind: "answered", key: command.key, value: command.value });
+		}
+		case "tell": {
+			const note = command.note.trim();
+			if (command.keys.length === 0) return refuse("name the items or boxes to tell");
+			if (note.length === 0) return refuse("`tell` needs a `note` saying what the value is and why the session gets it");
+			const found = addressees(state, command.keys);
+			if (found.refusals.length > 0) return refuse(...found.refusals);
+			const letter: Letter = { id: state.sent + 1, note, value: command.value };
+			return accept({ kind: "told", keys: found.keys, letter });
 		}
 		case "run": {
 			if (state.mode.kind === "running") return accept();
@@ -178,10 +188,14 @@ export class Store {
 		if (Object.keys(changed).length > 0) this.#dispatch({ kind: "observed", agents: changed });
 	}
 
-	submit(command: Command): Verdict {
+	apply(command: Command): { readonly accepted: boolean; readonly refusals: readonly string[] } {
 		const { actions, refusals } = judge(this.#state, command);
 		for (const action of actions) this.#dispatch(action);
-		return { accepted: refusals.length === 0, refusals, lines: this.changes() };
+		return { accepted: refusals.length === 0, refusals };
+	}
+
+	submit(command: Command): Verdict {
+		return { ...this.apply(command), lines: this.changes() };
 	}
 
 	submitAll(steps: readonly Step[]): Verdict {
@@ -242,6 +256,14 @@ export class Store {
 
 	settle(key: string, attempt: number, outcome: Outcome): void {
 		this.#dispatch({ kind: "settled", key, attempt, outcome });
+	}
+
+	delivered(key: string, session: string, ids: readonly number[]): void {
+		this.#dispatch({ kind: "delivered", key, session, ids });
+	}
+
+	requeue(key: string, letter: Letter): void {
+		this.#dispatch({ kind: "told", keys: [key], letter });
 	}
 
 	orphans(live: readonly Live[]): readonly Live[] {

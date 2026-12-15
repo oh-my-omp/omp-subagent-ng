@@ -43,6 +43,7 @@ import {
 	parseJson,
 	type Result,
 	shellWord,
+	textOf,
 } from "./defs.ts";
 import { DESCRIPTION, flowTopics, registerFlowTopics } from "./docs.ts";
 import { registerEvalGuard } from "./eval-guard.ts";
@@ -53,7 +54,7 @@ import { type FlowDetails, flowLabel, renderFlowCall, renderFlowResult } from ".
 import { type Allowed, allowedOf, briefOf, commandOutcome, interpret, yieldSchema } from "./session.ts";
 import { markSplittable, registerSplitTool, type SplitAnswer, type SplitAsk, serveSplits } from "./split.ts";
 import { renderSplitRequest, SPLIT_REQUEST, type SplitDecider, type SplitRequest, type SplitUi, type Verdict } from "./split-request.ts";
-import { definitionKey, type Earlier, type Item, modelKey, type Outcome, type Phase, partsOf } from "./state.ts";
+import { definitionKey, type Earlier, type Item, type Letter, modelKey, type Outcome, type Phase, partsOf } from "./state.ts";
 import { type Command, type Step, Store } from "./store.ts";
 
 const OPS = [
@@ -68,6 +69,7 @@ const OPS = [
 	"keep",
 	"retry",
 	"answer",
+	"tell",
 	"agree",
 	"disagree",
 ] as const;
@@ -77,7 +79,7 @@ const paramsSchema = z.object({
 	op: z
 		.enum(OPS)
 		.describe(
-			"What to do. `define`: add, replace or drop boxes. `supply`: give an outside input its value. `run`: start the flow or resume a stopped one. `execute`: `define`, `supply` every entry of `inputs`, then `run`, in one call that is applied whole or refused whole. `stop`: stop a running flow. `status`: report the whole state. `value`: read stored values. `retract`: remove items or inputs and what was computed from them. `keep`: let stale items stand. `retry`: let failed items fire again unchanged. `answer`: answer an item's raise. `agree`: approve the split a running session asks for; it yields and each part runs as an isolated fork of it. `disagree`: refuse that split; the session continues with your reason.",
+			"What to do. `define`: add, replace or drop boxes. `supply`: give an outside input its value. `run`: start the flow or resume a stopped one. `execute`: `define`, `supply` every entry of `inputs`, then `run`, in one call that is applied whole or refused whole. `stop`: stop a running flow. `status`: report the whole state. `value`: read stored values. `retract`: remove items or inputs and what was computed from them. `keep`: let stale items stand. `retry`: let failed items fire again unchanged. `answer`: answer an item's raise. `tell`: send a value with a `note` to the sessions of items as a one-time message: a running session gets it now, an item with no running session gets it when its next session starts. `agree`: approve the split a running session asks for; it yields and each part runs as an isolated fork of it. `disagree`: refuse that split; the session continues with your reason.",
 		),
 	boxes: z
 		.union([z.string(), z.record(z.string(), z.unknown())])
@@ -102,19 +104,25 @@ const paramsSchema = z.object({
 		.unknown()
 		.optional()
 		.describe(
-			'A JSON value, or a string holding JSON text: a string is always read as JSON text, so the string `#12` is written `"\\"#12\\""` and null `"null"`. Required by `supply` (the input\'s value) and by `answer` (the answer to the raise).',
+			'A JSON value, or a string holding JSON text: a string is always read as JSON text, so the string `#12` is written `"\\"#12\\""` and null `"null"`. Required by `supply` (the input\'s value), by `answer` (the answer to the raise) and by `tell` (the value the message carries).',
 		),
 	keys: z
 		.array(z.string())
 		.optional()
 		.describe(
-			"Keys as verdicts print them: an item (`scout`, `work#1`, `answer<work#1@1>`), and for `retract` and `value` also `input.<name>`; `value` takes a box name too. Required by `value`, `retract`, `keep` and `retry`; `answer`, `agree` and `disagree` take exactly one, the item whose session raised or asks to split.",
+			"Keys as verdicts print them: an item (`scout`, `work#1`, `answer<work#1@1>`), and for `retract` and `value` also `input.<name>`; `value` and `tell` take a box name too, `tell` meaning every item of the box with a session running or still to run. Required by `value`, `retract`, `keep`, `retry` and `tell`; `answer`, `agree` and `disagree` take exactly one, the item whose session raised or asks to split.",
 		),
 	reason: z
 		.string()
 		.optional()
 		.describe(
 			"With `stop`, optional: why the flow is stopped, recorded with the stop. With `disagree`, required: why the split is refused; the session that asked continues with it.",
+		),
+	note: z
+		.string()
+		.optional()
+		.describe(
+			"With `tell`, required: what the value is, where it comes from and why the session gets it; the session reads it above the value.",
 		),
 });
 type Params = z.infer<typeof paramsSchema>;
@@ -128,7 +136,7 @@ type Request =
 	| { readonly kind: "value"; readonly keys: readonly string[] }
 	| { readonly kind: "decide"; readonly key: string; readonly verdict: Verdict };
 
-type Field = "boxes" | "inputs" | "noEscape" | "name" | "value" | "keys" | "reason";
+type Field = "boxes" | "inputs" | "noEscape" | "name" | "value" | "keys" | "reason" | "note";
 
 const FIELDS: Record<Op, Partial<Record<Field, "required" | "optional">>> = {
 	define: { boxes: "required", noEscape: "optional" },
@@ -142,6 +150,7 @@ const FIELDS: Record<Op, Partial<Record<Field, "required" | "optional">>> = {
 	keep: { keys: "required" },
 	retry: { keys: "required" },
 	answer: { keys: "required", value: "required" },
+	tell: { keys: "required", value: "required", note: "required" },
 	agree: { keys: "required" },
 	disagree: { keys: "required", reason: "required" },
 };
@@ -151,7 +160,7 @@ export const requestOf = (raw: unknown): Result<Request> => parseRequest(paramsS
 function parseRequest(params: Params): Result<Request> {
 	const problems: string[] = [];
 	const allowed = FIELDS[params.op];
-	for (const field of ["boxes", "inputs", "noEscape", "name", "value", "keys", "reason"] as const) {
+	for (const field of ["boxes", "inputs", "noEscape", "name", "value", "keys", "reason", "note"] as const) {
 		if (params[field] !== undefined && allowed[field] === undefined) problems.push(`\`${field}\` does not belong to \`${params.op}\``);
 		if (params[field] === undefined && allowed[field] === "required") problems.push(`\`${params.op}\` needs \`${field}\``);
 	}
@@ -219,6 +228,9 @@ function parseRequest(params: Params): Result<Request> {
 		case "answer":
 			if (keys.length !== 1) problems.push("`answer` takes exactly one key");
 			request = command({ kind: "answer", key: keys[0] ?? "", value: json("value") ?? null });
+			break;
+		case "tell":
+			request = command({ kind: "tell", keys, note: params.note ?? "", value: json("value") ?? null });
 			break;
 		case "agree":
 			if (keys.length !== 1) problems.push("`agree` takes exactly one key");
@@ -509,6 +521,7 @@ async function spawnAndWait(
 	flow.store.spawned(firing.key, firing.attempt, session);
 	const live: Live = { key: firing.key, attempt: firing.attempt, box, allowed, split: { kind: "none" } };
 	flow.live.set(session, live);
+	await deliverMail(flow, postVia(parent), firing.key);
 	const cancel = (): void => {
 		manager.cancel(id);
 	};
@@ -540,6 +553,53 @@ async function spawnAndWait(
 		`the session yielded, but OMP did not get its changes into your checkout, which may be left half-updated (\`git status\`). OMP says: ${clip(refusal)} (history://${session})`,
 	);
 }
+
+export type Post = (session: string, content: string) => Promise<string | undefined>;
+
+export const letterText = (key: string, letter: Letter): string =>
+	[`Message #${letter.id} from the author of this flow to item \`${key}\`:`, letter.note, "", textOf(letter.value)].join("\n");
+
+export async function deliverMail(flow: Flow, post: Post, key?: string): Promise<string[]> {
+	const lines: string[] = [];
+	const sessions = [...flow.live.entries()].filter(([, live]) => key === undefined || live.key === key);
+	await Promise.all(
+		sessions.map(async ([session, live]) => {
+			const letters = flow.store.state.mail[live.key] ?? [];
+			if (letters.length === 0) return;
+			flow.store.delivered(
+				live.key,
+				session,
+				letters.map((letter) => letter.id),
+			);
+			for (const letter of letters) {
+				const problem = await post(session, letterText(live.key, letter));
+				if (problem === undefined) {
+					lines.push(`told ${live.key}: message #${letter.id} delivered to session ${session}`);
+					continue;
+				}
+				flow.store.requeue(live.key, letter);
+				lines.push(
+					`told ${live.key}: message #${letter.id} did not reach session ${session} (${clip(problem)}); it waits for the item's next session`,
+				);
+			}
+		}),
+	);
+	return lines.sort();
+}
+
+const postVia =
+	(parent: AgentSession): Post =>
+	async (session, content) => {
+		const write = parent.getToolByName("write");
+		if (!write) return "the `write` tool is not registered in this session";
+		try {
+			const result = await write.execute(`flow-tell-${randomUUID()}`, { path: `agent://${session}`, content });
+			if (!result.isError) return undefined;
+			return result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n") || "the write was refused";
+		} catch (error) {
+			return errorText(error);
+		}
+	};
 
 function handBackFailure(resultText: string): string | undefined {
 	const open = resultText.lastIndexOf("<merge-summary>");
@@ -892,10 +952,11 @@ async function executeFlow(
 			case "command": {
 				const command = request.value.command;
 				if (command.kind === "run" && !parent.asyncJobManager) return refuse([noJobs]);
-				const verdict = store.submit(command);
-				if (!verdict.accepted) return refuse(verdict.refusals, verdict.lines);
+				const applied = store.apply(command);
+				if (!applied.accepted) return refuse(applied.refusals, store.changes());
+				const told = command.kind === "tell" ? await deliverMail(flow, postVia(parent)) : [];
 				pruneBoards(flow);
-				const lines = [...verdict.lines];
+				const lines = [...store.changes(), ...told];
 				if (command.kind === "run") lines.push(driven());
 				else flow.kick();
 				return reply(lines, { accepted: true, mode: store.state.mode.kind });

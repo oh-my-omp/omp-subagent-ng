@@ -10,6 +10,8 @@ export type Outcome =
 
 export type Earlier = { readonly session: string; readonly yielded: boolean };
 
+export type Letter = { readonly id: number; readonly note: string; readonly value: Json };
+
 export type Continuation =
 	| { readonly kind: "answer"; readonly answer: Json; readonly previous: Json }
 	| {
@@ -42,7 +44,9 @@ export type Action =
 			readonly inputs: Readonly<Record<string, Json>>;
 	  }
 	| { readonly kind: "spawned"; readonly key: string; readonly attempt: number; readonly session: string }
-	| { readonly kind: "settled"; readonly key: string; readonly attempt: number; readonly outcome: Outcome };
+	| { readonly kind: "settled"; readonly key: string; readonly attempt: number; readonly outcome: Outcome }
+	| { readonly kind: "told"; readonly keys: readonly string[]; readonly letter: Letter }
+	| { readonly kind: "delivered"; readonly key: string; readonly session: string; readonly ids: readonly number[] };
 
 export type Phase =
 	| { readonly kind: "running" }
@@ -90,9 +94,21 @@ export type State = {
 	readonly items: Readonly<Record<string, Item>>;
 	readonly mode: Mode;
 	readonly noEscape: boolean;
+	readonly mail: Readonly<Record<string, readonly Letter[]>>;
+	readonly sent: number;
 };
 
-export const EMPTY: State = { raw: {}, boxes: {}, inputs: {}, agents: {}, items: {}, mode: { kind: "idle" }, noEscape: false };
+export const EMPTY: State = {
+	raw: {},
+	boxes: {},
+	inputs: {},
+	agents: {},
+	items: {},
+	mode: { kind: "idle" },
+	noEscape: false,
+	mail: {},
+	sent: 0,
+};
 
 const TRANSIENT: Record<string, true> = { session: true, timeout: true, protocol: true, schema: true };
 
@@ -385,6 +401,15 @@ export function reduce(state: State, action: Action): State {
 			const item = state.items[action.key];
 			if (!item || item.attempt !== action.attempt || item.phase.kind !== "running") return state;
 			return settle(state, item, action.outcome);
+		}
+		case "told": {
+			const mail = { ...state.mail };
+			for (const key of action.keys) mail[key] = [...(mail[key] ?? []), action.letter];
+			return { ...state, mail, sent: Math.max(state.sent, action.letter.id) };
+		}
+		case "delivered": {
+			const left = (state.mail[action.key] ?? []).filter((letter) => !action.ids.includes(letter.id));
+			return { ...state, mail: left.length > 0 ? { ...state.mail, [action.key]: left } : without(state.mail, [action.key]) };
 		}
 		default: {
 			const unreachable: never = action;

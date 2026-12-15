@@ -23,6 +23,11 @@ class Fields {
 		const value = this.data[key];
 		return value === undefined ? this.#miss(null) : value;
 	}
+	counts(key: string): number[] {
+		const value = this.data[key];
+		if (value === undefined || !isArray(value)) return this.#miss([]);
+		return value.map((entry) => (typeof entry === "number" ? entry : this.#miss(0)));
+	}
 	texts(key: string): string[] {
 		const value = this.data[key];
 		if (value === undefined || !isArray(value)) return this.#miss([]);
@@ -165,6 +170,19 @@ export function actionOf(data: Json): Action | undefined {
 			action = { kind: "settled", key: fields.text("key"), attempt: fields.count("attempt"), outcome };
 			break;
 		}
+		case "told": {
+			const letter = new Fields(fields.object("letter"));
+			action = {
+				kind: "told",
+				keys: fields.texts("keys"),
+				letter: { id: letter.count("id"), note: letter.text("note"), value: letter.json("value") },
+			};
+			if (letter.failed) return undefined;
+			break;
+		}
+		case "delivered":
+			action = { kind: "delivered", key: fields.text("key"), session: fields.text("session"), ids: fields.counts("ids") };
+			break;
 		default:
 			return undefined;
 	}
