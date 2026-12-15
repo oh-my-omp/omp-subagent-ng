@@ -3,7 +3,8 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { loadSessionFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { readReplicaFile, replicaFilePath } from "../extensions/fork-task/replica-file.ts";
+import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
+import { readReplicaFile } from "../extensions/fork-task/replica-file.ts";
 import { assistantToolCall } from "./extension-harness.ts";
 import {
 	type ForkHost,

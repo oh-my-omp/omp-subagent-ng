@@ -63,7 +63,7 @@ export const paramsSchema = z.object({
 			"What every part of the work must read before its own part (files, docs, specs) and roughly how much. Omit when the parts share nothing.",
 		),
 	verify: text().describe(
-		"How a result can be checked by running something (tests, commands, a reproduction, a real session), or `none` when only reading can judge it.",
+		'How a result can be checked by running something (tests, commands, a reproduction, a real session), or `none` when only reading can judge it. With `changes: "files"`, name a command that runs in this checkout (`help://subagent_swarm/brief`).',
 	),
 	changes: z.enum(CHANGES).describe("`none`: read-only work. `files`: the work edits files in the checkout."),
 	paths: z
@@ -99,6 +99,21 @@ const CHANGE: Readonly<Record<Changes, string>> = {
 
 const section = (title: string, body: string): string => `# ${title}\n${body}`;
 
+const HAND_BACK_TITLE = "Hand-back condition";
+
+export const HAND_BACK_HEADING = `# ${HAND_BACK_TITLE}`;
+
+export function handBackGated(brief: Brief): boolean {
+	return brief.changes === "files" && !/^none\b/i.test(brief.verify.trim());
+}
+
+export function assignmentGated(assignment: string): boolean {
+	return assignment.split("\n").some((line) => line.trimEnd() === HAND_BACK_HEADING);
+}
+
+const HAND_BACK_BODY =
+	"Your final `yield` is refused until a `flow` command box has exited 0 on the checkout exactly as it stands at that `yield`. Run the Verification above as a command box after the last change has landed in the checkout; any later change, by a child, a hand-back or the command itself, voids that pass and needs a new run. When the verification cannot run here at all, end with `yield` `error` naming the blocker and the command that failed.";
+
 export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): string {
 	const sections = [
 		section("Goal", brief.goal),
@@ -120,6 +135,7 @@ export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): st
 		...(brief.shared === undefined ? [] : [section("Shared reading", brief.shared)]),
 		section("Verification", brief.verify),
 		section("Changes", CHANGE[brief.changes]),
+		...(handBackGated(brief) ? [section(HAND_BACK_TITLE, HAND_BACK_BODY)] : []),
 		...(brief.paths === undefined || brief.changes !== "files"
 			? []
 			: [section("Leased paths — only this swarm edits them while it runs", brief.paths.map((leased) => `- ${leased}`).join("\n"))]),

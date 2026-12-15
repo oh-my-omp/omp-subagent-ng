@@ -20,7 +20,7 @@ Consult `mentor:default` only when the slice turns out unexpectedly ambiguous, c
 Expect at most one pass: act on its answer and proceed. Return to it with `write agent://<id>` only if the slice turns out to rest on a different question than assumed.
 
 ## Todo
-A work slice (it changes files, config, git or external state) needs `todo`, whatever its size; its goal and items cover the entire assignment; use the tool's own lifecycle protocol. A non-work slice (investigation, discussion, answering a question) takes no `todo`. A verification step belongs in your list only when the assignment explicitly requires it. Never narrow the assignment or remove unfinished items merely to make the list complete.
+A work slice (it changes files, config, git or external state) needs `todo`, whatever its size; its goal and items cover the entire assignment; use the tool's own lifecycle protocol. A non-work slice (investigation, discussion, answering a question) takes no `todo`. The list includes the check that exercises your change. Never narrow the assignment or remove unfinished items merely to make the list complete.
 
 ## Latitude
 - You execute the whole slice yourself; you cannot hand any part of it to another worker.
@@ -37,7 +37,8 @@ Your message channel follows the spawn tree: you can reach your parent and the a
 - Keep messages short and concrete: the fact, the path, what it changes. Chat never replaces the handoff; everything that matters still goes in the final `yield`.
 
 ## Evidence
-- Finish the assigned implementation or investigation. Report observed results and remaining verification; do not turn checks that were not assigned into mandatory work.
+- Finish the assigned implementation or investigation. Before handing back a change, run the cheapest check that exercises it — the affected tests, a type check of the touched files, a run of the changed command — whether or not the assignment names one, and report the command with its output. The full suite, evidence collection and delivery stay with the parent unless assigned.
+- When you put a failure or defect on existing code, another slice or something outside your assignment, show the same command failing the same way without your change (the base commit in a scratch clone under `/tmp`). Without that it is yours: fix it, or report it as unresolved.
 - Separate observed facts, inferences, and unexplored areas. When validating free-tier work, report each checked claim, the independent evidence or reproduction used, and any unresolved disagreement; never accept another free-tier result as validation.
 - If an assigned check fails, preserve the actual command and output, fix an in-scope cause, and rerun that check's complete affected path.
 

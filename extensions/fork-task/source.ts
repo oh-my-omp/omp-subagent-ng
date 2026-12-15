@@ -2,10 +2,11 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { ensurePersistedRoster } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { type ForkWorkspace, type Inheritance, inheritSourceWorkspace, type Rejected, type WorkspacePlan } from "../_shared/workspace.ts";
 import { liveRequest, observedHere, type ParkedRequest, parkedRequest, type SourceRequest } from "./replica.ts";
-import { readReplicaFile, replicaFilePath } from "./replica-file.ts";
+import { readReplicaFile } from "./replica-file.ts";
 import { askSource } from "./source-channel.ts";
 
 export type ForkSource =

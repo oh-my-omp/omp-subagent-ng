@@ -22,6 +22,7 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { createDispatchJudge, type DispatchAsk, type DispatchJudge, extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
+import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { checkSharedWriters, type IsolationCandidate, settleSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
@@ -38,7 +39,7 @@ import {
 import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
-import { readReplicaFile, replicaFilePath, writeReplicaFile } from "./replica-file.ts";
+import { readReplicaFile, writeReplicaFile } from "./replica-file.ts";
 import { type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
 import { type ForkSource, placeWorkspace, resolveSource, resolveSourceAgent } from "./source.ts";

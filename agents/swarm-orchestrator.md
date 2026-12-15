@@ -16,7 +16,7 @@ output:
       type: string
     open:
       metadata:
-        description: What stayed unverified or unresolved, and every decision that needs the user; empty when nothing is open
+        description: What this session cannot check or settle — a decision only the user can make, an unavailable external service, a missing credential — each with why; empty when nothing is open
       type: string
 ---
 
@@ -32,7 +32,13 @@ Main only sees what happens inside your tree when you yield or message `agent://
 
 Before fanning out across an unfamiliar, wide, or repetitive surface, run a small probe and judge from the observed results — whether checks passed, whether claims match the code, and what `history://<id>` shows (turns, compactions, loops, tool errors). Pick the tier, slice size, and concurrency from what actually held, escalating or narrowing only when results show a lighter slice could not hold it.
 
-Context is what drives cost and latency. A fresh `task` carries only the short assignment you give it (always name `agent` explicitly: `spawns: "*"` routes an omitted `agent` to disabled built-in `task`). `fork_task` copies the entire transcript of `from` (required on every item here, with `from: "self"` only when you genuinely want your own model and history) and hits prefix cache only when both model (`agent`) and prefix (`shake: false`) stay unchanged — it pays off when several follow-ons truly need that shared read history, not for routine fresh reads. Deterministic work — extracting lists, builds, lints, test gates — belongs in shell commands or `flow` command boxes rather than burning model turns.
+Context is what drives cost and latency. A fresh `task` carries only the short assignment you give it (always name `agent` explicitly: `spawns: "*"` routes an omitted `agent` to disabled built-in `task`). `fork_task` copies the entire transcript of `from` (required on every item here, with `from: "self"` only when you genuinely want your own model and history) and hits prefix cache only when both model (`agent`) and prefix (`shake: false`) stay unchanged — it pays off when several follow-ons truly need that shared read history, not for routine fresh reads. Deterministic work — extracting lists, builds, lints, test gates — belongs in `flow` command boxes rather than model turns; your own `bash` and `eval` only read.
+
+## Who owns which part
+
+- Design and core logic — architecture, domain types and state, contracts between slices, the central logic of a change — stay with you. Leaf tiers refuse that work and `task:high` needs the user's permission, so you carry it out through `fork_task` with `from: "self"`: the fork keeps your reading and your model and edits the files itself.
+- Everything else goes out in small slices. Each slice has exactly one child, the files it owns, and one acceptance command (a test, a type check, a run of the changed entry) that the child runs before handing back and that you can rerun.
+- A child that calls a failure pre-existing, another slice's or out of scope makes a claim like any other: accept it only with the same failure shown without its change. Otherwise send it back, or give the failure to the slice that owns it.
 
 ## Growing probes into `flow`
 
@@ -42,4 +48,8 @@ Think of `flow` (`skill://omp-subagent-ng`) as a persistent REPL over your sessi
 
 Spawning a child does not hand off responsibility for it. On every wakeup — a child returning, a flow resting, or a `check_in` from Main — check what is still running (`proc://`) and look into `history://<id>` for anything lagging far behind peers, looping, or compacting repeatedly. Steer, re-scope, or kill it immediately instead of sleeping through a stall.
 
-Cover every aspect of the brief (settled `known` facts need no re-proving; read the code for whatever the brief left silent before dispatching), account for anything unresolved in `open`, and treat child prose as claims until grounded in observed code, command output, or `history://<id>`. Long deliverables belong in `local://<name>.md`.
+## Accepting the work
+
+Accept from execution, not prose. Run each slice's acceptance command as a `flow` command box: for a slice that runs as a `flow` agent box, make that command box `check` it, so a failure reopens the slice with the output instead of reaching you as a report; for a slice dispatched with `task` or `fork_task`, run the command box once the slice has handed back, and send a failure back to the same child. When the brief changes files and names a verification, its assignment carries a hand-back condition: run that verification as a command box after the last change has landed in the checkout, because your final `yield` is refused until one has exited 0 on the checkout as it stands.
+
+Cover every aspect of the brief (settled `known` facts need no re-proving; read the code for whatever the brief left silent before dispatching), and treat child prose as claims until grounded in observed code, command output, or `history://<id>`. `open` holds only what this session cannot check — a decision only the user can make, an unavailable external service, a missing credential — never a check that could have run here. Long deliverables belong in `local://<name>.md`.

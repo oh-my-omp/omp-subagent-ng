@@ -27,8 +27,10 @@ import { Shell } from "@oh-my-pi/pi-natives";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { type AgentRow, type AgentStatus, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { type Checkout, checkoutOf, recordPassingCheck } from "../_shared/checkout-checks.ts";
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
+import { isOrchestratorRef } from "../_shared/orchestrator.ts";
 import { headerCwd, type Inheritance, inheritSourceWorkspace, writeOverlay, writePrepare } from "../_shared/workspace.ts";
 import {
 	type AgentBox,
@@ -549,20 +551,39 @@ function handBackFailure(resultText: string): string | undefined {
 	return plain.replace(/<\/?system-notification>/g, "").trim();
 }
 
-async function runCommand(parent: AgentSession, box: CommandBox, firing: Firing, signal: AbortSignal): Promise<Outcome> {
+async function orchestratorCheckout(rt: Runtime, parent: AgentSession, cwd: string): Promise<Checkout | undefined> {
+	const id = parent.getAgentId();
+	const ref = id === undefined ? undefined : AgentRegistry.global().get(id);
+	if (ref === undefined || !isOrchestratorRef(ref)) return undefined;
+	try {
+		return await checkoutOf(cwd);
+	} catch (error) {
+		rt.pi.logger.warn("flow: reading the checkout a command box checks failed", { error: errorText(error) });
+		return undefined;
+	}
+}
+
+async function runCommand(rt: Runtime, parent: AgentSession, box: CommandBox, firing: Firing, signal: AbortSignal): Promise<Outcome> {
+	const command = fill(box.command, firing.inputs, shellWord);
+	const cwd = parent.sessionManager.getCwd();
+	const checkout = await orchestratorCheckout(rt, parent, cwd);
 	let output = "";
-	const result = await new Shell().run(
-		{ command: fill(box.command, firing.inputs, shellWord), cwd: parent.sessionManager.getCwd(), signal },
-		(error, chunk) => {
-			if (error === null) output += chunk;
-		},
-	);
-	return commandOutcome(box, {
+	const result = await new Shell().run({ command, cwd, signal }, (error, chunk) => {
+		if (error === null) output += chunk;
+	});
+	const outcome = commandOutcome(box, {
 		exitCode: result.exitCode ?? undefined,
 		timedOut: result.timedOut,
 		cancelled: result.cancelled,
 		output,
 	});
+	const sessionFile = parent.sessionManager.getSessionFile();
+	if (checkout !== undefined && outcome.kind === "done" && sessionFile) {
+		await recordPassingCheck(sessionFile, { box: firing.box, command, checkout }).catch((error: unknown) =>
+			rt.pi.logger.warn("flow: recording a passing command box failed", { error: errorText(error) }),
+		);
+	}
+	return outcome;
 }
 
 function withBoard(flow: Flow, box: AgentBox, firing: Firing): Firing {
@@ -609,7 +630,7 @@ async function fire(rt: Runtime, parent: AgentSession, flow: Flow, firing: Firin
 		const box = flow.store.state.boxes[firing.box];
 		if (!box) outcome = { kind: "cancelled" };
 		else if (box.kind === "agent") outcome = await runAgent(rt, parent, flow, box, withBoard(flow, box, firing), abort.signal);
-		else outcome = await runCommand(parent, box, firing, abort.signal);
+		else outcome = await runCommand(rt, parent, box, firing, abort.signal);
 	} catch (error) {
 		rt.pi.logger.warn("flow: a firing threw", { key: firing.key, error: errorText(error) });
 		outcome = failed("host", errorText(error));

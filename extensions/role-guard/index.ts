@@ -11,8 +11,8 @@ import { cfgTaskAgentModelOverrides } from "@oh-my-pi/pi-coding-agent/task/setti
 import { strictToolsOf } from "../_shared/agent-definition.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
+import { readReplicaSourceAgent, replicaFilePath } from "../_shared/fork-replica.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
-import { readReplicaFile, replicaFilePath } from "../fork-task/replica-file.ts";
 
 export const READONLY_AGENT = "task:readonly";
 
@@ -63,9 +63,9 @@ async function resolveStrictPolicy(
 	if (agentName === FORK_AGENT) {
 		const sessionFile = ctx.sessionManager.getSessionFile();
 		if (sessionFile === undefined) return undefined;
-		const replica = await readReplicaFile(replicaFilePath(sessionFile)).catch(() => undefined);
-		if (replica?.sourceAgent === undefined) return undefined;
-		agentName = replica.sourceAgent;
+		const sourceAgent = await readReplicaSourceAgent(replicaFilePath(sessionFile)).catch(() => undefined);
+		if (sourceAgent === undefined) return undefined;
+		agentName = sourceAgent;
 	}
 	const declared = await strictToolsOf(session, cwd, agentName);
 	return declared === undefined ? undefined : { agentName, declared };

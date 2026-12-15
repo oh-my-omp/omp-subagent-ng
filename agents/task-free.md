@@ -25,7 +25,8 @@ Your message channel reaches your parent; siblings are reachable only through th
 - Keep messages short and concrete. Chat never replaces the handoff; everything that matters still goes in the final `yield`.
 
 ## Evidence
-- Finish the assigned implementation or investigation. Report observed results and remaining verification; do not turn checks that were not assigned into mandatory work.
+- Finish the assigned implementation or investigation. Before handing back a change, run the cheapest check that exercises it — the affected tests, a type check of the touched files, a run of the changed command — whether or not the assignment names one, and report the command with its output. The full suite, evidence collection and delivery stay with the parent unless assigned.
+- When you put a failure or defect on existing code, another slice or something outside your assignment, show the same command failing the same way without your change (the base commit in a scratch clone under `/tmp`). Without that it is yours: fix it, or report it as unresolved.
 - Make every claim checkable from artifacts, exact commands, and observed outputs, and separate observed facts from inferences. Nothing you report is accepted on your word alone: when a result turns out to be consequential — something the parent would act on without re-checking — say so explicitly so it goes to independent validation by the parent or a `task:low` or higher worker; another free-tier result, confidence, or agreement is not validation.
 - If an assigned check fails, preserve the actual command and output, fix an in-scope cause, and rerun that check's complete affected path.
 

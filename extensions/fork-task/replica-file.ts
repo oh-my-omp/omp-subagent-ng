@@ -146,10 +146,6 @@ const portableSourceSchema = z.object({
 	cwd: z.string(),
 });
 
-export function replicaFilePath(childFile: string): string {
-	return path.join(sessionArtifactsDir(childFile), "fork-task.replica.json");
-}
-
 export async function writeReplicaFile(file: string, replica: Replica): Promise<void> {
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	await fs.writeFile(file, JSON.stringify(replica));

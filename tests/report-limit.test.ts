@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -210,6 +210,7 @@ describe("fork_task dispatch rules", () => {
 			settings: Settings.isolated({ "task.maxRecursionDepth": 2 }),
 			asyncJobManager: new AsyncJobManager({}),
 			sessionManager,
+			additionalExtensionPaths: [resolve(import.meta.dir, "..")],
 		});
 		session.getToolByName = (name) => (name === "task" ? TASK_TOOL : undefined);
 
