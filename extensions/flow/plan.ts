@@ -32,6 +32,7 @@ export type Survey = {
 	readonly stale: readonly string[];
 	readonly illegal: readonly string[];
 	readonly ready: readonly Firing[];
+	readonly held: readonly Firing[];
 	readonly running: readonly string[];
 	readonly raised: readonly Raised[];
 	readonly needs: readonly string[];
@@ -409,6 +410,7 @@ export function survey(state: State): Survey {
 	};
 
 	const ready: Firing[] = [];
+	const held: Firing[] = [];
 	const raised: Raised[] = [];
 	const waiting: string[] = [];
 	const unpaired: Unpaired[] = [];
@@ -493,7 +495,11 @@ export function survey(state: State): Survey {
 					}
 				}
 			}
-			if (!next || (box.limit !== undefined && inFlight >= box.limit)) continue;
+			if (!next) continue;
+			if (box.limit !== undefined && inFlight >= box.limit) {
+				held.push(next);
+				continue;
+			}
 			ready.push(next);
 			inFlight += 1;
 		}
@@ -513,6 +519,7 @@ export function survey(state: State): Survey {
 		stale: stale.sort(),
 		illegal: illegal.sort(),
 		ready,
+		held,
 		running: running.sort(),
 		raised,
 		needs: [...needs].sort(),

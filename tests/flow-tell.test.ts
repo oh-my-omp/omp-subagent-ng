@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Json } from "../extensions/flow/defs.ts";
 import type { Command, Store } from "../extensions/flow/store.ts";
-import { done, expectOpenedStoresFold, GATE, open, SCOUT, WORK } from "./flow-harness.ts";
+import { done, expectOpenedStoresFold, GATE, OUT, open, SCOUT, WORK } from "./flow-harness.ts";
 
 afterEach(expectOpenedStoresFold);
 
