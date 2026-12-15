@@ -174,7 +174,9 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 	};
 }
 
-type SessionOptions = Partial<Pick<ConstructorParameters<typeof AgentSession>[0], "asyncJobManager" | "sessionManager" | "settings">>;
+type SessionOptions = Partial<
+	Pick<ConstructorParameters<typeof AgentSession>[0], "agentId" | "asyncJobManager" | "sessionManager" | "settings">
+>;
 
 export type HostSessions = {
 	readonly modelRegistry: ModelRegistry;
@@ -195,6 +197,7 @@ export function hostSessions(): HostSessions {
 				settings: options.settings ?? Settings.isolated(),
 				sessionManager: options.sessionManager ?? SessionManager.inMemory(process.cwd()),
 				modelRegistry,
+				agentId: options.agentId,
 				asyncJobManager: options.asyncJobManager,
 			});
 			sessions.push(session);

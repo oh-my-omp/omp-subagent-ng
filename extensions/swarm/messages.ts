@@ -18,7 +18,7 @@ export const swarmMessageParamsSchema = z.object({
 	kind: z
 		.enum(MESSAGE_KINDS)
 		.describe(
-			"`answer`: answer a product/scope/trade-off question the orchestrator asked. `scope_change`: pass a user-driven change to goal, scope, acceptance or constraints. `fact`: share a newly verified external fact with its source. `check_in`: wake the running orchestrator to inspect live children/flow, intervene on stragglers, and report status. `wrap_up`: tell the orchestrator to stop waiting on remaining slow/non-essential work, close out running children, and yield with verified results and open gaps; a swarm that changes files first runs its verification as a `flow` command box on the checkout as it stands. `stop`: cancel the running orchestrator immediately.",
+			"`answer`: answer a product/scope/trade-off question the orchestrator asked. `scope_change`: pass a user-driven change to goal, scope, acceptance or constraints. `fact`: share a newly verified external fact with its source. `check_in`: wake the running orchestrator to inspect live children/flow, intervene on stragglers, and report status. `wrap_up`: tell the orchestrator to stop waiting on remaining slow/non-essential work, close out running children, and yield with what it established, naming the aspects it did not reach; a swarm that changes files first runs its verification as a `flow` command box on the checkout as it stands. `stop`: cancel the running orchestrator immediately.",
 		),
 	content: text().describe(
 		"The typed payload: the user's decision for `answer`, what changed for `scope_change`, the verified fact for `fact`, the status question or stall concern for `check_in`, the wrap-up scope/reason for `wrap_up`, or the cancellation reason for `stop`. Never instruct the orchestrator to edit files directly or bypass subagent orchestration.",
@@ -109,7 +109,7 @@ const BOUNDARY_FOOTER = [
 ].join("\n");
 
 const WRAP_UP_OPEN =
-	"Action: stop waiting on remaining slow or non-essential children (`write proc://<id>/kill` if still running), record what stayed unverified in `open`, and `yield` now with the verified results you already have.";
+	"Action: stop waiting on remaining slow or non-essential children (`write proc://<id>/kill` if still running) and `yield` now with what the finished children established, grounded as usual; say in `result` which aspects this run did not reach.";
 
 const WRAP_UP_GATED =
 	"Action: stop waiting on remaining slow or non-essential children (`write proc://<id>/kill` if still running) and let no further change land in the checkout. Run the brief's Verification as a `flow` command box on the checkout as it stands, then `yield` once it has exited 0; the hand-back condition refuses a final `yield` before that. When it fails and the failure cannot be fixed now, end with `yield` `error` carrying the command and its output.";

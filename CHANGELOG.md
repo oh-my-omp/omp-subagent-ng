@@ -4,7 +4,7 @@
 
 ### Added
 
-- A swarm orchestrator whose brief changes files and names a verification cannot hand back until a `flow` command box of its own has exited 0 on the checkout exactly as it stands at its final `yield`: each passing command box is recorded with the git tree it ran on, a later change (untracked files included) voids it, and the assignment carries a `# Hand-back condition` section saying so. A `yield` with `error`, read-only briefs and `verify: "none"` are not held back
+- A swarm orchestrator whose brief changes files and names a verification cannot hand back until a `flow` command box of its own has exited 0 on the checkout exactly as it stands at its final `yield`: each passing command box is recorded with the git tree it ran on, a later change (untracked files included) voids it in a git checkout, and the assignment carries a `# Hand-back condition` section saying so. A `yield` with `error`, read-only briefs and `verify: "none"` are not held back
 
 ### Changed
 

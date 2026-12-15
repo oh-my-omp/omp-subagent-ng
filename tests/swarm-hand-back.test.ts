@@ -2,19 +2,28 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { checkoutOf, recordPassingCheck } from "../extensions/_shared/checkout-checks.ts";
 import { ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
+import flow from "../extensions/flow/index.ts";
 import { assignmentOf, paramsSchema } from "../extensions/swarm/brief.ts";
 import swarm from "../extensions/swarm/index.ts";
 import { formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { loadExtension } from "./extension-harness.ts";
+import { hostSessions, loadExtension } from "./extension-harness.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "swarm-hand-back-"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-afterEach(() => AgentRegistry.resetGlobalForTests());
+const sessions = hostSessions();
+afterAll(() => {
+	sessions.close();
+	rmSync(scratch, { recursive: true, force: true });
+});
+afterEach(async () => {
+	await sessions.disposeAll();
+	AgentRegistry.resetGlobalForTests();
+});
 
 const BRIEF = {
 	goal: "Round prices to cents",
@@ -45,14 +54,35 @@ function orchestratorSession(root: string, brief: Record<string, unknown>): Sess
 	return manager;
 }
 
-async function finalYield(manager: SessionManager, input: Record<string, unknown> = { data: { result: "done" } }) {
-	const loaded = await loadExtension(swarm, { cwd: manager.getCwd() });
-	const ctx = stubExtensionContext({
+const orchestratorContext = (manager: SessionManager) =>
+	stubExtensionContext({
 		agent: { kind: "sub", id: "Orch", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" },
 		cwd: manager.getCwd(),
 		sessionManager: manager,
 	});
-	return loaded.toolCall({ type: "tool_call", toolName: "yield", toolCallId: "y-1", input }, ctx);
+
+async function finalYield(manager: SessionManager, input: Record<string, unknown> = { data: { result: "done" } }) {
+	const loaded = await loadExtension(swarm, { cwd: manager.getCwd() });
+	return loaded.toolCall({ type: "tool_call", toolName: "yield", toolCallId: "y-1", input }, orchestratorContext(manager));
+}
+
+async function runCommandBox(manager: SessionManager, command: string): Promise<void> {
+	const jobs = new AsyncJobManager({});
+	const session = sessions.create({ agentId: "Orch", sessionManager: manager, asyncJobManager: jobs });
+	AgentRegistry.global().register({
+		id: "Orch",
+		displayName: ORCHESTRATOR_AGENT,
+		kind: "sub",
+		parentId: "Main",
+		status: "running",
+		session,
+	});
+	const loaded = await loadExtension(flow, { cwd: manager.getCwd() });
+	const result = await loaded
+		.tool("flow")
+		.execute("f-1", { op: "execute", boxes: { gate: { command } } }, undefined, undefined, orchestratorContext(manager));
+	expect(result.isError).not.toBe(true);
+	await Promise.all(jobs.getAllJobs().map((job) => job.promise));
 }
 
 async function recordPass(manager: SessionManager): Promise<void> {
@@ -123,13 +153,33 @@ describe("hand-back condition in the assignment", () => {
 	});
 });
 
-describe("wrap_up for a gated orchestrator", () => {
-	test("asks for the command box run instead of handing back unverified work in open", () => {
+describe("a command box the orchestrator's flow runs", () => {
+	test("a passing box releases the final yield on the checkout it ran on, and a later edit holds it again", async () => {
+		const root = repo();
+		const manager = orchestratorSession(root, BRIEF);
+		await runCommandBox(manager, "test -f price.ts");
+		expect((await finalYield(manager))?.block).toBeUndefined();
+		writeFileSync(join(root, "price.ts"), "export const cents = (x: number) => Math.round(x);\n");
+		const outcome = await finalYield(manager);
+		expect(outcome?.block).toBe(true);
+		expect(outcome?.reason).toContain("(`gate`: `test -f price.ts`)");
+	});
+
+	test("a failing box releases nothing", async () => {
+		const manager = orchestratorSession(repo(), BRIEF);
+		await runCommandBox(manager, "test -f missing.ts");
+		const outcome = await finalYield(manager);
+		expect(outcome?.block).toBe(true);
+		expect(outcome?.reason).toContain("no `flow` command box has exited 0");
+	});
+});
+
+describe("wrap_up", () => {
+	test("a gated orchestrator is asked for the command box run, and no orchestrator is told to park unverified work in open", () => {
 		const parsed = parseSwarmMessage({ to: "Orch", kind: "wrap_up", content: "enough" });
 		if (parsed.kind !== "ok" || parsed.message.kind !== "wrap_up") throw new Error("wrap_up did not parse");
 		const gated = formatTypedMessageEnvelope(parsed.message, true);
 		expect(gated).toContain("Run the brief's Verification as a `flow` command box on the checkout as it stands");
-		expect(gated).not.toContain("record what stayed unverified in `open`");
-		expect(formatTypedMessageEnvelope(parsed.message, false)).toContain("record what stayed unverified in `open`");
+		for (const envelope of [gated, formatTypedMessageEnvelope(parsed.message, false)]) expect(envelope).not.toContain("`open`");
 	});
 });
