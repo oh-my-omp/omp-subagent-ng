@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Replica } from "../extensions/fork-task/replica.ts";
 import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
+import type { Replica } from "../extensions/fork-task/replica.ts";
 import { parsePortableSource, readReplicaFile, writeReplicaFile } from "../extensions/fork-task/replica-file.ts";
 
 let dir: string;

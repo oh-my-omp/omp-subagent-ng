@@ -11,8 +11,8 @@ import { cfgTaskAgentModelOverrides } from "@oh-my-pi/pi-coding-agent/task/setti
 import { strictToolsOf } from "../_shared/agent-definition.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
-import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { readReplicaSourceAgent, replicaFilePath } from "../_shared/fork-replica.ts";
+import { FORK_AGENT } from "../_shared/orchestrator.ts";
 
 export const READONLY_AGENT = "task:readonly";
 
