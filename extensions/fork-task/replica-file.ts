@@ -126,6 +126,7 @@ const portableSchema = z.object({
 	contextFiles: contextFilesSchema,
 	cwd: z.string(),
 	sourceModel: z.string(),
+	sourceAgent: z.string().optional(),
 	replay: replaySchema,
 	inheritReasoning: z.boolean(),
 });
@@ -157,9 +158,10 @@ export async function writeReplicaFile(file: string, replica: Replica): Promise<
 export async function readReplicaFile(file: string): Promise<Replica | undefined> {
 	const text = await readOptional(file);
 	if (text === undefined) return undefined;
-	const { request, replay, ...rest } = portableSchema.parse(JSON.parse(text));
+	const { request, replay, sourceAgent, ...rest } = portableSchema.parse(JSON.parse(text));
 	return {
 		...rest,
+		...(sourceAgent !== undefined ? { sourceAgent } : {}),
 		request: parseRequest(request),
 		replay: replay.kind === "prefix" ? { kind: "prefix", response: replay.response, notice: replay.notice } : replay,
 	};

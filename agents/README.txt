@@ -189,4 +189,7 @@ tool outside `tools` and `yield`, and every `lsp` action that is not a read
 `discuss-divergent` declare it. The shared-writer isolation gate counts a role as a
 reader when its tools are all read-only, when it declares `readOnly: true`
 (`reviewer.md`, which keeps `bash` for inspection), or when it declares
-`strictTools: true` with only read-only tools and `lsp`.
+`strictTools: true` with only read-only tools and `lsp`. `fork_task` records the
+source agent's name (`sourceAgent`) on the fork replica so `fork:self` children
+inherit both `strictTools: true` enforcement and the shared-writer isolation
+gate's read-only check from the source agent.

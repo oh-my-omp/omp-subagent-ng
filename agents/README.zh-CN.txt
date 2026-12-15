@@ -167,4 +167,5 @@ frontmatter 键，所以加这个键是安全的。与第 14 条相同，只有 
 `task-readonly`、`mentor-default`、`discuss-steady`、`discuss-divergent` 声明了它。
 共享写入者隔离闸门把以下角色算作读者：工具全是只读工具的、声明 `readOnly: true` 的
 （`reviewer.md`，它保留 `bash` 用于查看），以及声明 `strictTools: true` 且只有只读工具与
-`lsp` 的。
+`lsp` 的。`fork_task` 会在副本上记录来源 agent 名称（`sourceAgent`），因此 `fork:self`
+子代同样继承来源 agent 的 `strictTools: true` 约束与共享写入者隔离闸门的只读判定。

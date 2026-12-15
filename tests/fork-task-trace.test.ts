@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
+import { readReplicaFile, replicaFilePath } from "../extensions/fork-task/replica-file.ts";
 import {
 	type ForkHost,
 	forkHost,
@@ -253,6 +254,35 @@ describe("fork_task trace invariants", () => {
 			const siblings = [alpha, beta, gamma].map((original) => (original.name === sibling.name ? sibling : original));
 			expect(siblingViolations(siblings).map((violation) => violation.at)).toEqual([at]);
 		}
+	});
+
+	test('from: "self" replicates the caller prefix and records sourceAgent in the replica file', async () => {
+		const selfForkInput = {
+			context: "self trace",
+			tasks: [{ name: "SelfChild", from: "self", task: "inspect self", workspace: "shared" }],
+		};
+		const selfScript = (request: WireRequest): Reply => {
+			if (lastMessageMentions(request, "FORK-SELF")) return { kind: "call", id: FORK_CALL, name: "fork_task", input: selfForkInput };
+			if (lastMessageIsToolResult(request)) return { kind: "text", text: "parent done" };
+			if (lastMessageMentions(request, "TURN-ONE")) return { kind: "text", text: "ack TURN-ONE" };
+			return { kind: "text", text: "child done" };
+		};
+		const host = await forkHost(selfScript);
+		hosts.push(host);
+		const parent = await host.parent([parentRequestShaping]);
+		await parent.session.prompt("TURN-ONE");
+		await parent.session.prompt("FORK-SELF");
+		const forkRequest = requestAt(host, 1);
+		const parentNext = requestAt(host, 2);
+		const inherited = forkRequest.messages.length + 1;
+		expect(toolOutcome(parent.session.agent.state.messages, FORK_CALL)).toEqual({ isError: false, text: "dispatched" });
+		expect(host.spawned).toEqual(["SelfChild"]);
+		const replica = await readReplicaFile(replicaFilePath(path.join(host.artifactsDir(), "SelfChild.jsonl")));
+		expect(replica?.sourceAgent).toBe("main");
+		const childRequest = await firstChildRequest(host, "SelfChild");
+		expect(wirePrefixViolations(parentNext, inherited, childRequest)).toEqual([]);
+		expect(JSON.stringify(childRequest.messages.slice(inherited))).toContain("assignment for SelfChild");
+		expect(host.errors).toEqual([]);
 	});
 });
 

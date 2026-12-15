@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
@@ -461,6 +461,25 @@ describe("typed swarm_message", () => {
 			expect(env).toContain("<orchestrator-boundary>");
 			expect(env).toContain("Source: curl output");
 		}
+
+		const checkIn = parseSwarmMessage({ to: "Orch", kind: "check_in", content: "RunnerSignals has been silent for 25m" });
+		expect(checkIn.kind).toBe("ok");
+		if (checkIn.kind === "ok" && checkIn.message.kind === "check_in") {
+			const env = formatTypedMessageEnvelope(checkIn.message);
+			expect(env).toContain('<swarm-message kind="check_in" from="Main">');
+			expect(env).toContain("Check-in: RunnerSignals has been silent for 25m");
+			expect(env).toContain("proc://");
+			expect(env).toContain("agent://parent");
+		}
+
+		const wrapUp = parseSwarmMessage({ to: "Orch", kind: "wrap_up", content: "B1 is already confirmed FAIL; yield now" });
+		expect(wrapUp.kind).toBe("ok");
+		if (wrapUp.kind === "ok" && wrapUp.message.kind === "wrap_up") {
+			const env = formatTypedMessageEnvelope(wrapUp.message);
+			expect(env).toContain('<swarm-message kind="wrap_up" from="Main">');
+			expect(env).toContain("Wrap-up: B1 is already confirmed FAIL; yield now");
+			expect(env).toContain("write proc://<id>/kill");
+		}
 	});
 
 	test("refuses finished orchestrators and cancels cleanly on stop", async () => {
@@ -516,6 +535,44 @@ describe("typed swarm_message", () => {
 			expect(resOk.isError).not.toBe(true);
 			expect(sent[0]?.to).toBe("OrchLive");
 			expect(sent[0]?.message).toContain('<swarm-message kind="answer" from="Main">');
+
+			const resCheckIn = await executeSwarmMessage(
+				briefs,
+				inFlight,
+				"call-checkin",
+				{ to: "OrchLive", kind: "check_in", content: "Check stragglers" },
+				undefined,
+				undefined,
+				ctx,
+				{
+					registry,
+					send: async (to, content) => {
+						sent.push({ to, message: content });
+						return { content: [{ type: "text", text: "ok" }] };
+					},
+				},
+			);
+			expect(resCheckIn.isError).not.toBe(true);
+			expect(sent[1]?.message).toContain('<swarm-message kind="check_in" from="Main">');
+
+			const resWrapUp = await executeSwarmMessage(
+				briefs,
+				inFlight,
+				"call-wrapup",
+				{ to: "OrchLive", kind: "wrap_up", content: "Yield verified results now" },
+				undefined,
+				undefined,
+				ctx,
+				{
+					registry,
+					send: async (to, content) => {
+						sent.push({ to, message: content });
+						return { content: [{ type: "text", text: "ok" }] };
+					},
+				},
+			);
+			expect(resWrapUp.isError).not.toBe(true);
+			expect(sent[2]?.message).toContain('<swarm-message kind="wrap_up" from="Main">');
 
 			const resStop = await executeSwarmMessage(
 				briefs,
@@ -624,6 +681,62 @@ describe("hard boundaries", () => {
 		}
 		for (const tool of ["edit", "ast_edit", "write", "bash"]) {
 			expect(evaluateToolCallBoundary(tool, { path: "src/a.ts", command: "bun test" }, fork("Orch"), false, reg).kind).toBe("allow");
+		}
+	});
+
+	test("orchestrator fork_task requires explicit from on every item so it cannot silently clone itself", () => {
+		const reg = registryWith([]);
+		const omitted = checkOrchestratorToolCall(
+			"fork_task",
+			{
+				context: "review",
+				tasks: [{ name: "SliceA", task: "check A" }, { name: "SliceB", from: "Orch.Scout", task: "check B" }, { task: "check C" }],
+			},
+			"Orch",
+			reg,
+		);
+		expect(omitted.kind).toBe("block");
+		if (omitted.kind === "block") {
+			expect(omitted.reason).toContain("`SliceA`");
+			expect(omitted.reason).toContain("`item 3`");
+			expect(omitted.reason).not.toContain("`SliceB`");
+			expect(omitted.reason).toContain('from: "self"');
+			expect(omitted.reason).toContain("task:readonly");
+		}
+
+		const explicit = checkOrchestratorToolCall(
+			"fork_task",
+			{
+				context: "work",
+				tasks: [
+					{ name: "SelfSlice", from: "self", task: "edit core" },
+					{ name: "ChildSlice", from: "Orch.Worker", task: "continue worker" },
+				],
+			},
+			"Orch",
+			reg,
+		);
+		expect(explicit.kind).toBe("allow");
+	});
+
+	test("swarm:orchestrator prompt omits subagent_usage and documents facilities, observed-result probing, and REPL flow", () => {
+		const prompt = readFileSync(join(import.meta.dir, "..", "agents", "swarm-orchestrator.md"), "utf8");
+		expect(prompt).not.toContain("subagent_usage");
+		expect(prompt).not.toContain("Cheap scout-fork pattern");
+		for (const expected of [
+			"task:readonly",
+			"task:free",
+			"discuss:steady",
+			"reviewer",
+			'from: "self"',
+			"check_in",
+			"wrap_up",
+			"flow.js",
+			"flow.value",
+			"REPL",
+			"observed results",
+		]) {
+			expect(prompt).toContain(expected);
 		}
 	});
 

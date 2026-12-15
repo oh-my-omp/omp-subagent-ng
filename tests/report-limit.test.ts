@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
@@ -286,6 +286,70 @@ describe("fork_task dispatch rules", () => {
 			],
 		});
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
+	});
+
+	test("does not remind when forking a read-only source agent with agent and workspace omitted", async () => {
+		const { call } = await setupForkTask([], { offersIsolation: true });
+		const scoutFile = join(sessionsDir, "scout.jsonl");
+		writeFileSync(scoutFile, "");
+		AgentRegistry.global().register({
+			id: "caller.Scout",
+			displayName: "task:readonly",
+			kind: "sub",
+			parentId: "caller",
+			status: "idle",
+			session: null,
+			sessionFile: scoutFile,
+		});
+		const result = await call({
+			context: "repo",
+			tasks: [
+				{ name: "ReadA", from: "caller.Scout", task: "audit file a" },
+				{ name: "ReadB", from: "caller.Scout", task: "audit file b" },
+			],
+		});
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
+	});
+
+	test("prefers persisted history.agent over id displayName when checking read-only fork sources", async () => {
+		const { call } = await setupForkTask([], { offersIsolation: true });
+		const scoutFile = join(sessionsDir, "scout-parked.jsonl");
+		writeFileSync(scoutFile, "");
+		AgentRegistry.global().register({
+			id: "caller.ScoutParked",
+			displayName: "caller.ScoutParked",
+			kind: "sub",
+			parentId: "caller",
+			status: "parked",
+			session: null,
+			sessionFile: scoutFile,
+			history: { agent: "task:readonly" },
+		});
+		const result = await call({
+			context: "repo",
+			tasks: [
+				{ name: "ReadParkedA", from: "caller.ScoutParked", task: "audit parked a" },
+				{ name: "ReadParkedB", from: "caller.ScoutParked", task: "audit parked b" },
+			],
+		});
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
+	});
+
+	test("reports an unregistered `from` id instead of firing a spurious isolation-nudge", async () => {
+		const { call } = await setupForkTask([], { offersIsolation: true });
+		const result = await call({
+			context: "repo",
+			tasks: [
+				{ name: "BadA", from: "NonExistentChild", task: "audit bad a" },
+				{ name: "BadB", from: "NonExistentChild", task: "audit bad b" },
+			],
+		});
+		expect(result.isError).toBe(true);
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		expect(text).toContain("no agent `NonExistentChild` is registered");
 		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
 	});
 });

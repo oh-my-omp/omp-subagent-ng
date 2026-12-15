@@ -59,6 +59,12 @@ describe("replica copies", () => {
 		expect((await readReplicaFile(file))?.replay).toEqual({ kind: "own" });
 	});
 
+	test("optional sourceAgent round-trips and stays absent when omitted", async () => {
+		const file = path.join(dir, "source-agent.json");
+		await writeReplicaFile(file, { ...replica({ kind: "own" }), sourceAgent: "task:readonly" });
+		expect((await readReplicaFile(file))?.sourceAgent).toBe("task:readonly");
+	});
+
 	test("no copy for a child is undefined; a malformed copy throws", async () => {
 		expect(await readReplicaFile(path.join(dir, "missing.json"))).toBeUndefined();
 		const bad = path.join(dir, "bad.json");

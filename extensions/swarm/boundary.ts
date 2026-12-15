@@ -40,6 +40,15 @@ const pathInputSchema = z.object({ path: z.string() });
 
 const commandInputSchema = z.object({ command: z.string() });
 
+const forkTaskItemSchema = z
+	.object({
+		from: z.string().optional(),
+		name: z.string().optional(),
+	})
+	.passthrough();
+
+const forkTaskInputSchema = z.object({ tasks: z.array(forkTaskItemSchema) }).passthrough();
+
 export type BoundaryVerdict = { readonly kind: "allow" } | { readonly kind: "block"; readonly reason: string };
 
 function inspectionVerdict(tool: "bash" | "eval", verdict: CommandVerdict): BoundaryVerdict {
@@ -118,6 +127,24 @@ export function checkOrchestratorToolCall(
 		return { kind: "allow" };
 	}
 
+	if (toolName === "fork_task") {
+		const parsed = forkTaskInputSchema.safeParse(input);
+		if (parsed.success) {
+			const missingFrom = parsed.data.tasks.flatMap((item, index) => {
+				if (item.from !== undefined && item.from.trim() !== "") return [];
+				const name = item.name?.trim();
+				return [`\`${name ? name : `item ${index + 1}`}\``];
+			});
+			if (missingFrom.length > 0) {
+				return {
+					kind: "block",
+					reason: `${ORCHESTRATOR_AGENT} requires an explicit \`from\` on every \`fork_task\` item (${missingFrom.join(", ")} omitted \`from\`) so you do not silently clone the orchestrator's own model and context. Pass a child id (\`from: "<child id>"\`), pass \`from: "self"\` if you genuinely intend to fork yourself, or use \`task\` directly (for example \`task:readonly\` for read-only work).`,
+				};
+			}
+		}
+		return { kind: "allow" };
+	}
+
 	if (toolName === "yield" && isTerminalYieldInput(input)) {
 		const running = runningChildrenOf(orchestratorId, registry);
 		if (running.length > 0) {
@@ -175,7 +202,7 @@ export function checkMainSwarmWrite(
 		case "message":
 			return {
 				kind: "block",
-				reason: `In swarm mode, do not send free-form IRC messages to orchestrator \`${target.rootId}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.rootId}\` has already finished.`,
+				reason: `In swarm mode, do not send free-form IRC messages to orchestrator \`${target.rootId}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, \`check_in\`, \`wrap_up\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.rootId}\` has already finished.`,
 			};
 		default: {
 			const unreachable: never = target;

@@ -41,7 +41,7 @@ import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, replicaFilePath, writeReplicaFile } from "./replica-file.ts";
 import { type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
-import { type ForkSource, placeWorkspace, resolveSource } from "./source.ts";
+import { type ForkSource, placeWorkspace, resolveSource, resolveSourceAgent } from "./source.ts";
 import { serveSources } from "./source-channel.ts";
 import {
 	allocatedFrom,
@@ -261,7 +261,7 @@ async function prepareItem(
 	index: number,
 ): Promise<Prepared> {
 	const { parent, artifactsDir, planMode } = batch;
-	const source = await resolveSource(item.from, parent, batch.parentFile);
+	const source = await resolveSource(item.from, parent, batch.parentFile, batch.ctx.agent.name);
 	if (source.kind === "error") throw new Error(source.message);
 	const role = await batch.resolveRole(item.agent?.trim());
 	if (role.kind === "error") throw new Error(role.message);
@@ -297,7 +297,11 @@ async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: Pre
 			name,
 			artifactsDir,
 			staging,
-			replica: { ...capture, replay: shake ? { kind: "own" } : { kind: "prefix", response, notice } },
+			replica: {
+				...capture,
+				...(source.sourceAgent !== undefined ? { sourceAgent: source.sourceAgent } : {}),
+				replay: shake ? { kind: "own" } : { kind: "prefix", response, notice },
+			},
 			model: role.kind === "role" ? role.model : capture.sourceModel,
 			overlay: workspace.kind === "inherited" ? workspace.patch : undefined,
 		},
@@ -328,21 +332,34 @@ async function discardBaselines(rt: ForkTaskRuntime, baselines: Iterable<Prepare
 	}
 }
 
-function isolationCandidates(items: readonly ForkItem[], planMode: boolean): readonly IsolationCandidate[] {
-	return items.map((item, index) => {
+type IsolationCandidatesResult =
+	| { readonly kind: "ok"; readonly candidates: readonly IsolationCandidate[] }
+	| { readonly kind: "error"; readonly message: string };
+
+async function isolationCandidates(
+	items: readonly ForkItem[],
+	planMode: boolean,
+	callerAgent: string,
+	parentFile: string,
+): Promise<IsolationCandidatesResult> {
+	const candidates: IsolationCandidate[] = [];
+	for (const [index, item] of items.entries()) {
 		const agent = item.agent?.trim();
 		const hasRole = agent !== undefined && agent !== "";
 		const plan = resolveForkWorkspace(item.workspace, hasRole, planMode);
 		const label = item.name?.trim() || `${agent || "fork_task"} #${index + 1}`;
-		return {
+		const resolved = await resolveSourceAgent(item.from, callerAgent, parentFile);
+		if (resolved.kind === "error") return resolved;
+		candidates.push({
 			index,
 			label,
 			prompt: item.task,
-			agent: hasRole ? agent : undefined,
+			agent: resolved.agent ?? (hasRole ? agent : undefined),
 			isolated: plan.kind !== "shared",
 			explicitShared: item.workspace === "shared" || planMode,
-		};
-	});
+		});
+	}
+	return { kind: "ok", candidates };
 }
 
 async function executeForkTask(
@@ -393,12 +410,14 @@ async function executeForkTask(
 		if (blocked !== null) return fail(blocked);
 		const planMode = parent.getPlanModeState?.()?.enabled === true;
 		if (!planMode) {
+			const candidates = await isolationCandidates(params.tasks, planMode, ctx.agent.name, parentFile);
+			if (candidates.kind === "error") return fail(`fork_task: ${candidates.message}`);
 			const isolationReminder = await checkSharedWriters({
 				pi: rt.pi,
 				ctx,
 				toolCallId,
 				surface: "fork_task",
-				candidates: isolationCandidates(params.tasks, planMode),
+				candidates: candidates.candidates,
 			}).catch((error: unknown) => {
 				rt.pi.logger.warn("isolation-nudge skipped a fork_task call", { error: errorText(error) });
 				return null;

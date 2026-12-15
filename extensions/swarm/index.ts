@@ -62,7 +62,7 @@ async function serialized<T>(state: SwarmState, parent: AgentSession, run: () =>
 const startedText = (id: string, killedNotice: string): string => {
 	const lines = [
 		`Orchestrator \`${id}\` is running in the background with this brief. Its result arrives on its own as a follow-up message; until then talk with the user or end your turn.`,
-		`Watch it at agent://${id} and history://${id}. Send typed updates (\`answer\`, \`scope_change\`, \`fact\`, \`stop\`) with \`${SWARM_MESSAGE_TOOL}\`; never message its children directly.`,
+		`Watch it at agent://${id} and history://${id}. Send typed updates (\`answer\`, \`scope_change\`, \`fact\`, \`check_in\`, \`wrap_up\`, \`stop\`) with \`${SWARM_MESSAGE_TOOL}\`; never message its children directly.`,
 	];
 	if (killedNotice !== "") lines.push(killedNotice);
 	return lines.join("\n");

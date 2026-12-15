@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { type ExtensionContext, Settings } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { Replica } from "../extensions/fork-task/replica.ts";
+import { replicaFilePath, writeReplicaFile } from "../extensions/fork-task/replica-file.ts";
 import roleGuard, { readonlyModel, strictToolRefusal } from "../extensions/role-guard/index.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
@@ -86,6 +88,45 @@ describe("role-guard extension", () => {
 		expect(
 			await call("bash", stubExtensionContext({ agent: MAIN_AGENT, cwd: root, sessionManager: SessionManager.inMemory(root) })),
 		).toBeUndefined();
+	});
+
+	test("a fork:self child inherits strictTools enforcement from its replica sourceAgent", async () => {
+		const { call } = await setup();
+		const strictSessionFile = join(root, "fork-strict.jsonl");
+		const looseSessionFile = join(root, "fork-loose.jsonl");
+		const baseReplica = (sourceAgent: string): Replica => ({
+			request: {
+				model: { provider: "p", id: "m" },
+				context: { systemPrompt: ["sys"], messages: [] },
+				options: {},
+			},
+			systemPrompt: ["sys"],
+			contextFiles: [],
+			cwd: root,
+			sourceModel: "p/m",
+			sourceAgent,
+			replay: { kind: "own" },
+			inheritReasoning: true,
+		});
+		await writeReplicaFile(replicaFilePath(strictSessionFile), baseReplica("osm-strict"));
+		await writeReplicaFile(replicaFilePath(looseSessionFile), baseReplica("osm-loose"));
+
+		const forkCtx = (id: string, file: string): ExtensionContext =>
+			stubExtensionContext({
+				agent: { kind: "sub", id, name: "fork:self", depth: 2, parentId: "Main" },
+				cwd: root,
+				sessionManager: { getCwd: () => root, getSessionFile: () => file } as ReturnType<typeof SessionManager.inMemory>,
+			});
+
+		const strictFork = forkCtx("Main.StrictFork", strictSessionFile);
+		expect(await call("read", strictFork)).toBeUndefined();
+		expect(await call("yield", strictFork)).toBeUndefined();
+		const refused = await call("bash", strictFork);
+		expect(refused?.block).toBe(true);
+		expect(refused?.reason).toContain("`osm-strict` may call only `read`, `grep`, `yield`");
+
+		const looseFork = forkCtx("Main.LooseFork", looseSessionFile);
+		expect(await call("bash", looseFork)).toBeUndefined();
 	});
 
 	test("spawning task:readonly without its own override routes it to task:low's model", async () => {

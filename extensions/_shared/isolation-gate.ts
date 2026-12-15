@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as os from "node:os";
 import {
 	type AgentDefinition,
 	type AgentProgress,
@@ -119,14 +120,19 @@ export async function isReadOnlyRole(definition: AgentDefinition | undefined): P
 	return frontmatter?.strictTools === true && tools?.every((tool) => tool === "lsp" || READ_ONLY_TOOL_NAMES.has(tool)) === true;
 }
 
-async function sharedWriters(candidates: readonly IsolationCandidate[], cwd: string): Promise<readonly Writer[]> {
+async function sharedWriters(
+	candidates: readonly IsolationCandidate[],
+	cwd: string,
+	session: AgentSession | undefined,
+): Promise<readonly Writer[]> {
 	if (candidates.every((candidate) => candidate.isolated)) return [];
-	const { agents } = await discoverAgents(cwd);
+	const { agents } = await discoverAgents(cwd, os.homedir(), session?.effectiveExtensionRoots);
+	const available = [...agents, ...(session?.getSessionAgents() ?? [])];
 	const writers = await Promise.all(
 		candidates.map(async (candidate): Promise<readonly Writer[]> => {
 			if (candidate.isolated) return [];
 			const name = candidate.agent?.trim();
-			const readOnly = await isReadOnlyRole(name ? getAgent(agents, name) : undefined);
+			const readOnly = await isReadOnlyRole(name ? getAgent(available, name) : undefined);
 			return readOnly ? [] : [{ index: candidate.index, label: candidate.label, candidate }];
 		}),
 	);
@@ -156,7 +162,7 @@ export async function checkSharedWriters(options: {
 	} catch {
 		return null;
 	}
-	const writers = await sharedWriters(candidates, cwd);
+	const writers = await sharedWriters(candidates, cwd, callerSession(ctx));
 	if (writers.length === 0) return null;
 
 	const state = stateOf(ctx);

@@ -5,7 +5,7 @@ export const itemSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"Id of another registered agent to fork instead of your conversation, as in `agent://<id>`; any thread of this process works, live, idle or parked. Matched exactly, then case-insensitively; advisors cannot be sources, and an empty value or your own id selects your conversation. A parked source is forked from the request it kept at park without waking it. Omit to fork your own conversation.",
+			'Id of another registered agent to fork instead of your conversation, as in `agent://<id>`; any thread of this process works, live, idle or parked. Matched exactly, then case-insensitively; advisors cannot be sources, and `"self"`, an empty value, or your own id selects your conversation. A parked source is forked from the request it kept at park without waking it. Omit to fork your own conversation (in `swarm:orchestrator`, `from` is required; pass `"self"` explicitly to fork yourself).',
 		),
 	name: z
 		.string()

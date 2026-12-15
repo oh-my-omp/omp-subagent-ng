@@ -188,6 +188,7 @@ export type Replica = {
 	readonly contextFiles: readonly ContextFragment[];
 	readonly cwd: string;
 	readonly sourceModel: string;
+	readonly sourceAgent?: string;
 	readonly replay: Replay;
 	readonly inheritReasoning: boolean;
 };

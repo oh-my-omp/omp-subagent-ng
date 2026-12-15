@@ -3,6 +3,7 @@ import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-
 export const LIMITS_TOPIC_BODY = `# Prerequisites, unsupported fields, source errors and workspace inheritance
 
 - Companion to native \`task\`: children keep \`task\` result delivery (\`agent://<id>\`), \`wait\`, \`effort\`, \`outputSchema\`, and \`schemaMode\`, while replicating the source's exact system prompt, tools, and cached prefix.
+- \`from\`: pass a child id (\`agent://<id>\`) to fork that child, or \`from: "self"\` (or omit \`from\` outside \`swarm:orchestrator\`) to fork your own conversation. \`swarm:orchestrator\` requires an explicit \`from\` on every item. Forked children keep the source agent's tools and \`strictTools\` policy (and its read-only classification for shared-writer isolation checks).
 - Requires background jobs, the native \`task\` tool, batch mode and a persisted session; a missing prerequisite is named in the error.
 - At \`task.maxRecursionDepth\`: when the caller's own \`taskDepth\` has reached the cap, \`fork_task\` returns a tool error before staging anything. A child that starts at the cap runs without \`task\`: the host does not register it there, and the child's tool reminder lists it as declared but not registered.
 - No inherited-size or cost limit exists: no item checks the inherited token count or the source's cost.
