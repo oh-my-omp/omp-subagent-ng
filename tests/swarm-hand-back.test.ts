@@ -8,9 +8,9 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { checkoutOf, recordPassingCheck } from "../extensions/_shared/checkout-checks.ts";
 import { ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
 import flow from "../extensions/flow/index.ts";
-import { assignmentOf, paramsSchema } from "../extensions/swarm/brief.ts";
+import { assignmentOf, type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
 import swarm from "../extensions/swarm/index.ts";
-import { formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
+import { executeSwarmMessage } from "../extensions/swarm/messages.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension } from "./extension-harness.ts";
 
@@ -174,12 +174,46 @@ describe("a command box the orchestrator's flow runs", () => {
 	});
 });
 
-describe("wrap_up", () => {
-	test("a gated orchestrator is asked for the command box run, and no orchestrator is told to park unverified work in open", () => {
-		const parsed = parseSwarmMessage({ to: "Orch", kind: "wrap_up", content: "enough" });
-		if (parsed.kind !== "ok" || parsed.message.kind !== "wrap_up") throw new Error("wrap_up did not parse");
-		const gated = formatTypedMessageEnvelope(parsed.message, true);
+async function wrapUp(brief: Record<string, unknown>): Promise<string> {
+	const main = sessions.create({ asyncJobManager: new AsyncJobManager({}) });
+	AgentRegistry.global().register({ id: "Main", displayName: "Main", kind: "main", status: "running", session: main });
+	AgentRegistry.global().register({
+		id: "Orch",
+		displayName: ORCHESTRATOR_AGENT,
+		kind: "sub",
+		parentId: "Main",
+		status: "running",
+		session: sessions.create(),
+	});
+	const briefsByParent = new WeakMap<object, Map<string, Brief>>([[main, new Map([["Orch", paramsSchema.parse(brief)]])]]);
+	const delivered: string[] = [];
+	const result = await executeSwarmMessage(
+		briefsByParent,
+		new Set(),
+		"m-1",
+		{ to: "Orch", kind: "wrap_up", content: "enough" },
+		undefined,
+		undefined,
+		stubExtensionContext({ agent: { id: "Main", kind: "main", depth: 0, name: "Main" } }),
+		{
+			send: async (_to, content) => {
+				delivered.push(content);
+				return { content: [{ type: "text", text: "ok" }] };
+			},
+		},
+	);
+	expect(result.isError).not.toBe(true);
+	expect(delivered).toHaveLength(1);
+	return delivered[0] ?? "";
+}
+
+describe("wrap_up through swarm_message", () => {
+	test("the orchestrator's brief decides the envelope, and neither envelope parks unverified work in open", async () => {
+		const gated = await wrapUp(BRIEF);
 		expect(gated).toContain("Run the brief's Verification as a `flow` command box on the checkout as it stands");
-		for (const envelope of [gated, formatTypedMessageEnvelope(parsed.message, false)]) expect(envelope).not.toContain("`open`");
+		AgentRegistry.resetGlobalForTests();
+		const open = await wrapUp({ ...BRIEF, changes: "none" });
+		expect(open).not.toContain("Run the brief's Verification");
+		for (const envelope of [gated, open]) expect(envelope).not.toContain("`open`");
 	});
 });

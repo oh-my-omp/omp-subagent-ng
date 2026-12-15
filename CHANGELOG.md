@@ -10,7 +10,7 @@
 
 - `task:low`, `task:mid`, `task:high` and `task:free` run the cheapest check that exercises their change before handing back, whether or not the assignment names one, and blaming a failure on existing code, another slice or something outside the assignment needs the same command failing the same way without the change; a shared-checkout `fork_task` child runs that scoped check too, but no install or whole-repository suite
 - The `swarm:orchestrator` prompt keeps design and core logic with the orchestrator, carried out through `fork_task` `from: "self"`, gives every other slice one owner and one acceptance command, accepts through `flow` command boxes, and keeps `open` to what the session cannot check
-- `wrap_up` tells an orchestrator under the hand-back condition to run the brief's verification as a `flow` command box before yielding, instead of recording unverified work in `open`
+- `wrap_up` no longer tells any orchestrator to record unverified work in `open`: an orchestrator under the hand-back condition is told to run the brief's verification as a `flow` command box before yielding, and any other to yield what is established and name in `result` the aspects it did not reach
 - `task-completion-judge` no longer accepts a failure a file-changing worker puts on existing code, another slice or outside its assignment as a blocker unless the tool calls show the same failure without the worker's change
 
 ## [0.8.0] - 2026-12-11
