@@ -37,10 +37,10 @@ describe("fork_task schema mode and verification notice", () => {
 
 		const transcript = (name: string) => fs.readFile(path.join(host.artifactsDir(), `${name}.jsonl`), "utf8");
 		const shared = await transcript("Strict");
-		expect(shared).toContain("run no build, lint, test suite or install");
+		expect(shared).toContain("never an install or a whole-repository build, lint or test suite");
 		expect(shared).not.toContain("Verification is explicitly required");
 		const isolated = await transcript("Plain");
 		expect(isolated).toContain("Verification is explicitly required");
-		expect(isolated).not.toContain("run no build, lint, test suite or install");
+		expect(isolated).not.toContain("never an install or a whole-repository build, lint or test suite");
 	});
 });

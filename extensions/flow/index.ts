@@ -552,7 +552,8 @@ function handBackFailure(resultText: string): string | undefined {
 }
 
 async function orchestratorCheckout(rt: Runtime, parent: AgentSession, cwd: string): Promise<Checkout | undefined> {
-	const ref = AgentRegistry.global().get(parent.getAgentId());
+	const id = parent.getAgentId();
+	const ref = id === undefined ? undefined : AgentRegistry.global().get(id);
 	if (ref === undefined || !isOrchestratorRef(ref)) return undefined;
 	try {
 		return await checkoutOf(cwd);
