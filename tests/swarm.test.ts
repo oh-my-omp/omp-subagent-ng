@@ -722,6 +722,7 @@ describe("hard boundaries", () => {
 	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as observed-result probing into REPL flow", () => {
 		const prompt = readFileSync(join(import.meta.dir, "..", "agents", "swarm-orchestrator.md"), "utf8");
 		expect(prompt).not.toContain("subagent_usage");
+		expect(prompt).not.toContain("estimate cost");
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
 		expect(prompt).not.toContain("flow.presets.swarm");
 		expect(prompt).not.toContain("isolated_from_source");
