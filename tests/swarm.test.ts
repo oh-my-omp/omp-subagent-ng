@@ -456,7 +456,7 @@ describe("typed swarm_message", () => {
 		const fact = parseSwarmMessage({ to: "Orch", kind: "fact", content: "API returns 404", source: "curl output" });
 		expect(fact.kind).toBe("ok");
 		if (fact.kind === "ok" && fact.message.kind === "fact") {
-			const env = formatTypedMessageEnvelope(fact.message);
+			const env = formatTypedMessageEnvelope(fact.message, false);
 			expect(env).toContain('<swarm-message kind="fact" from="Main">');
 			expect(env).toContain("<orchestrator-boundary>");
 			expect(env).toContain("Source: curl output");
@@ -465,7 +465,7 @@ describe("typed swarm_message", () => {
 		const checkIn = parseSwarmMessage({ to: "Orch", kind: "check_in", content: "RunnerSignals has been silent for 25m" });
 		expect(checkIn.kind).toBe("ok");
 		if (checkIn.kind === "ok" && checkIn.message.kind === "check_in") {
-			const env = formatTypedMessageEnvelope(checkIn.message);
+			const env = formatTypedMessageEnvelope(checkIn.message, false);
 			expect(env).toContain('<swarm-message kind="check_in" from="Main">');
 			expect(env).toContain("Check-in: RunnerSignals has been silent for 25m");
 			expect(env).toContain("proc://");
@@ -475,7 +475,7 @@ describe("typed swarm_message", () => {
 		const wrapUp = parseSwarmMessage({ to: "Orch", kind: "wrap_up", content: "B1 is already confirmed FAIL; yield now" });
 		expect(wrapUp.kind).toBe("ok");
 		if (wrapUp.kind === "ok" && wrapUp.message.kind === "wrap_up") {
-			const env = formatTypedMessageEnvelope(wrapUp.message);
+			const env = formatTypedMessageEnvelope(wrapUp.message, false);
 			expect(env).toContain('<swarm-message kind="wrap_up" from="Main">');
 			expect(env).toContain("Wrap-up: B1 is already confirmed FAIL; yield now");
 			expect(env).toContain("write proc://<id>/kill");

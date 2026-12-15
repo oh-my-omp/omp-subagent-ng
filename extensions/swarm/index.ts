@@ -18,9 +18,10 @@ import { type Delegation, depthProblem, mainMode, orchestrationRoom } from "../_
 import { errorText } from "../_shared/errors.ts";
 import { claim, describeConflict, findConflict, type Leases, leasesFor, release, type Target } from "../_shared/leases.ts";
 import { ORCHESTRATOR_AGENT, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "../_shared/orchestrator.ts";
-import { checkOrchestratorEval, evaluateToolCallBoundary } from "./boundary.ts";
+import { type BoundaryVerdict, checkOrchestratorEval, evaluateToolCallBoundary, isTerminalYieldInput } from "./boundary.ts";
 import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
 import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
+import { handBackVerdict } from "./hand-back.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
 import { mainToolSet, orchestratorToolSet } from "./tools.ts";
@@ -190,6 +191,13 @@ async function executeSwarm(
 	}
 }
 
+async function orchestratorVerdict(toolName: string, input: unknown, ctx: ExtensionContext): Promise<BoundaryVerdict> {
+	if (ctx.agent.name !== ORCHESTRATOR_AGENT) return { kind: "allow" };
+	if (toolName === "eval") return checkOrchestratorEval(input);
+	if (toolName === "yield" && isTerminalYieldInput(input)) return handBackVerdict(ctx);
+	return { kind: "allow" };
+}
+
 export default function swarm(pi: ExtensionAPI): void {
 	registerSwarmTopics();
 	const state = createSwarmState();
@@ -228,10 +236,7 @@ export default function swarm(pi: ExtensionAPI): void {
 		if (event.toolName === "write" && state.inFlightDeliveries.has(event.toolCallId)) return undefined;
 		const isMainSwarm = ctx.agent.kind === "main" && (await mainDelegation(pi, ctx, "quiet")) === "swarm";
 		const boundary = evaluateToolCallBoundary(event.toolName, event.input, ctx, isMainSwarm);
-		const verdict =
-			boundary.kind === "allow" && event.toolName === "eval" && ctx.agent.name === ORCHESTRATOR_AGENT
-				? await checkOrchestratorEval(event.input)
-				: boundary;
+		const verdict = boundary.kind === "allow" ? await orchestratorVerdict(event.toolName, event.input, ctx) : boundary;
 		return verdict.kind === "block" ? { block: true, reason: verdict.reason } : undefined;
 	});
 	pi.on("session_start", async (_event, ctx) => {
