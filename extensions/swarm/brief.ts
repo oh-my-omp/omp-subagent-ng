@@ -63,7 +63,7 @@ export const paramsSchema = z.object({
 			"What every part of the work must read before its own part (files, docs, specs) and roughly how much. Omit when the parts share nothing.",
 		),
 	verify: text().describe(
-		"How a result can be checked by running something (tests, commands, a reproduction, a real session), or `none` when only reading can judge it. With `changes: \"files\"`, name a command that runs in this checkout (`help://subagent_swarm/brief`).",
+		'How a result can be checked by running something (tests, commands, a reproduction, a real session), or `none` when only reading can judge it. With `changes: "files"`, name a command that runs in this checkout (`help://subagent_swarm/brief`).',
 	),
 	changes: z.enum(CHANGES).describe("`none`: read-only work. `files`: the work edits files in the checkout."),
 	paths: z

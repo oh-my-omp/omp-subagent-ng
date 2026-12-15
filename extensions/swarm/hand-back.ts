@@ -7,8 +7,7 @@ import { assignmentGated } from "./brief.ts";
 const RUN_IT =
 	"Run the brief's Verification as a `flow` command box now, keep the checkout unchanged until it has exited 0, then yield again. When it cannot run here at all, end with `yield` `error` naming the blocker and the command that failed.";
 
-const describe = (checkout: Checkout): string =>
-	checkout.kind === "git" ? `git tree \`${checkout.tree}\`` : "a checkout outside git";
+const describe = (checkout: Checkout): string => (checkout.kind === "git" ? `git tree \`${checkout.tree}\`` : "a checkout outside git");
 
 export async function handBackVerdict(ctx: Pick<ExtensionContext, "sessionManager">): Promise<BoundaryVerdict> {
 	const init = ctx.sessionManager.getBranch().find((entry) => entry.type === "session_init");

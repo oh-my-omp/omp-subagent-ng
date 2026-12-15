@@ -10,10 +10,7 @@ export type Checkout = { readonly kind: "git"; readonly tree: string } | { reado
 
 export type PassingCheck = { readonly box: string; readonly command: string; readonly checkout: Checkout };
 
-const checkoutSchema = z.union([
-	z.object({ kind: z.literal("git"), tree: z.string().min(1) }),
-	z.object({ kind: z.literal("untracked") }),
-]);
+const checkoutSchema = z.union([z.object({ kind: z.literal("git"), tree: z.string().min(1) }), z.object({ kind: z.literal("untracked") })]);
 
 const passingCheckSchema = z.object({ box: z.string(), command: z.string(), checkout: checkoutSchema });
 

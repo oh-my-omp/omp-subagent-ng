@@ -108,7 +108,9 @@ describe("orchestrator hand-back condition", () => {
 
 	test("read-only briefs and file-changing briefs without a verification keep the old hand-back", async () => {
 		expect((await finalYield(orchestratorSession(repo(), { ...BRIEF, changes: "none" })))?.block).toBeUndefined();
-		expect((await finalYield(orchestratorSession(repo(), { ...BRIEF, verify: "none — only reading can judge it" })))?.block).toBeUndefined();
+		expect(
+			(await finalYield(orchestratorSession(repo(), { ...BRIEF, verify: "none — only reading can judge it" })))?.block,
+		).toBeUndefined();
 	});
 });
 
