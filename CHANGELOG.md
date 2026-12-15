@@ -8,6 +8,7 @@
 
 ### Changed
 
+- `fork_task` shakes the inherited transcript whenever the source holds 55% or more of its own auto-compact limit, whatever the item's `shake` says; the source measures its context tokens and limit when it hands over its request (live, from another thread, or kept at park), a source with auto-compaction off is never forced, and the result notes `shake forced because the source holds N context tokens, P% of its L-token auto-compact limit`
 - `task:low`, `task:mid`, `task:high` and `task:free` run the cheapest check that exercises their change before handing back, whether or not the assignment names one, and blaming a failure on existing code, another slice or something outside the assignment needs the same command failing the same way without the change; a shared-checkout `fork_task` child runs that scoped check too, but no install or whole-repository suite
 - The `swarm:orchestrator` prompt keeps design and core logic with the orchestrator, carried out through `fork_task` `from: "self"`, gives every other slice one owner and one acceptance command, accepts through `flow` command boxes, and keeps `open` to what the session cannot check
 - `wrap_up` no longer tells any orchestrator to record unverified work in `open`: an orchestrator under the hand-back condition is told to run the brief's verification as a `flow` command box before yielding, and any other to yield what is established and name in `result` the aspects it did not reach

@@ -34,7 +34,7 @@ export const itemSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			'Elide the inherited transcript before the child starts, by running the same `session.shake("elide")` as `/shake`: keeps the newest tokens and `skill://`/`local://PLAN.md` reads, and replaces older text with recovery references in the shared artifact store. Gives up exact inherited-prefix cache reuse. Defaults to false.',
+			'Elide the inherited transcript before the child starts, by running the same `session.shake("elide")` as `/shake`: keeps the newest tokens and `skill://`/`local://PLAN.md` reads, and replaces older text with recovery references in the shared artifact store. Gives up exact inherited-prefix cache reuse. Defaults to false; a source holding 55% or more of its auto-compact limit is shaken whatever this field says.',
 		),
 	effort: z
 		.enum(["lo", "med", "hi"])
