@@ -38,7 +38,7 @@ import {
 } from "../_shared/workspace.ts";
 import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
-import { applyReplica, captureReplica, observeRequests } from "./replica.ts";
+import { applyReplica, type ContextLoad, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, writeReplicaFile } from "./replica-file.ts";
 import { type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
@@ -237,8 +237,37 @@ type PreparedItem = {
 	readonly response: number | undefined;
 	readonly name: string;
 	readonly workspace: ForkWorkspace;
-	readonly shake: boolean;
+	readonly shake: Shake;
 };
+
+type Shake = { readonly kind: "none" } | { readonly kind: "requested" } | { readonly kind: "forced"; readonly reason: string };
+
+const FORCED_SHAKE_SHARE = 0.55;
+
+function shakeFor(requested: boolean | undefined, load: ContextLoad): Shake {
+	if (requested === true) return { kind: "requested" };
+	switch (load.kind) {
+		case "unmeasured":
+			return { kind: "none" };
+		case "measured":
+			return load.tokens < load.compactAt * FORCED_SHAKE_SHARE
+				? { kind: "none" }
+				: {
+						kind: "forced",
+						reason: `the source holds ${load.tokens} context tokens, ${Math.round((load.tokens / load.compactAt) * 100)}% of its ${load.compactAt}-token auto-compact limit`,
+					};
+	}
+}
+
+function shakeNote(shake: Shake, summary: string): string {
+	switch (shake.kind) {
+		case "none":
+		case "requested":
+			return summary;
+		case "forced":
+			return `shake forced because ${shake.reason}; ${summary}`;
+	}
+}
 
 type Prepared = { readonly kind: "ready"; readonly prepared: PreparedItem } | { readonly kind: "refused"; readonly reason: string };
 
@@ -283,16 +312,17 @@ async function prepareItem(
 	if (workspace.kind === "rejected") return { kind: "refused", reason: rejection(workspace.code, workspace.detail) };
 	return {
 		kind: "ready",
-		prepared: { item, source, role, outputSchema, capture, response, name, workspace, shake: item.shake === true },
+		prepared: { item, source, role, outputSchema, capture, response, name, workspace, shake: shakeFor(item.shake, source.request.load) },
 	};
 }
 
 async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: PreparedBaseline | undefined): Promise<Staged> {
 	const { ctx, parent, artifactsDir, planMode } = batch;
 	const { item, source, role, outputSchema, capture, response, name, workspace, shake } = prepared;
+	const shaken = shake.kind !== "none";
 	const { staging, notice, shakeSummary } = baseline
 		? await stageForkFromBaseline(parent, artifactsDir, source, baseline.baseline, workspace)
-		: await stageFork(ctx, parent, artifactsDir, source, { shake, workspace });
+		: await stageFork(ctx, parent, artifactsDir, source, { shake: shaken, workspace });
 	return {
 		entry: {
 			name,
@@ -301,7 +331,7 @@ async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: Pre
 			replica: {
 				...capture,
 				...(source.sourceAgent !== undefined ? { sourceAgent: source.sourceAgent } : {}),
-				replay: shake ? { kind: "own" } : { kind: "prefix", response, notice },
+				replay: shaken ? { kind: "own" } : { kind: "prefix", response, notice },
 			},
 			model: role.kind === "role" ? role.model : capture.sourceModel,
 			overlay: workspace.kind === "inherited" ? workspace.patch : undefined,
@@ -319,7 +349,7 @@ async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: Pre
 					? { schemaMode: "strict" as const }
 					: {}),
 		},
-		note: shakeSummary && `${name}: ${shakeSummary}`,
+		note: shakeSummary && `${name}: ${shakeNote(shake, shakeSummary)}`,
 	};
 }
 
@@ -452,13 +482,13 @@ async function executeForkTask(
 			}
 			const nonShakeCounts = new Map<string, number>();
 			for (const prepared of preparedItems) {
-				if (!prepared.shake) {
+				if (prepared.shake.kind === "none") {
 					nonShakeCounts.set(prepared.source.file, (nonShakeCounts.get(prepared.source.file) ?? 0) + 1);
 				}
 			}
 			for (const prepared of preparedItems) {
 				let baseline: PreparedBaseline | undefined;
-				if (!prepared.shake && (nonShakeCounts.get(prepared.source.file) ?? 0) >= 2) {
+				if (prepared.shake.kind === "none" && (nonShakeCounts.get(prepared.source.file) ?? 0) >= 2) {
 					baseline = baselines.get(prepared.source.file);
 					if (!baseline) {
 						baseline = await prepareForkBaseline(parent, batch.artifactsDir, prepared.source);

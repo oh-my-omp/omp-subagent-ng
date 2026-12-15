@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { loadSessionFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
+import { cfgCompactionThresholdTokens } from "@oh-my-pi/pi-coding-agent/session/context-settings";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
 import { readReplicaFile } from "../extensions/fork-task/replica-file.ts";
@@ -235,6 +236,45 @@ describe("fork_task batch same-source CoW baseline reuse", () => {
 		}
 		expect(host.spawned).toEqual(["Solo", "ShakeOne", "ShakeTwo"]);
 		expect(await exists(stagingRoot(host))).toBe(false);
+	});
+
+	test("a source at 55% or more of its auto-compact limit is shaken even when the item does not ask for it", async () => {
+		const { host, parent } = await started([
+			{
+				cue: "FORK-LIGHT",
+				id: "call_light",
+				input: { context: "light source", tasks: [{ name: "Light", task: "a", workspace: "shared", shake: false }] },
+			},
+			{
+				cue: "FORK-HEAVY",
+				id: "call_heavy",
+				input: {
+					context: "heavy source",
+					tasks: [
+						{ name: "HeavyOne", task: "a", workspace: "shared", shake: false },
+						{ name: "HeavyTwo", task: "b", workspace: "shared" },
+					],
+				},
+			},
+		]);
+		await parent.session.prompt("SOURCE_CALLER first turn");
+		const lightTokens = parent.session.getContextUsage()?.tokens ?? 0;
+		expect(lightTokens).toBeGreaterThan(0);
+		cfgCompactionThresholdTokens.override(parent.session.settings, lightTokens * 4);
+		await parent.session.prompt("FORK-LIGHT");
+		expect(toolOutcome(parent.session.agent.state.messages, "call_light")).toEqual({ isError: false, text: "dispatched" });
+		expect((await readReplicaFile(replicaFilePath(childFile(host, "Light"))))?.replay.kind).toBe("prefix");
+
+		const heavyTokens = parent.session.getContextUsage()?.tokens ?? 0;
+		cfgCompactionThresholdTokens.override(parent.session.settings, Math.ceil(heavyTokens / 0.6));
+		await parent.session.prompt("FORK-HEAVY");
+		const heavy = toolOutcome(parent.session.agent.state.messages, "call_heavy");
+		expect(heavy.isError).toBe(false);
+		for (const name of ["HeavyOne", "HeavyTwo"]) {
+			expect(heavy.text).toContain(`${name}: shake forced because the source holds`);
+			expect((await readReplicaFile(replicaFilePath(childFile(host, name))))?.replay.kind).toBe("own");
+		}
+		expect(host.spawned).toEqual(["Light", "HeavyOne", "HeavyTwo"]);
 	});
 
 	test("a multi-source batch keeps one frozen prefix per source without cross-contamination", async () => {
