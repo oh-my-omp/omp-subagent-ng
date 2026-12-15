@@ -71,7 +71,9 @@ function contextLoad(session: AgentSession): ContextLoad {
 	const model = session.model;
 	const tokens = session.getContextUsage()?.tokens;
 	const compactAt = model ? describeModelCompactionPoint(session.settings, model).tokens : undefined;
-	return tokens !== undefined && compactAt !== undefined && compactAt > 0 ? { kind: "measured", tokens, compactAt } : { kind: "unmeasured" };
+	return tokens !== undefined && compactAt !== undefined && compactAt > 0
+		? { kind: "measured", tokens, compactAt }
+		: { kind: "unmeasured" };
 }
 
 export type PortableSource = SourceRequest & { readonly cwd: string };

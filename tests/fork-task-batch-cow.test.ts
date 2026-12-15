@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { loadSessionFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { cfgCompactionThresholdTokens } from "@oh-my-pi/pi-coding-agent/session/context-settings";
+import { loadSessionFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
 import { readReplicaFile } from "../extensions/fork-task/replica-file.ts";
