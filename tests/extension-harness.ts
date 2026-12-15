@@ -175,7 +175,10 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 }
 
 type SessionOptions = Partial<
-	Pick<ConstructorParameters<typeof AgentSession>[0], "agentId" | "asyncJobManager" | "sessionManager" | "settings">
+	Pick<
+		ConstructorParameters<typeof AgentSession>[0],
+		"additionalExtensionPaths" | "agentId" | "asyncJobManager" | "sessionManager" | "settings"
+	>
 >;
 
 export type HostSessions = {
@@ -199,6 +202,7 @@ export function hostSessions(): HostSessions {
 				modelRegistry,
 				agentId: options.agentId,
 				asyncJobManager: options.asyncJobManager,
+				additionalExtensionPaths: options.additionalExtensionPaths,
 			});
 			sessions.push(session);
 			return session;

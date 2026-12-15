@@ -5,7 +5,7 @@ import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-ses
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { type ForkWorkspace, type Inheritance, inheritSourceWorkspace, type Rejected, type WorkspacePlan } from "../_shared/workspace.ts";
 import { liveRequest, observedHere, type ParkedRequest, parkedRequest, type SourceRequest } from "./replica.ts";
-import { readReplicaFile, replicaFilePath } from "./replica-file.ts";
+import { readReplicaFile } from "./replica-file.ts";
 import { askSource } from "./source-channel.ts";
 
 export type ForkSource =

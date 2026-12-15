@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
-import { readReplicaFile, replicaFilePath } from "../extensions/fork-task/replica-file.ts";
+import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
+import { readReplicaFile } from "../extensions/fork-task/replica-file.ts";
 import {
 	type ForkHost,
 	forkHost,
