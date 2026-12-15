@@ -5,12 +5,14 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
+	type ToolDefinition,
 	z,
 } from "@oh-my-pi/pi-coding-agent";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { worktreeSessionDirs } from "@oh-my-pi/pi-coding-agent/session/session-paths";
 import { applyActiveTools } from "../../omomp-shared/active-tools.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
+import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
@@ -24,10 +26,27 @@ import { type Calibration, calibrationPath, deleteStoredData, readCalibration } 
 
 const TOOL = "subagent_usage";
 const COMMAND = "subagent-usage";
-const DESCRIPTION = [
-	"How many more times each available subagent can be dispatched before the provider quota of its first bound model runs out (the agent-side /usage).",
-	"Output groups agents into POOLs that share one quota: counts inside a pool are alternatives, never add them. PENDING, NOT TRACKED and NO ESTIMATE mean no number, not unlimited.",
-].join("\n");
+const DESCRIPTION = `How many more times each subagent can be dispatched before its model's quota runs out.
+
+Topics — read the one a call needs before making it:
+- \`help://subagent_usage/reading\` — before acting on the report: pools, counts and entries without a number`;
+
+const READING = `# Reading the report
+
+The report is the agent-side \`/usage\`: for each available subagent, how many more times it can be dispatched before the provider quota of its first bound model runs out.
+
+- Agents are grouped into POOLs that share one quota. Counts inside a pool are alternatives: dispatching one agent of the pool uses the quota the others count on, so never add them.
+- PENDING, NOT TRACKED and NO ESTIMATE mean there is no number for that agent, not that it is unlimited.`;
+
+const TOPICS: readonly ToolTopicDoc[] = [
+	{
+		tool: TOOL,
+		topic: "reading",
+		title: "Reading the report",
+		when: "before acting on the report: pools, counts and entries without a number",
+		body: READING,
+	},
+];
 
 const ENABLE_HINT = "Only a human can enable it with /subagent-usage on; do not retry.";
 
@@ -273,25 +292,26 @@ export default function subagentUsage(pi: ExtensionAPI): void {
 	};
 	pi.on("session_start", activate);
 	pi.on("session_switch", activate);
-	pi.registerTool(
-		omompTool({
-			name: TOOL,
-			label: tr("Subagent Usage", "子代理用量"),
-			description: DESCRIPTION,
-			approval: "read",
-			loadMode: "essential",
-			defaultInactive: true,
-			parameters: params,
-			async execute(_toolCallId, _rawParams, _signal, _onUpdate, ctx) {
-				try {
-					return await runTool(ctx);
-				} catch (error) {
-					pi.logger.warn("subagent-usage: tool failed", { error: errorText(error) });
-					return failure(`subagent_usage failed: ${errorText(error)}`);
-				}
-			},
-		}),
-	);
+	registerToolTopics("omp-subagent-ng/subagent-usage", TOPICS);
+	const tool: ToolDefinition<typeof params> & { docTopics(): Readonly<Record<string, string>> } = {
+		name: TOOL,
+		label: tr("Subagent Usage", "子代理用量"),
+		description: DESCRIPTION,
+		approval: "read",
+		loadMode: "essential",
+		defaultInactive: true,
+		parameters: params,
+		docTopics: toDocTopics(TOPICS),
+		async execute(_toolCallId, _rawParams, _signal, _onUpdate, ctx) {
+			try {
+				return await runTool(ctx);
+			} catch (error) {
+				pi.logger.warn("subagent-usage: tool failed", { error: errorText(error) });
+				return failure(`subagent_usage failed: ${errorText(error)}`);
+			}
+		},
+	};
+	pi.registerTool(omompTool(tool));
 	pi.registerCommand(COMMAND, {
 		description: tr(
 			"Agent-side /usage for subagents: /subagent-usage [status|on|off|recalibrate|reset]. `on` consents to reading this machine's sessions and usage history.",

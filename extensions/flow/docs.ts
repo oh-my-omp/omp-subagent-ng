@@ -1,11 +1,24 @@
 import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 
-export const DESCRIPTION = `Runs a flow of boxes (fresh subagent sessions and shell commands, wired to each other by name) from one append-only store, and answers every call with the store's verdict. Grow it incrementally like a REPL: define 1–2 boxes, run, inspect stored values, then add or redefine boxes while keeping valid results. Call it from \`eval\` cells to hand values computed in code (a \`gh\` result, a parsed file) to the flow without retyping them.
+export const DESCRIPTION = `Runs a flow of boxes (subagent sessions and shell commands wired by name) from one store.
 
 Topics — read the one a call needs before making it:
+- \`help://flow/incremental\` — before the first call: how to grow a flow a few boxes at a time
 - \`help://flow/boxes\` — before writing or changing box definitions
 - \`help://flow/lifecycle\` — before \`run\` or \`tell\`, before answering a split request, or after a verdict that says STOPPED, stale, illegal, raised or refused
-- \`help://flow/eval\` — before calling the tool from an eval cell`;
+- \`help://flow/eval\` — before calling the tool from an eval cell, or to hand it values computed in code`;
+
+const INCREMENTAL = `# Growing a flow a few boxes at a time
+
+Boxes are fresh subagent sessions and shell commands, wired to each other by name. The flow keeps them, their inputs and their results in one append-only store, and every call answers with the store's verdict (see \`help://flow/lifecycle\`).
+
+Grow a flow like a REPL instead of writing it whole:
+
+1. \`define\` one or two boxes and \`run\`.
+2. Read what they stored with \`value\` or \`status\`, and check it against what the next step needs.
+3. \`define\` the next boxes, or redefine a box whose results were wrong, and \`run\` again. Results of boxes you did not change stay valid; items of a redefined box become \`stale\` until you \`keep\` or \`retract\` them.
+
+Values computed in code (a \`gh\` result, a parsed file) reach the flow from a JavaScript eval cell without retyping them (see \`help://flow/eval\`).`;
 
 const BOXES = `# Box definitions
 
@@ -224,6 +237,8 @@ A running session of a box with \`splits\` may ask to split its element. The req
 
 const EVAL = `# Calling the flow from an eval cell
 
+Call the flow from a JavaScript eval cell to hand it values computed in code (a \`gh\` result, a parsed file) without retyping them.
+
 Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python cells only compute: a Python cell that calls \`tool.flow(...)\`, \`judge\`, \`judge_batch\` or \`completion\` is refused as well, so call the flow from a JavaScript cell.
 
 In a JavaScript cell the tool is \`tool.flow\`. \`boxes\` and \`inputs\` are passed as objects; \`value\` is a JSON value, and a string \`value\` is read as JSON text, so stringify a value that is itself a string:
@@ -276,6 +291,13 @@ await flow.tell("work", "Tests failing on CI for this branch; fix the ones in yo
 \`flow.define\` passes \`opts.noEscape\` as \`noEscape\`: \`await flow.define(boxes, { noEscape: true })\`. The helper holds no state. After a kernel restart the flow is unchanged: load the helper again, or call \`tool.flow\` directly.`;
 
 const FLOW_TOPICS: readonly ToolTopicDoc[] = [
+	{
+		tool: "flow",
+		topic: "incremental",
+		title: "Growing a flow a few boxes at a time",
+		when: "before the first call: how to grow a flow a few boxes at a time",
+		body: INCREMENTAL,
+	},
 	{ tool: "flow", topic: "boxes", title: "Box definitions", when: "before writing or changing box definitions", body: BOXES },
 	{
 		tool: "flow",
@@ -288,7 +310,7 @@ const FLOW_TOPICS: readonly ToolTopicDoc[] = [
 		tool: "flow",
 		topic: "eval",
 		title: "Calling the flow from an eval cell",
-		when: "before calling the tool from an eval cell",
+		when: "before calling the tool from an eval cell, or to hand it values computed in code",
 		body: EVAL,
 	},
 ];

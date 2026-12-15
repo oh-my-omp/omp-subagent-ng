@@ -25,7 +25,7 @@ import { handBackVerdict } from "./hand-back.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
 import { mainToolSet, orchestratorToolSet } from "./tools.ts";
-import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, registerSwarmTopics } from "./topics.ts";
+import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, messageDocTopics, registerSwarmTopics } from "./topics.ts";
 
 type SwarmState = {
 	readonly briefs: WeakMap<AgentSession, Map<string, Brief>>;
@@ -211,13 +211,14 @@ export default function swarm(pi: ExtensionAPI): void {
 		docTopics,
 		execute: executeSwarm.bind(null, pi, state),
 	};
-	const messageTool: ToolDefinition<typeof swarmMessageParamsSchema> = {
+	const messageTool: ToolDefinition<typeof swarmMessageParamsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: SWARM_MESSAGE_TOOL,
 		label: tr("Swarm Message", "编排消息"),
 		description: MESSAGE_DESCRIPTION,
 		loadMode: "essential",
 		defaultInactive: true,
 		parameters: swarmMessageParamsSchema,
+		docTopics: messageDocTopics,
 		execute: (toolCallId, rawParams, signal, onUpdate, ctx) =>
 			executeSwarmMessage(state.briefs, state.inFlightDeliveries, toolCallId, rawParams, signal, onUpdate, ctx),
 	};

@@ -1,15 +1,18 @@
 import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 
-export const DESCRIPTION = `Hand a goal that needs subagents to a swarm orchestrator, which plans it, runs and checks subagents itself, and returns the deliverable. Returns its id at once; the result arrives later as a follow-up. Multiple orchestrators may run concurrently when their work is unrelated: before starting a new orchestrator while others are running, this tool probes each running orchestrator out-of-band for overlap/conflict, and returns a conflict report if any claim overlap or a live one cannot answer; it never stops a live orchestrator on its own. Use \`swarm_message\` (never free-form \`write agent://\`) to send typed messages (\`answer\`, \`scope_change\`, \`fact\`, \`check_in\`, \`wrap_up\`, \`stop\`) to a running orchestrator.
+export const DESCRIPTION = `Hand a goal that needs subagents to a swarm orchestrator that plans, runs and checks them.
 
 Topics — read the one a call needs before making it:
 - \`help://subagent_swarm/brief\` — before the first call: what each field is for, how multi-orchestrator conflict checks work, and how to follow or message a running orchestrator`;
 
-export const MESSAGE_DESCRIPTION = `Send a typed message to a currently running swarm orchestrator owned by this session. Every message declares its \`kind\`: \`answer\` (reply to a product/scope question), \`scope_change\` (pass a user-driven scope/constraint update), \`fact\` (share a verified fact with source), \`check_in\` (wake the orchestrator to inspect live children/flow, intervene on stragglers, and report status), \`wrap_up\` (tell the orchestrator to stop waiting on slow/non-essential work and yield verified results; a swarm that changes files first runs its verification on the checkout as it stands), or \`stop\` (cancel the orchestrator immediately). Never addresses grandchildren (\`<orch>.<child>\`), never revives finished orchestrators, and cannot instruct an orchestrator to edit files directly or bypass subagents.`;
+export const MESSAGE_DESCRIPTION = `Send a typed message to a running swarm orchestrator that this session started.
+
+Topics — read the one a call needs before making it:
+- \`help://swarm_message/rules\` — before the first message: which kind fits, whom you can address, and what a message cannot ask`;
 
 const BRIEF = `# Briefing an orchestrator
 
-You talk with the user; the orchestrator does the orchestrating. It decides how many subagents to run, which models, what each reads, what is forked and what is checked. Brief it with what it needs to balance cost against correctness, not with a plan: never name a number of subagents, never split the work for it, and never tell it to take over implementation edits itself.
+You talk with the user; the orchestrator does the orchestrating. It plans the goal, runs and checks subagents itself, and returns the deliverable. It decides how many subagents to run, which models, what each reads, what is forked and what is checked. Brief it with what it needs to balance cost against correctness, not with a plan: never name a number of subagents, never split the work for it, and never tell it to take over implementation edits itself.
 
 ## Fields
 
@@ -34,6 +37,7 @@ You talk with the user; the orchestrator does the orchestrating. It decides how 
 
 ## While it runs
 
+- The call returns the orchestrator's id at once; its result arrives later as a follow-up.
 - The orchestrator's subagents report to it, not to you. Never message a grandchild (\`agent://<id>.<child>\`) directly.
 - \`history://<id>\` shows what it has done and dispatched, \`agent://<id>\` its latest output, \`proc://\` what runs.
 - Use \`swarm_message\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, \`check_in\`, \`wrap_up\`, or \`stop\`) instead of free-form \`write agent://<id>\`. When an orchestrator appears quiet or slow on a straggler, send \`check_in\` to wake it for inspection or \`wrap_up\` to collect verified results instead of waiting indefinitely or discarding work with \`stop\`.
@@ -42,6 +46,16 @@ You talk with the user; the orchestrator does the orchestrating. It decides how 
 ## Model
 
 The orchestrator runs on the model set for \`swarm:orchestrator\` in \`task.agentModelOverrides\`, else on your model.`;
+
+const RULES = `# Messaging a running orchestrator
+
+Every message declares a \`kind\`; what each kind carries is on the \`kind\` field. For an orchestrator that seems quiet or slow on a straggler, send \`check_in\` to wake it for inspection, or \`wrap_up\` to collect the results it has verified instead of waiting; send \`stop\` only when its remaining work should be discarded.
+
+Limits:
+
+- Address only a running orchestrator this session started, by its own id. Never address its children (\`<orch>.<child>\`).
+- A finished orchestrator is not revived by a message; start a new \`subagent_swarm\` call for follow-up work.
+- A message cannot instruct the orchestrator to edit files itself or to bypass its subagents.`;
 
 const SWARM_TOPICS: readonly ToolTopicDoc[] = [
 	{
@@ -53,8 +67,20 @@ const SWARM_TOPICS: readonly ToolTopicDoc[] = [
 	},
 ];
 
+const MESSAGE_TOPICS: readonly ToolTopicDoc[] = [
+	{
+		tool: "swarm_message",
+		topic: "rules",
+		title: "Messaging a running orchestrator",
+		when: "before the first message: which kind fits, whom you can address, and what a message cannot ask",
+		body: RULES,
+	},
+];
+
 export const docTopics: () => Readonly<Record<string, string>> = toDocTopics(SWARM_TOPICS);
 
+export const messageDocTopics: () => Readonly<Record<string, string>> = toDocTopics(MESSAGE_TOPICS);
+
 export function registerSwarmTopics(): void {
-	registerToolTopics("omp-subagent-ng/swarm", SWARM_TOPICS);
+	registerToolTopics("omp-subagent-ng/swarm", [...SWARM_TOPICS, ...MESSAGE_TOPICS]);
 }

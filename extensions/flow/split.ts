@@ -5,6 +5,7 @@ import { z } from "@oh-my-pi/omptype/zod";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext, ToolDefinition } from "@oh-my-pi/pi-coding-agent";
 import { applyActiveTools } from "../../omomp-shared/active-tools.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
+import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { readOptional, sessionArtifactsDir } from "../_shared/session-files.ts";
 
@@ -108,23 +109,47 @@ const paramsSchema = z.object({
 		),
 });
 
-const DESCRIPTION = [
-	"Ask the author of the flow that started this session to split its assignment into pieces, each done by a fork of this session in an isolated workspace.",
-	"The call blocks until the author agrees or disagrees. On agree, yield the split status your assignment describes at once. On disagree, the result gives the author's reason and you continue this session.",
-].join(" ");
+const DESCRIPTION = `Ask the flow's author to split this session's assignment into pieces run by isolated forks.
+
+Topics — read the one a call needs before making it:
+- \`help://flow_split/outcome\` — before calling: how the call blocks and what to do after agree, disagree or refusal`;
+
+const OUTCOME = `# Waiting for the author, and what follows
+
+The request goes to the author of the flow that started this session. Each piece is done by a fork of this session in an isolated workspace.
+
+The call blocks until the author agrees or disagrees:
+
+- **Agreed:** yield the split status your assignment describes at once, as your only remaining step. Do not work on the pieces; each goes to a fork of this session.
+- **Disagreed:** the result gives the author's reason; continue this session yourself.
+- **Refused:** the request never reached a decision, because it failed the flow's checks or no running flow claims this session; the result gives the reason.`;
+
+const SPLIT_TOPICS: readonly ToolTopicDoc[] = [
+	{
+		tool: SPLIT_TOOL,
+		topic: "outcome",
+		title: "Waiting for the author, and what follows",
+		when: "before calling: how the call blocks and what to do after agree, disagree or refusal",
+		body: OUTCOME,
+	},
+];
+
+const splitTopics: () => Readonly<Record<string, string>> = toDocTopics(SPLIT_TOPICS);
 
 function text(value: string, isError = false): AgentToolResult<unknown> {
 	return { content: [{ type: "text", text: value }], ...(isError ? { isError: true } : {}) };
 }
 
 export function registerSplitTool(pi: ExtensionAPI): void {
-	const tool: ToolDefinition<typeof paramsSchema> = {
+	registerToolTopics("omp-subagent-ng/flow-split", SPLIT_TOPICS);
+	const tool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: SPLIT_TOOL,
 		label: tr("Flow Split", "流程拆分"),
 		description: DESCRIPTION,
 		loadMode: "essential",
 		defaultInactive: true,
 		parameters: paramsSchema,
+		docTopics: splitTopics,
 		execute: async (_toolCallId, rawParams, signal, _onUpdate, ctx: ExtensionContext) => {
 			const params = paramsSchema.parse(rawParams);
 			const decision = await askSplit({ session: ctx.agent.id, parts: params.parts, details: params.details }, signal);

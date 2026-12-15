@@ -15,5 +15,7 @@ export const paramsSchema = z.object({
 		),
 });
 
-export const DESCRIPTION =
-	"Fork a session into native task children sharing its prompt cache, agent://<id>, wait, effort, outputSchema, and schemaMode. Read `help://fork_task/limits` before using `from` or `workspace`.";
+export const DESCRIPTION = `Fork a session into native task children that share its system prompt, tools and prompt cache.
+
+Topics — read the one a call needs before making it:
+- \`help://fork_task/limits\` — before using \`from\` or \`workspace\`, or when \`fork_task\` refuses to start`;
