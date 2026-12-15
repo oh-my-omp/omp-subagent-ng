@@ -11,6 +11,7 @@ import {
 	type ToolChoice,
 } from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { describeModelCompactionPoint } from "@oh-my-pi/pi-coding-agent/session/model-compaction-threshold";
 import { cfgProvidersCacheRetention } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { readOptional } from "../_shared/session-files.ts";
 import { parkedFilePath, parsePortableSource } from "./replica-file.ts";
@@ -53,13 +54,25 @@ function promptContextFiles(session: AgentSession, prompt: readonly string[] | u
 	});
 }
 
+export type ContextLoad =
+	| { readonly kind: "measured"; readonly tokens: number; readonly compactAt: number }
+	| { readonly kind: "unmeasured" };
+
 export type SourceRequest = {
 	readonly request: RequestSnapshot;
 	readonly response: number | undefined;
 	readonly systemPrompt: readonly string[];
 	readonly contextFiles: readonly ContextFragment[];
 	readonly thinkingLevel: AgentSession["thinkingLevel"];
+	readonly load: ContextLoad;
 };
+
+function contextLoad(session: AgentSession): ContextLoad {
+	const model = session.model;
+	const tokens = session.getContextUsage()?.tokens;
+	const compactAt = model ? describeModelCompactionPoint(session.settings, model).tokens : undefined;
+	return tokens !== undefined && compactAt !== undefined && compactAt > 0 ? { kind: "measured", tokens, compactAt } : { kind: "unmeasured" };
+}
 
 export type PortableSource = SourceRequest & { readonly cwd: string };
 
@@ -129,6 +142,7 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 			systemPrompt: [...session.systemPrompt],
 			contextFiles: promptContextFiles(session, latest.request.context.systemPrompt),
 			thinkingLevel: session.thinkingLevel,
+			load: contextLoad(session),
 			cwd: session.sessionManager.getCwd(),
 		};
 		try {
@@ -206,6 +220,7 @@ export function liveRequest(session: AgentSession): SourceRequestResult {
 			systemPrompt: [...session.systemPrompt],
 			contextFiles: promptContextFiles(session, latest.request.context.systemPrompt),
 			thinkingLevel: session.thinkingLevel,
+			load: contextLoad(session),
 		},
 	};
 }

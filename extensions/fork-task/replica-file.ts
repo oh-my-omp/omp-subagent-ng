@@ -137,12 +137,18 @@ function isThinkingLevel(value: string): value is ThinkingLevel {
 	return thinkingLevels.includes(value);
 }
 
+const loadSchema = z.union([
+	z.object({ kind: z.literal("measured"), tokens: z.number(), compactAt: z.number() }),
+	z.object({ kind: z.literal("unmeasured") }),
+]);
+
 const portableSourceSchema = z.object({
 	request: z.unknown(),
 	response: z.number().optional(),
 	systemPrompt: z.array(z.string()),
 	contextFiles: contextFilesSchema,
 	thinkingLevel: z.string().optional(),
+	load: loadSchema,
 	cwd: z.string(),
 });
 

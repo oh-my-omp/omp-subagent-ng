@@ -97,7 +97,14 @@ describe("replica copies", () => {
 });
 
 describe("parsePortableSource", () => {
-	const source = { request: REQUEST, response: 5, systemPrompt: ["sys"], contextFiles: CONTEXT_FILES, cwd: "/w" };
+	const source = {
+		request: REQUEST,
+		response: 5,
+		systemPrompt: ["sys"],
+		contextFiles: CONTEXT_FILES,
+		load: { kind: "measured", tokens: 120, compactAt: 200 },
+		cwd: "/w",
+	};
 
 	test("accepts a known thinking level and an absent one", () => {
 		expect(parsePortableSource({ ...source, thinkingLevel: "high" }).thinkingLevel as string | undefined).toBe("high");
