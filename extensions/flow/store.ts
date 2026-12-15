@@ -24,6 +24,48 @@ export type Verdict = {
 
 export type Live = { readonly key: string; readonly attempt: number };
 
+const FINISHED: Readonly<Record<string, true>> = { done: true, split: true };
+
+function addressees(state: State, keys: readonly string[]): { readonly keys: readonly string[]; readonly refusals: readonly string[] } {
+	const planned = survey(state);
+	const upcoming = [...planned.ready, ...planned.held];
+	const refusals: string[] = [];
+	const found = new Set<string>();
+	const sessionBox = (key: string, box: string): boolean => {
+		const kind = state.boxes[box]?.kind;
+		if (kind === "agent") return true;
+		refusals.push(kind === "command" ? `${key}: a command box runs no session to tell` : `${key}: its box is no longer defined`);
+		return false;
+	};
+	for (const key of keys) {
+		if (key in state.boxes) {
+			if (!sessionBox(key, key)) continue;
+			const open = [
+				...Object.values(state.items)
+					.filter((item) => item.box === key && !FINISHED[item.phase.kind])
+					.map((item) => item.key),
+				...upcoming.filter((firing) => firing.box === key).map((firing) => firing.key),
+			];
+			if (open.length === 0) refusals.push(`${key}: no item of this box has a session running or still to run`);
+			for (const target of open) found.add(target);
+			continue;
+		}
+		const item = state.items[key];
+		const firing = upcoming.find((candidate) => candidate.key === key);
+		if (item === undefined && firing === undefined) {
+			refusals.push(`${key}: there is no such item or box`);
+			continue;
+		}
+		if (!sessionBox(key, item?.box ?? firing?.box ?? "")) continue;
+		if (item !== undefined && FINISHED[item.phase.kind] && firing === undefined) {
+			refusals.push(`${key}: finished; no session of it runs again unless it is retracted`);
+			continue;
+		}
+		found.add(key);
+	}
+	return { keys: [...found].sort(), refusals };
+}
+
 function judge(state: State, command: Command): { readonly actions: readonly Action[]; readonly refusals: readonly string[] } {
 	const refuse = (...refusals: string[]) => ({ actions: [], refusals });
 	const accept = (...actions: Action[]) => ({ actions, refusals: [] });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Json } from "../extensions/flow/defs.ts";
+import { deliverMail, type Flow, type Live, letterText, type Post, requestOf } from "../extensions/flow/index.ts";
 import type { Command, Store } from "../extensions/flow/store.ts";
 import { done, expectOpenedStoresFold, GATE, OUT, open, SCOUT, WORK } from "./flow-harness.ts";
 
@@ -31,6 +32,19 @@ describe("tell in the store", () => {
 		expect(verdict.accepted).toBe(true);
 		expect(Object.keys(flow.store.state.mail).sort()).toEqual(["work#0", "work#1"]);
 		expect(verdict.lines).toContain("messages waiting for a session: work#0 (#1), work#1 (#1)");
+	});
+
+	test("a box name also reaches items its `limit` holds back", () => {
+		const flow = open();
+		flow.store.submit({
+			kind: "define",
+			boxes: { work: { agent: "task:low", brief: "Do {{n}}", in: { n: "input.items[]" }, out: OUT, limit: 1 } },
+		});
+		flow.store.submit({ kind: "supply", name: "items", value: [1, 2, 3] });
+		flow.store.submit({ kind: "run" });
+		expect(flow.fire()).toEqual(["work#0@1"]);
+		flow.store.submit(tell(["work"]));
+		expect(Object.keys(flow.store.state.mail).sort()).toEqual(["work#0", "work#1", "work#2"]);
 	});
 
 	test("an item that is ready but has not fired yet can be told, and ids count up per tell", () => {
