@@ -40,6 +40,14 @@ await (async () => {
 		keep: (...keys) => verdict({ op: "keep", keys }),
 		retry: (...keys) => verdict({ op: "retry", keys }),
 		answer: (key, value) => verdict({ op: "answer", keys: [key], value: JSON.stringify(value) }),
+		tell: async (keys, note, closure) => {
+			if (typeof note !== "string" || note.trim() === "")
+				throw new Error("flow.tell(keys, note, closure): `note` says what the closure returns and why the sessions get it");
+			if (typeof closure !== "function") throw new Error("flow.tell(keys, note, closure): pass the value as a closure, `() => value`");
+			const value = await closure();
+			if (value === undefined) throw new Error("flow.tell: the closure returned undefined; nothing was sent");
+			await verdict({ op: "tell", keys: [keys].flat(), note, value: JSON.stringify(value) });
+		},
 		agree: (key) => verdict({ op: "agree", keys: [key] }),
 		disagree: (key, reason) => verdict({ op: "disagree", keys: [key], reason }),
 		value: async (key) => (await call({ op: "value", keys: [key] })).details.values[key],

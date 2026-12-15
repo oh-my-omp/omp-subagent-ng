@@ -4,7 +4,7 @@ export const DESCRIPTION = `Runs a flow of boxes (fresh subagent sessions and sh
 
 Topics — read the one a call needs before making it:
 - \`help://flow/boxes\` — before writing or changing box definitions
-- \`help://flow/lifecycle\` — before \`run\`, before answering a split request, or after a verdict that says STOPPED, stale, illegal, raised or refused
+- \`help://flow/lifecycle\` — before \`run\` or \`tell\`, before answering a split request, or after a verdict that says STOPPED, stale, illegal, raised or refused
 - \`help://flow/eval\` — before calling the tool from an eval cell`;
 
 const BOXES = `# Box definitions
@@ -166,6 +166,7 @@ One flow belongs to one session. Its state is an append-only log of actions kept
 | \`keep\` | Declares a stale item's value still good under the current definition. |
 | \`retry\` | Lets a failed item fire again unchanged. |
 | \`answer\` | Answers an item's raise from outside the flow; the item continues in a new session. |
+| \`tell\` | Sends a value you computed, with a \`note\`, to the sessions of items as a one-time message (see Messages). |
 | \`agree\` | Approves the split a running session asks for; the session yields it, and each part runs as a fork of it. |
 | \`disagree\` | Refuses that split, with a \`reason\`; the session gets the reason and goes on. |
 
@@ -207,6 +208,15 @@ An item records what it ran under: its box, the definition of the box's \`agent\
 An item that raised waits for its answer while the rest of the flow goes on. The answer is the result of the box that takes \`<box>!<type>\` as an input, or the value of an \`answer\` call when no box does. A flow that comes to rest with a raise nobody answers reports it as \`raised and unanswered\`; \`answer\` it and \`run\` again.
 
 A session is offered the raise types its box declares, except that under \`noEscape\` a type no box answers is not offered, and in an item's last allowed session (its chain of sessions has reached \`bound\`) none at all is offered — with none, the session has no \`raise\` status. A session that raises a type it was not offered fails with \`protocol\`.
+
+## Messages
+
+\`tell\` hands sessions a value computed outside the flow, with a \`note\` saying what the value is and why they get it. Each key is an item, an item ready to fire, or a box, meaning every item of that box with a session running or still to run. A finished item, a command box or an unknown key refuses the whole call. Every addressed item gets the message once:
+
+- an item whose session is running gets it now, as a message from you in that session;
+- an item without a running session gets it when its next session starts; until then the verdict lists it under \`messages waiting for a session\`.
+
+A message is not an input: it changes no stored value, makes nothing stale, and later sessions of the item do not get it again; they learn what an earlier session made of it only from its handoff. A message the host cannot deliver waits for the item's next session.
 
 ## Split requests
 
@@ -253,7 +263,15 @@ const { slices } = await flow.value("scout");
 | \`flow.define(boxes, opts)\`, \`flow.supply(name, value)\`, \`flow.run()\`, \`flow.stop(reason)\`, \`flow.status()\` | nothing; the verdict is printed |
 | \`flow.use(spec, opts)\`, \`flow.execute(spec, opts)\` | nothing; the verdicts are printed. \`use\` defines the spec and supplies its inputs; \`execute\` also runs it, through one \`execute\` call |
 | \`flow.retract(...keys)\`, \`flow.keep(...keys)\`, \`flow.retry(...keys)\`, \`flow.answer(key, value)\`, \`flow.agree(key)\`, \`flow.disagree(key, reason)\` | nothing; the verdict is printed |
+| \`flow.tell(keys, note, closure)\` | nothing; the verdict is printed. \`keys\` is one key or an array; \`closure\` runs in the cell, and its return value goes with \`note\` to the sessions through \`tell\`. It throws, sending nothing, when \`note\` is blank, \`closure\` is not a function or returns \`undefined\` |
 | \`flow.value(key)\` | the stored value of that key; prints nothing |
+
+Pass ordinary code's result to sessions, before or during their run, by wrapping the code in a closure and saying what it returns:
+
+\`\`\`js
+await flow.tell("work", "Tests failing on CI for this branch; fix the ones in your slice.", async () =>
+  (await sh\`gh run view 42 --log-failed\`).split("\\n").filter((line) => line.includes("FAIL")));
+\`\`\`
 
 \`flow.define\` passes \`opts.noEscape\` as \`noEscape\`: \`await flow.define(boxes, { noEscape: true })\`. The helper holds no state. After a kernel restart the flow is unchanged: load the helper again, or call \`tool.flow\` directly.`;
 
@@ -263,7 +281,7 @@ const FLOW_TOPICS: readonly ToolTopicDoc[] = [
 		tool: "flow",
 		topic: "lifecycle",
 		title: "Running, stopping and resuming a flow",
-		when: "before `run`, before answering a split request, or after a verdict that says STOPPED, stale, illegal, raised or refused",
+		when: "before `run` or `tell`, before answering a split request, or after a verdict that says STOPPED, stale, illegal, raised or refused",
 		body: LIFECYCLE,
 	},
 	{

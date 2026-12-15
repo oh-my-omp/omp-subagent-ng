@@ -45,8 +45,14 @@ Every call prints the store's verdict: the headline, what holds the flow back, t
 - `splits: 1` on `work` (which is `isolated`) lets a session that finds its slice too large ask you for a split: the request arrives as a message listing the parts, and the session stays blocked until you call `flow.agree("work#0")` or `flow.disagree("work#0", reason)`. After an agree each part becomes a `work` item of its own (`work#0.0`, `work#0.1`) whose first session is a fork of the splitting session, `gate` checks each leaf, and a box taking `work` gets every leaf's result. Nothing joins the parts.
 - `noEscape` keeps everything inside the flow. `await flow.define(boxes, { noEscape: true })` refuses `run` until every input a box takes is supplied, offers only raise types some box answers, approves a valid split request without asking you, and fires `session`, `timeout`, `protocol` and `schema` failures once more when the box's `handle` does not name them. `false` lifts it; leaving it out keeps it as it is.
 - Boxes are plain data: `define` one box again to change it, `null` drops it. Results produced under an earlier definition, agent prompt or model setting are reported stale until kept or retracted.
+- `flow.tell(keys, note, closure)` passes what ordinary code returns to sessions as a message, before or during their run. Wrap the code in a closure and say in `note` what it returns and why the session gets it; the closure runs in the cell. A key is an item or a box (every item of it with a session running or still to run): a running session gets the message at once, an item without one when its next session starts. It is a one-time message, not an input: nothing is recomputed, and later sessions of the item do not get it again.
 
-The fields, references, checks, sessions and exceptions are in `help://flow/boxes`; stopping, resuming, stale values, raises and split requests in `help://flow/lifecycle`; the eval helper in `help://flow/eval`.
+  ```js
+  await flow.tell("work", "Tests failing on CI for this branch; fix the ones in your slice.", async () =>
+    (await sh`gh run view 42 --log-failed`).split("\n").filter((line) => line.includes("FAIL")));
+  ```
+
+The fields, references, checks, sessions and exceptions are in `help://flow/boxes`; stopping, resuming, stale values, raises, messages and split requests in `help://flow/lifecycle`; the eval helper in `help://flow/eval`.
 
 ## Presets and your own templates
 

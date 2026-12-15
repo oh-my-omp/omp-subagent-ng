@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `flow` op `tell` and `flow.tell(keys, note, closure)` in `flow.js` pass what ordinary code returns to a flow's sessions as a one-time message with a `note` saying what it is: a running session gets it at once, an item without one when its next session starts (listed under `messages waiting for a session` until then), and a box name reaches every item of the box with a session running or still to run. The message is not an input, so nothing becomes stale; it is kept in the flow's log until delivered, and one the host cannot deliver waits for the item's next session
+
 ## [0.9.0] - 2026-12-15
 
 ### Added
