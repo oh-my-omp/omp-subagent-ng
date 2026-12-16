@@ -239,7 +239,7 @@ const EVAL = `# Calling the flow from an eval cell
 
 Call the flow from a JavaScript eval cell to hand it values computed in code (a \`gh\` result, a parsed file) without retyping them.
 
-Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python cells only compute: a Python cell that calls \`tool.flow(...)\`, \`judge\`, \`judge_batch\` or \`completion\` is refused as well, so call the flow from a JavaScript cell.
+Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python and JavaScript cells are refused for the same two calls, with the same reason; \`tool.flow(...)\`, \`judge\`, \`completion\` and \`judgeBatch\` (\`judge_batch\` in Python) run in either language.
 
 In a JavaScript cell the tool is \`tool.flow\`. \`boxes\` and \`inputs\` are passed as objects; \`value\` is a JSON value, and a string \`value\` is read as JSON text, so stringify a value that is itself a string:
 
