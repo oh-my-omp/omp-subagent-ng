@@ -11,6 +11,7 @@
 
 - Expanded the `swarm:orchestrator` prompt with guidance on `flow` `tell` mid-flight relay, independent read-only verifiers for multi-slice or high-stakes changes (full re-runs after fixes and `/tmp` scratch scripts), workspace isolation selection (`isolated: false` vs `isolated: true`), lean orchestrator context below the 55% fork-shake threshold without unnecessary upfront scouting waves, job-named slice briefs with negative scope and caller-covering acceptance, and clean replacement of looping children
 - Updated the shared copy of `tool-entry.ts` to oh-my-omp/shared@cdfac9e.
+- A Python `eval` cell that calls `tool.flow()`, `judge()`, `judge_batch()` or `completion()`, itself or in a script it runs with `%load`, is no longer refused: like JavaScript, it is refused only for `agent()` and `workpool()`, with the same reason as the JavaScript cell, word for word, in every delegation mode. In swarm mode a Python `tool.flow()` call runs and the host reports that the flow is not available in the session
 
 ## [0.9.0] - 2026-12-15
 
