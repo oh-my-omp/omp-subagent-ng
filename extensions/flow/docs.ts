@@ -6,7 +6,7 @@ Topics — read the one a call needs before making it:
 - \`help://flow/incremental\` — before the first call: how to grow a flow a few boxes at a time
 - \`help://flow/boxes\` — before writing or changing box definitions
 - \`help://flow/lifecycle\` — before \`run\` or \`tell\`, before answering a split request, or after a verdict that says STOPPED, stale, illegal, raised or refused
-- \`help://flow/eval\` — before calling the tool from an eval cell, or to hand it values computed in code`;
+- \`help://flow/eval\` — before running a flow from a Python or JavaScript eval cell, which first loads the helper in a cell that is only \`%load skill://omp-subagent-ng/flow.py\` (Python) or \`%load skill://omp-subagent-ng/flow.js\` (JavaScript)`;
 
 const INCREMENTAL = `# Growing a flow a few boxes at a time
 
@@ -18,7 +18,7 @@ Grow a flow like a REPL instead of writing it whole:
 2. Read what they stored with \`value\` or \`status\`, and check it against what the next step needs.
 3. \`define\` the next boxes, or redefine a box whose results were wrong, and \`run\` again. Results of boxes you did not change stay valid; items of a redefined box become \`stale\` until you \`keep\` or \`retract\` them.
 
-Values computed in code (a \`gh\` result, a parsed file) reach the flow from a Python or JavaScript eval cell without retyping them (see \`help://flow/eval\`).`;
+Values computed in code (a \`gh\` result, a parsed file) reach the flow from a Python or JavaScript eval cell without retyping them, through the \`flow\` helper that a cell of only \`%load skill://omp-subagent-ng/flow.py\` (Python) or \`%load skill://omp-subagent-ng/flow.js\` (JavaScript) defines (see \`help://flow/eval\`).`;
 
 const BOXES = `# Box definitions
 
@@ -237,65 +237,63 @@ A running session of a box with \`splits\` may ask to split its element. The req
 
 const EVAL = `# Calling the flow from an eval cell
 
-Call the flow from a Python or JavaScript eval cell to hand it values computed in code (a \`gh\` result, a parsed file) without retyping them.
+Call the flow from a Python or JavaScript eval cell to hand it values computed in code (a \`gh\` result, a parsed file) without retyping them. A cell calls the flow through the skill's helper, \`flow\`, which a kernel has only after it loads it.
 
-Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python and JavaScript cells are refused for the same two calls, with the same reason; \`tool.flow(...)\`, \`judge\`, \`completion\` and \`judgeBatch\` (\`judge_batch\` in Python) run in either language.
+## 1. Load the helper
 
-In a Python or JavaScript cell the tool is \`tool.flow\`, called with one object of arguments (a dict in Python) and awaited. \`boxes\` and \`inputs\` are passed as objects; \`value\` is a JSON value, and a string \`value\` is read as JSON text, so encode a value that is itself a string:
+Before the first call in a kernel, run a cell that is only this line. In a Python kernel:
+
+\`\`\`python
+%load skill://omp-subagent-ng/flow.py
+\`\`\`
+
+In a JavaScript kernel:
+
+\`\`\`js
+%load skill://omp-subagent-ng/flow.js
+\`\`\`
+
+Nothing else goes into that cell; the calls go into the cells after it. A kernel that has not run it has no \`flow\` (\`NameError: name 'flow' is not defined\` in Python), so load it again after a kernel restart. The flow's state lives with the session, not in the kernel: a reloaded helper finds the flow unchanged.
+
+## 2. Call the flow through it
+
+\`flow\`'s functions take the cell's own values (dicts and lists in Python, objects and arrays in JavaScript), print the verdict when the call returns, and throw when the call is refused, with the verdict as the message (\`RuntimeError\` in Python). Both helpers have the same functions and send the tool the same arguments; you \`await\` the calls in both, and the options JavaScript takes in one trailing object are keyword arguments in Python:
 
 \`\`\`python
 import json
 issue = json.loads(sh("gh issue view 12 --json title,body"))
-r = await tool.flow({"op": "supply", "name": "issue", "value": json.dumps(issue)})
-print(r["text"])
+await flow.define({"scout": {"agent": "flow:scout", "model": "task:low", "brief": "…{{issue}}", "in": {"issue": "input.issue"}, "out": {"type": "object"}}})
+await flow.supply("issue", issue)
+await flow.run()
 \`\`\`
 
 \`\`\`js
 const issue = JSON.parse(await sh\`gh issue view 12 --json title,body\`);
-const r = await tool.flow({ op: "supply", name: "issue", value: JSON.stringify(issue) });
-print(r.text);
-\`\`\`
-
-The call resolves to \`{text, details}\` (a dict with those keys in Python): \`text\` is the verdict, \`details.accepted\` says whether the call was applied, and \`details.values\` holds the values of a \`value\` call by key. A refused call resolves with \`hasError: true\` (\`r["hasError"]\` is \`True\` in Python); it does not throw in either language, and the result of an applied call has no \`hasError\`. Nothing reaches the transcript unless the cell prints it.
-
-\`define\` takes \`noEscape\` beside \`boxes\`, and \`execute\` defines, supplies and runs in one call:
-
-\`\`\`python
-boxes = {"work": {"agent": "flow:worker", "brief": "…{{issue}}", "in": {"issue": "input.issue"}, "out": {"type": "object"}}}
-await tool.flow({"op": "execute", "boxes": boxes, "inputs": {"issue": issue}, "noEscape": True})
-\`\`\`
-
-\`\`\`js
-const boxes = { work: { agent: "flow:worker", brief: "…{{issue}}", in: { issue: "input.issue" }, out: { type: "object" } } };
-await tool.flow({ op: "execute", boxes, inputs: { issue }, noEscape: true });
-\`\`\`
-
-The skill's helper wraps this. Load it once per kernel, in a cell of its own: a Python cell that is only
-
-\`\`\`
-%load skill://omp-subagent-ng/flow.py
-\`\`\`
-
-or a JavaScript cell that is only
-
-\`\`\`
-%load skill://omp-subagent-ng/flow.js
-\`\`\`
-
-It defines \`flow\`, whose functions take the cell's own values (dicts and lists in Python, objects and arrays in JavaScript), print the verdict when the call returns, and throw when the call is refused, with the verdict as the message (\`RuntimeError\` in Python). Both helpers have the same functions and send the tool the same arguments; you \`await\` the calls in both, and the options JavaScript takes in one trailing object are keyword arguments in Python:
-
-\`\`\`python
-await flow.define({"scout": {"agent": "flow:scout", "model": "task:low", "brief": "…{{issue}}", "in": {"issue": "input.issue"}, "out": {"type": "object"}}})
-await flow.supply("issue", issue)
-await flow.run()
-slices = (await flow.value("scout"))["slices"]
-\`\`\`
-
-\`\`\`js
 await flow.define({ scout: { agent: "flow:scout", model: "task:low", brief: "…{{issue}}", in: { issue: "input.issue" }, out: { type: "object" } } });
 await flow.supply("issue", issue);
 await flow.run();
+\`\`\`
+
+\`flow.execute\` defines, supplies and runs in one call:
+
+\`\`\`python
+await flow.execute({"count": {"command": "wc -l < {{file}}", "in": {"file": "input.file"}}}, inputs={"file": "/tmp/notes.txt"})
+\`\`\`
+
+\`\`\`js
+await flow.execute({ count: { command: "wc -l < {{file}}", in: { file: "input.file" } } }, { inputs: { file: "/tmp/notes.txt" } });
+\`\`\`
+
+\`run\` and \`execute\` return at once, and the flow goes on in the background; its verdict is delivered to you when it comes to rest or stops. Read what it stored in a cell after that verdict:
+
+\`\`\`python
+slices = (await flow.value("scout"))["slices"]
+count = await flow.value("count")
+\`\`\`
+
+\`\`\`js
 const { slices } = await flow.value("scout");
+const count = await flow.value("count");
 \`\`\`
 
 | Function | Returns |
@@ -320,7 +318,15 @@ await flow.tell("work", "Tests failing on CI for this branch; fix the ones in yo
   (await sh\`gh run view 42 --log-failed\`).split("\\n").filter((line) => line.includes("FAIL")));
 \`\`\`
 
-\`flow.define\` passes \`opts.noEscape\` (\`no_escape\` in Python) as \`noEscape\`: \`await flow.define(boxes, { noEscape: true })\`, in Python \`await flow.define(boxes, no_escape=True)\`. The helper holds no state. After a kernel restart the flow is unchanged: load the helper again, or call \`tool.flow\` directly.`;
+\`flow.define\` passes \`opts.noEscape\` (\`no_escape\` in Python) as \`noEscape\`: \`await flow.define(boxes, { noEscape: true })\`, in Python \`await flow.define(boxes, no_escape=True)\`. The helper holds no state.
+
+## What the helper calls
+
+Each helper function makes one call (\`use\` one per step) to \`tool.flow\`, the flow tool as the eval prelude exposes it, with one object of arguments (a dict in Python). The call resolves to \`{text, details}\` (a dict with those keys in Python): \`text\` is the verdict, \`details.accepted\` says whether the call was applied, and \`details.values\` holds the values of a \`value\` call by key. A refused call resolves with \`hasError: true\` (\`True\` in Python) instead of throwing; the helper turns it into the exception above and prints \`text\` otherwise.
+
+## Subagents from eval
+
+Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python and JavaScript cells are refused for the same two calls, with the same reason; the helper's \`flow\` calls, \`tool.flow(...)\`, \`judge\`, \`completion\` and \`judgeBatch\` (\`judge_batch\` in Python) run in either language.`;
 
 const FLOW_TOPICS: readonly ToolTopicDoc[] = [
 	{
@@ -342,7 +348,7 @@ const FLOW_TOPICS: readonly ToolTopicDoc[] = [
 		tool: "flow",
 		topic: "eval",
 		title: "Calling the flow from an eval cell",
-		when: "before calling the tool from an eval cell, or to hand it values computed in code",
+		when: "before running a flow from a Python or JavaScript eval cell, which first loads the helper in a cell that is only `%load skill://omp-subagent-ng/flow.py` (Python) or `%load skill://omp-subagent-ng/flow.js` (JavaScript)",
 		body: EVAL,
 	},
 ];
