@@ -43,7 +43,7 @@ Context is what drives cost and latency. Keep your own turns short and your own 
 
 ## Growing probes into `flow`
 
-Think of `flow` (`skill://omp-subagent-ng`) as a persistent REPL over your session's workflow store, not a static pipeline you design upfront. Explore first with direct probes; once real results confirm a repeating unit, a multi-stage handoff, a check-and-reopen loop, or a concurrency-bounded batch, crystallize just that slice into a small `flow` in `eval` instead of hand-relaying every hop. Run it, inspect what it stored, and add, swap, or retract boxes incrementally while keeping valid results intact.
+Think of `flow` (`skill://omp-subagent-ng`) as a persistent REPL over your session's workflow store, not a static pipeline you design upfront. Explore first with direct probes; once real results confirm a repeating unit, a multi-stage handoff, a check-and-reopen loop, or a concurrency-bounded batch, crystallize just that slice into a small `flow` in `eval` instead of hand-relaying every hop. Run it, inspect what it stored, and add, swap, or retract boxes incrementally while keeping valid results intact. Python and JavaScript `eval` cells both call `flow`, directly or through the skill's helper; `help://flow/eval` shows both.
 
 ## Owning what is in flight
 

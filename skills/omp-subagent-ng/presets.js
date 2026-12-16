@@ -37,8 +37,8 @@ export const specOf = (value) =>
 		: { boxes: value };
 
 export function merge(...specs) {
-	const boxes = {};
-	const inputs = {};
+	const boxes = Object.create(null);
+	const inputs = Object.create(null);
 	let noEscape;
 	for (const each of specs.map(specOf)) {
 		for (const [name, box] of Object.entries(each.boxes)) {
@@ -55,7 +55,7 @@ export function merge(...specs) {
 			noEscape = each.noEscape;
 		}
 	}
-	return spec(boxes, { inputs: Object.keys(inputs).length === 0 ? undefined : inputs, noEscape });
+	return spec({ ...boxes }, { inputs: Object.keys(inputs).length === 0 ? undefined : { ...inputs }, noEscape });
 }
 
 export function swarm(options, ...workers) {
