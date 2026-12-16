@@ -18,7 +18,7 @@ Grow a flow like a REPL instead of writing it whole:
 2. Read what they stored with \`value\` or \`status\`, and check it against what the next step needs.
 3. \`define\` the next boxes, or redefine a box whose results were wrong, and \`run\` again. Results of boxes you did not change stay valid; items of a redefined box become \`stale\` until you \`keep\` or \`retract\` them.
 
-Values computed in code (a \`gh\` result, a parsed file) reach the flow from a JavaScript eval cell without retyping them (see \`help://flow/eval\`).`;
+Values computed in code (a \`gh\` result, a parsed file) reach the flow from a Python or JavaScript eval cell without retyping them (see \`help://flow/eval\`).`;
 
 const BOXES = `# Box definitions
 
@@ -237,11 +237,18 @@ A running session of a box with \`splits\` may ask to split its element. The req
 
 const EVAL = `# Calling the flow from an eval cell
 
-Call the flow from a JavaScript eval cell to hand it values computed in code (a \`gh\` result, a parsed file) without retyping them.
+Call the flow from a Python or JavaScript eval cell to hand it values computed in code (a \`gh\` result, a parsed file) without retyping them.
 
 Subagents started from an eval cell go through the flow. A cell that calls the eval prelude's \`agent()\` or \`workpool()\`, itself or in a script it runs with \`%load\`, is refused before it runs: the prelude's \`wait()\` cancels the subagents it waits on when the cell is interrupted, while \`run\` returns at once and the flow goes on in a background job of its own. Python and JavaScript cells are refused for the same two calls, with the same reason; \`tool.flow(...)\`, \`judge\`, \`completion\` and \`judgeBatch\` (\`judge_batch\` in Python) run in either language.
 
-In a JavaScript cell the tool is \`tool.flow\`. \`boxes\` and \`inputs\` are passed as objects; \`value\` is a JSON value, and a string \`value\` is read as JSON text, so stringify a value that is itself a string:
+In a Python or JavaScript cell the tool is \`tool.flow\`, called with one object of arguments (a dict in Python) and awaited. \`boxes\` and \`inputs\` are passed as objects; \`value\` is a JSON value, and a string \`value\` is read as JSON text, so encode a value that is itself a string:
+
+\`\`\`python
+import json
+issue = json.loads(sh("gh issue view 12 --json title,body"))
+r = await tool.flow({"op": "supply", "name": "issue", "value": json.dumps(issue)})
+print(r["text"])
+\`\`\`
 
 \`\`\`js
 const issue = JSON.parse(await sh\`gh issue view 12 --json title,body\`);
@@ -249,22 +256,40 @@ const r = await tool.flow({ op: "supply", name: "issue", value: JSON.stringify(i
 print(r.text);
 \`\`\`
 
-The call resolves to \`{text, details}\`: \`text\` is the verdict, \`details.accepted\` says whether the call was applied, and \`details.values\` holds the values of a \`value\` call by key. A refused call resolves with \`hasError: true\`; it does not throw. Nothing reaches the transcript unless the cell prints it.
+The call resolves to \`{text, details}\` (a dict with those keys in Python): \`text\` is the verdict, \`details.accepted\` says whether the call was applied, and \`details.values\` holds the values of a \`value\` call by key. A refused call resolves with \`hasError: true\` (\`r["hasError"]\` is \`True\` in Python); it does not throw in either language, and the result of an applied call has no \`hasError\`. Nothing reaches the transcript unless the cell prints it.
 
 \`define\` takes \`noEscape\` beside \`boxes\`, and \`execute\` defines, supplies and runs in one call:
+
+\`\`\`python
+boxes = {"work": {"agent": "flow:worker", "brief": "…{{issue}}", "in": {"issue": "input.issue"}, "out": {"type": "object"}}}
+await tool.flow({"op": "execute", "boxes": boxes, "inputs": {"issue": issue}, "noEscape": True})
+\`\`\`
 
 \`\`\`js
 const boxes = { work: { agent: "flow:worker", brief: "…{{issue}}", in: { issue: "input.issue" }, out: { type: "object" } } };
 await tool.flow({ op: "execute", boxes, inputs: { issue }, noEscape: true });
 \`\`\`
 
-The skill's helper wraps this. Load it once per kernel, in a cell of its own:
+The skill's helper wraps this. Load it once per kernel, in a cell of its own: a Python cell that is only
+
+\`\`\`
+%load skill://omp-subagent-ng/flow.py
+\`\`\`
+
+or a JavaScript cell that is only
 
 \`\`\`
 %load skill://omp-subagent-ng/flow.js
 \`\`\`
 
-It defines \`flow\`, whose functions take JavaScript values, print the verdict when the call returns, and throw when the call is refused:
+It defines \`flow\`, whose functions take the cell's own values (dicts and lists in Python, objects and arrays in JavaScript), print the verdict when the call returns, and throw when the call is refused, with the verdict as the message (\`RuntimeError\` in Python). Both helpers have the same functions and send the tool the same arguments; you \`await\` the calls in both, and the options JavaScript takes in one trailing object are keyword arguments in Python:
+
+\`\`\`python
+await flow.define({"scout": {"agent": "flow:scout", "model": "task:low", "brief": "…{{issue}}", "in": {"issue": "input.issue"}, "out": {"type": "object"}}})
+await flow.supply("issue", issue)
+await flow.run()
+slices = (await flow.value("scout"))["slices"]
+\`\`\`
 
 \`\`\`js
 await flow.define({ scout: { agent: "flow:scout", model: "task:low", brief: "…{{issue}}", in: { issue: "input.issue" }, out: { type: "object" } } });
@@ -275,20 +300,27 @@ const { slices } = await flow.value("scout");
 
 | Function | Returns |
 |---|---|
-| \`flow.define(boxes, opts)\`, \`flow.supply(name, value)\`, \`flow.run()\`, \`flow.stop(reason)\`, \`flow.status()\` | nothing; the verdict is printed |
-| \`flow.use(spec, opts)\`, \`flow.execute(spec, opts)\` | nothing; the verdicts are printed. \`use\` defines the spec and supplies its inputs; \`execute\` also runs it, through one \`execute\` call |
-| \`flow.retract(...keys)\`, \`flow.keep(...keys)\`, \`flow.retry(...keys)\`, \`flow.answer(key, value)\`, \`flow.agree(key)\`, \`flow.disagree(key, reason)\` | nothing; the verdict is printed |
-| \`flow.tell(keys, note, closure)\` | nothing; the verdict is printed. \`keys\` is one key or an array; \`closure\` runs in the cell, and its return value goes with \`note\` to the sessions through \`tell\`. It throws, sending nothing, when \`note\` is blank, \`closure\` is not a function or returns \`undefined\` |
+| \`flow.define(boxes, opts)\`, \`flow.supply(name, value)\`, \`flow.run()\`, \`flow.stop(reason)\`, \`flow.status()\` | nothing; the verdict is printed. In Python: \`flow.define(boxes, no_escape=None)\`, \`flow.stop(reason=None)\` |
+| \`flow.use(spec, opts)\`, \`flow.execute(spec, opts)\` | nothing; the verdicts are printed. \`use\` defines the spec and supplies its inputs; \`execute\` also runs it, through one \`execute\` call. In Python: \`flow.use(spec, no_escape=None, inputs=None)\`, \`flow.execute(spec, no_escape=None, inputs=None)\` |
+| \`flow.retract(...keys)\`, \`flow.keep(...keys)\`, \`flow.retry(...keys)\`, \`flow.answer(key, value)\`, \`flow.agree(key)\`, \`flow.disagree(key, reason)\` | nothing; the verdict is printed. In Python: \`flow.retract(*keys)\`, \`flow.keep(*keys)\`, \`flow.retry(*keys)\` |
+| \`flow.tell(keys, note, closure)\` | nothing; the verdict is printed. \`keys\` is one key or an array (a list in Python); \`closure\` runs in the cell, and its return value goes with \`note\` to the sessions through \`tell\`. It throws, sending nothing, when \`note\` is blank, \`closure\` is not a function or returns \`undefined\` (\`None\` in Python) |
 | \`flow.value(key)\` | the stored value of that key; prints nothing |
 
+\`supply\`, \`answer\` and \`tell\` send their value as JSON text in both helpers, a string value as a quoted JSON string. The Python helper raises \`ValueError\` before sending anything when NaN or ±Infinity is anywhere in a call's arguments, where JavaScript would send \`null\`; \`use\` then sends nothing at all, not even \`define\`.
+
 Pass ordinary code's result to sessions, before or during their run, by wrapping the code in a closure and saying what it returns:
+
+\`\`\`python
+await flow.tell("work", "Tests failing on CI for this branch; fix the ones in your slice.", lambda:
+    [line for line in sh("gh run view 42 --log-failed").splitlines() if "FAIL" in line])
+\`\`\`
 
 \`\`\`js
 await flow.tell("work", "Tests failing on CI for this branch; fix the ones in your slice.", async () =>
   (await sh\`gh run view 42 --log-failed\`).split("\\n").filter((line) => line.includes("FAIL")));
 \`\`\`
 
-\`flow.define\` passes \`opts.noEscape\` as \`noEscape\`: \`await flow.define(boxes, { noEscape: true })\`. The helper holds no state. After a kernel restart the flow is unchanged: load the helper again, or call \`tool.flow\` directly.`;
+\`flow.define\` passes \`opts.noEscape\` (\`no_escape\` in Python) as \`noEscape\`: \`await flow.define(boxes, { noEscape: true })\`, in Python \`await flow.define(boxes, no_escape=True)\`. The helper holds no state. After a kernel restart the flow is unchanged: load the helper again, or call \`tool.flow\` directly.`;
 
 const FLOW_TOPICS: readonly ToolTopicDoc[] = [
 	{

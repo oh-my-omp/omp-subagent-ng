@@ -2,3 +2,4 @@ node_modules/
 *.tgz
 .omp/mcp.json
 .artideck/
+__pycache__/
