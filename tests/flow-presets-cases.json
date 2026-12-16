@@ -1,0 +1,133 @@
+[
+	{ "name": "swarm without workers", "preset": "swarm", "args": [{ "model": "task:low" }] },
+	{ "name": "swarm worker without a name", "preset": "swarm", "args": [{}, { "brief": "x" }] },
+	{ "name": "swarm worker with an empty name", "preset": "swarm", "args": [{}, { "name": "", "brief": "x" }] },
+	{ "name": "swarm worker with a non-string name", "preset": "swarm", "args": [{}, { "name": 1, "brief": "x" }] },
+	{ "name": "swarm with defaults", "preset": "swarm", "args": [{}, { "name": "api", "brief": "Build {{issue}}", "in": { "issue": "input.issue" } }] },
+	{
+		"name": "swarm with every option",
+		"preset": "swarm",
+		"args": [
+			{
+				"model": "task:low",
+				"rulingModel": "task:high",
+				"rulingBrief": "Rule on it.\n\n{{raised}}",
+				"request": "input.issue",
+				"inputs": { "issue": "#7", "slices": ["a", "b"] },
+				"noEscape": true,
+				"gate": { "name": "judge", "agent": "flow:guardian", "brief": "{{api}}", "in": { "extra": "input.issue" } },
+				"reduce": { "name": "join", "command": "cat {{api}} {{docs}}" }
+			},
+			{ "name": "api", "brief": "Build {{slice}}", "in": { "slice": "input.slices[]" }, "raises": ["question", "blocked", "blocked"], "model": "task:mid" },
+			{ "name": "docs", "brief": "Document", "out": { "type": "string" }, "isolated": false, "raises": ["blocked"] }
+		]
+	},
+	{
+		"name": "swarm keeps empty and false options",
+		"preset": "swarm",
+		"args": [
+			{ "rulingBrief": "", "request": "", "inputs": {}, "noEscape": false, "gate": {}, "reduce": {} },
+			{ "name": "api", "brief": "" }
+		]
+	},
+	{
+		"name": "swarm with a command gate and an agent reduce over a fanned worker",
+		"preset": "swarm",
+		"args": [
+			{ "model": "task:low", "gate": { "command": "check {{api}} {{web}}" }, "reduce": { "agent": "flow:guardian", "model": "task:low", "brief": "{{api}} {{web}}" } },
+			{ "name": "api", "brief": "{{slice}}", "in": { "slice": "input.slices[]" } },
+			{ "name": "web", "brief": "{{slice}}", "in": { "slice": "input.slices[]" } }
+		]
+	},
+	{ "name": "loop without agents", "preset": "loop", "args": [{ "over": "input.items[]", "check": { "command": "true" } }] },
+	{ "name": "loop without over", "preset": "loop", "args": [{ "check": { "command": "true" } }, { "name": "a", "brief": "x" }] },
+	{ "name": "loop with an over that does not fan out", "preset": "loop", "args": [{ "over": "input.items", "check": { "command": "true" } }, { "name": "a", "brief": "x" }] },
+	{ "name": "loop with a non-string over", "preset": "loop", "args": [{ "over": 1, "check": { "command": "true" } }, { "name": "a", "brief": "x" }] },
+	{ "name": "loop without check", "preset": "loop", "args": [{ "over": "input.items[]" }, { "name": "a", "brief": "x" }] },
+	{ "name": "loop agent without a name", "preset": "loop", "args": [{ "over": "input.items[]", "check": { "command": "true" } }, { "brief": "x" }] },
+	{ "name": "loop with defaults", "preset": "loop", "args": [{ "over": "input.items[]", "check": { "command": "test -n {{red}}" } }, { "name": "red", "brief": "Attack {{item}}" }] },
+	{
+		"name": "loop with every option",
+		"preset": "loop",
+		"args": [
+			{
+				"over": "input.items[]",
+				"as": "target",
+				"model": "task:low",
+				"rounds": 3,
+				"inputs": { "items": ["x", "y"] },
+				"noEscape": true,
+				"check": { "name": "judge", "agent": "flow:guardian", "model": "task:low", "brief": "Judge {{red}} against {{blue}}" },
+				"reduce": { "name": "sum", "agent": "flow:guardian", "brief": "{{judge}}", "out": { "type": "string" } }
+			},
+			{ "name": "red", "brief": "Attack {{target}}", "in": { "hint": "input.hint" }, "bound": 1 },
+			{ "name": "blue", "brief": "Defend {{target}}", "model": "task:mid" }
+		]
+	},
+	{
+		"name": "loop keeps empty, zero and false options",
+		"preset": "loop",
+		"args": [
+			{ "over": "input.items[]", "as": "", "rounds": 0, "inputs": {}, "noEscape": false, "check": {}, "reduce": { "command": "printf %s {{check}}" } },
+			{ "name": "red", "brief": "" }
+		]
+	},
+	{ "name": "merge of nothing", "preset": "merge", "args": [] },
+	{
+		"name": "merge of a preset, a plain boxes map and a noEscape spec",
+		"preset": "merge",
+		"args": [
+			{ "boxes": { "red": { "agent": "flow:worker", "brief": "x" } }, "inputs": { "items": ["x"] } },
+			{ "summary": { "command": "printf %s {{red}}", "in": { "red": "red" } } },
+			{ "boxes": {}, "noEscape": true }
+		]
+	},
+	{ "name": "merge keeps noEscape false", "preset": "merge", "args": [{ "boxes": {}, "noEscape": false }, { "boxes": {} }] },
+	{ "name": "merge drops empty inputs", "preset": "merge", "args": [{ "boxes": {}, "inputs": {} }] },
+	{ "name": "merge of two boxes of one name", "preset": "merge", "args": [{ "gate": { "command": "true" } }, { "boxes": { "gate": { "command": "false" } } }] },
+	{ "name": "merge of two noEscape values", "preset": "merge", "args": [{ "boxes": {}, "noEscape": true }, { "boxes": {}, "noEscape": false }] },
+	{ "name": "merge of two different input values", "preset": "merge", "args": [{ "boxes": {}, "inputs": { "a": 1 } }, { "boxes": {}, "inputs": { "a": 2 } }] },
+	{ "name": "merge of one input value twice", "preset": "merge", "args": [{ "boxes": {}, "inputs": { "a": [1, "x"] } }, { "boxes": {}, "inputs": { "a": [1, "x"] } }] },
+	{ "name": "merge of 1 and 1.0", "preset": "merge", "args": [{ "boxes": {}, "inputs": { "a": 1, "b": [2.0] } }, { "boxes": {}, "inputs": { "a": 1.0, "b": [2] } }] },
+	{ "name": "merge of -0.0 and 0", "preset": "merge", "args": [{ "boxes": {}, "inputs": { "a": -0.0 } }, { "boxes": {}, "inputs": { "a": 0 } }] },
+	{ "name": "merge of true and 1", "preset": "merge", "args": [{ "boxes": {}, "inputs": { "a": true } }, { "boxes": {}, "inputs": { "a": 1 } }] },
+	{ "name": "merge of input objects with keys in another order", "preset": "merge", "args": [{ "boxes": {}, "inputs": { "a": { "b": 1, "c": 2 } } }, { "boxes": {}, "inputs": { "a": { "c": 2, "b": 1 } } }] },
+	{
+		"name": "merge of input objects with array-index keys in another order",
+		"preset": "merge",
+		"args": [
+			{ "boxes": {}, "inputs": { "a": { "x": 0, "2": 1, "0": 2, "4294967294": 3 } } },
+			{ "boxes": {}, "inputs": { "a": { "4294967294": 3, "0": 2, "x": 0, "2": 1 } } }
+		]
+	},
+	{
+		"name": "merge of input objects with numeric non-index keys in another order",
+		"preset": "merge",
+		"args": [
+			{ "boxes": {}, "inputs": { "a": { "01": 1, "-1": 2 } } },
+			{ "boxes": {}, "inputs": { "a": { "-1": 2, "01": 1 } } }
+		]
+	},
+	{
+		"name": "merge of input objects with a key past the last array index in another order",
+		"preset": "merge",
+		"args": [
+			{ "boxes": {}, "inputs": { "a": { "4294967295": 1, "b": 2 } } },
+			{ "boxes": {}, "inputs": { "a": { "b": 2, "4294967295": 1 } } }
+		]
+	},
+	{
+		"name": "merge of boxes and inputs named after Object.prototype members",
+		"preset": "merge",
+		"args": [
+			{ "constructor": { "command": "true" }, "toString": { "command": "true" }, "__proto__": { "command": "true" } },
+			{ "boxes": { "x": { "command": "true" } }, "inputs": { "constructor": 1, "toString": 2, "__proto__": 3 } }
+		]
+	},
+	{ "name": "merge of two boxes named __proto__", "preset": "merge", "args": [{ "__proto__": { "command": "true" } }, { "__proto__": { "command": "false" } }] },
+	{
+		"name": "merge of two different values of an input named __proto__",
+		"preset": "merge",
+		"args": [{ "boxes": {}, "inputs": { "__proto__": 1 } }, { "boxes": {}, "inputs": { "__proto__": 2 } }]
+	}
+]

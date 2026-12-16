@@ -12,29 +12,15 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { SWARM_TOOL } from "../_shared/orchestrator.ts";
 
-export type Refused = "agent" | "workpool" | "judge" | "judge_batch" | "completion" | "tool.flow";
+export type Refused = "agent" | "workpool";
 
 const cellSchema = z.object({ language: z.enum(["py", "js"]), code: z.string() }).passthrough();
 
 type Language = z.infer<typeof cellSchema>["language"];
 
-const REFUSED: Readonly<Record<Language, readonly Refused[]>> = {
-	js: ["agent", "workpool"],
-	py: ["agent", "workpool", "judge", "judge_batch", "completion", "tool.flow"],
-};
+const REFUSED: readonly Refused[] = ["agent", "workpool"];
 
-type Topic = "help://flow/eval" | "help://eval/judge" | "help://subagent_swarm/brief";
-
-const TOPICS: readonly Topic[] = ["help://flow/eval", "help://eval/judge"];
-
-const TOPIC: Readonly<Record<Refused, Topic>> = {
-	agent: "help://flow/eval",
-	workpool: "help://flow/eval",
-	"tool.flow": "help://flow/eval",
-	judge: "help://eval/judge",
-	judge_batch: "help://eval/judge",
-	completion: "help://eval/judge",
-};
+type Topic = "help://flow/eval" | "help://subagent_swarm/brief";
 
 export type Delegator = "flow" | typeof SWARM_TOOL | "none";
 
@@ -188,7 +174,7 @@ async function calledIn(language: Language, code: string): Promise<Refused[]> {
 	switch (language) {
 		case "js": {
 			const found = await Promise.all(
-				REFUSED.js.map(async (name) => {
+				REFUSED.map(async (name) => {
 					const result = await astMatch({
 						source: code,
 						lang: GRAMMAR.js,
@@ -209,7 +195,7 @@ async function calledIn(language: Language, code: string): Promise<Refused[]> {
 				limit: Number.MAX_SAFE_INTEGER,
 			});
 			const callees = new Set(calls.matches.map((match) => pythonCallee(match.metaVariables?.CALLEE ?? "")));
-			return REFUSED.py.filter((name) => callees.has(name));
+			return REFUSED.filter((name) => callees.has(name));
 		}
 		default: {
 			const unreachable: never = language;
@@ -254,7 +240,7 @@ async function included(language: Language, script: Script, load: Load, seen: Se
 
 export async function refusedCalls(language: Language, code: string, load: Load): Promise<Refused[]> {
 	const found = await scan(language, code, load, new Set());
-	return REFUSED[language].filter((name) => found.has(name));
+	return REFUSED.filter((name) => found.has(name));
 }
 
 const listed = (names: readonly Refused[]): string => {
@@ -262,48 +248,11 @@ const listed = (names: readonly Refused[]): string => {
 	return shown.length < 3 ? shown.join(" and ") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 };
 
-function flowlessRefusal(language: Language, names: readonly Refused[], delegator: FlowlessDelegator): string {
+export function refusal(names: readonly Refused[], delegator: Delegator): string {
+	const lead = `This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted`;
+	if (delegator === "flow") return [`${lead}; start them through the flow tool instead:`, "help://flow/eval"].join("\n");
 	const { sentence, topics } = FLOWLESS[delegator];
-	switch (language) {
-		case "js":
-			return [
-				`This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted. ${sentence}`,
-				...topics,
-			].join("\n");
-		case "py": {
-			const lead = `This Python eval cell was not run: it calls ${listed(names)}. Python eval cells only compute and do not call models or start subagents. ${sentence}`;
-			const models = names.filter((name) => TOPIC[name] === "help://eval/judge");
-			return models.length === 0
-				? [lead, ...topics].join("\n")
-				: [`${lead} Make ${listed(models)} calls from a JavaScript eval cell.`, ...topics, "help://eval/judge"].join("\n");
-		}
-		default: {
-			const unreachable: never = language;
-			return unreachable;
-		}
-	}
-}
-
-export function refusal(language: Language, names: readonly Refused[], delegator: Delegator): string {
-	if (delegator !== "flow" && names.some((name) => TOPIC[name] === "help://flow/eval")) {
-		return flowlessRefusal(language, names, delegator);
-	}
-	switch (language) {
-		case "js":
-			return [
-				`This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted; start them through the flow tool instead:`,
-				"help://flow/eval",
-			].join("\n");
-		case "py":
-			return [
-				`This Python eval cell was not run: it calls ${listed(names)}. Python eval cells only compute and do not call models or the flow; make these calls from a JavaScript eval cell instead:`,
-				...TOPICS.filter((topic) => names.some((name) => TOPIC[name] === topic)),
-			].join("\n");
-		default: {
-			const unreachable: never = language;
-			return unreachable;
-		}
-	}
+	return [`${lead}. ${sentence}`, ...topics].join("\n");
 }
 
 export async function inspectEval(toolName: string, input: unknown, load: Load, delegator: Delegator): Promise<string | null> {
@@ -311,7 +260,7 @@ export async function inspectEval(toolName: string, input: unknown, load: Load, 
 	const cell = cellSchema.safeParse(input);
 	if (!cell.success) return null;
 	const names = await refusedCalls(cell.data.language, cell.data.code, load);
-	return names.length === 0 ? null : refusal(cell.data.language, names, delegator);
+	return names.length === 0 ? null : refusal(names, delegator);
 }
 
 function resolveContext(ctx: ExtensionContext): ResolveContext {

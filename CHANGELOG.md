@@ -5,12 +5,20 @@
 ### Added
 
 - Added `help://flow/incremental`, `help://flow_split/outcome`, `help://swarm_message/rules` and `help://subagent_usage/reading` help topics
+- `flow.py`, loaded in a Python `eval` cell with `%load skill://omp-subagent-ng/flow.py`, defines `flow` with the same functions as `flow.js`, sending the `flow` tool the same arguments and printing the same verdicts: options are keyword arguments (`no_escape=`, `inputs=`), a refused call raises `RuntimeError` with the verdict as its text, and NaN or ±Infinity in a call's arguments raises `ValueError` before anything is sent. `flow.presets.swarm`, `flow.presets.loop` and `flow.merge` return the same specs as in JavaScript and raise `ValueError` with the same texts. Loading it leaves only `flow` in the cell's namespace and writes no bytecode beside the skill
 - `flow` op `tell` and `flow.tell(keys, note, closure)` in `flow.js` pass what ordinary code returns to a flow's sessions as a one-time message with a `note` saying what it is: a running session gets it at once, an item without one when its next session starts (listed under `messages waiting for a session` until then), and a box name reaches every item of the box with a session running or still to run. The message is not an input, so nothing becomes stale; it is kept in the flow's log until delivered, and one the host cannot deliver waits for the item's next session
 
 ### Changed
 
 - Expanded the `swarm:orchestrator` prompt with guidance on `flow` `tell` mid-flight relay, independent read-only verifiers for multi-slice or high-stakes changes (full re-runs after fixes and `/tmp` scratch scripts), workspace isolation selection (`isolated: false` vs `isolated: true`), lean orchestrator context below the 55% fork-shake threshold without unnecessary upfront scouting waves, job-named slice briefs with negative scope and caller-covering acceptance, and clean replacement of looping children
 - Updated the shared copy of `tool-entry.ts` to oh-my-omp/shared@cdfac9e.
+- `help://flow/eval` starts with loading the helper, a Python cell of only `%load skill://omp-subagent-ng/flow.py` or a JavaScript cell of only `%load skill://omp-subagent-ng/flow.js`, and calls the flow through `flow.*` in every example; `tool.flow` is described as what the helper calls. The `flow` tool description's `help://flow/eval` line and `help://flow/incremental` name that `%load` cell
+- `skill://omp-subagent-ng`, `help://flow/eval`, `help://flow/incremental` and the `swarm:orchestrator` prompt describe calling the flow from Python cells beside JavaScript ones, with a Python form of every helper example
+- A Python `eval` cell that calls `tool.flow()`, `judge()`, `judge_batch()` or `completion()`, itself or in a script it runs with `%load`, is no longer refused: like JavaScript, it is refused only for `agent()` and `workpool()`, with the same reason as the JavaScript cell, word for word, in every delegation mode. In swarm mode a Python `tool.flow()` call runs and the host reports that the flow is not available in the session
+
+### Fixed
+
+- `flow.merge` in `flow.js` no longer reports a box or input named after an `Object.prototype` member (`constructor`, `toString`) as defined twice, and keeps a box or input named `__proto__`
 
 ## [0.9.0] - 2026-12-15
 
