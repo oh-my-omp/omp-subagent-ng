@@ -63,7 +63,7 @@ function swarmSession() {
 		Object.defineProperty(session, "runStartedAt", { value: Date.now() });
 		session.runEphemeralTurn = async () => {
 			asked.push(id);
-			return { replyText: `${id} is still working`, assistantMessage: assistantToolCall(id, "read", {}) };
+			return { replyText: `${id} is still working`, messages: [], assistantMessage: assistantToolCall(id, "read", {}) };
 		};
 		const abort = session.abort.bind(session);
 		session.abort = async (options) => {

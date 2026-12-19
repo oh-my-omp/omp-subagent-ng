@@ -93,6 +93,9 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 		get isStreaming() {
 			return take("isStreaming");
 		},
+		get reloadContext() {
+			return take("reloadContext");
+		},
 		get runStartedAt() {
 			return given.runStartedAt;
 		},

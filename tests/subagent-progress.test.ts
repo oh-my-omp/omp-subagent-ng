@@ -236,6 +236,7 @@ function progressSession(
 			const replyText = reply();
 			return {
 				replyText,
+				messages: [],
 				assistantMessage: {
 					role: "assistant",
 					provider: "anthropic",
