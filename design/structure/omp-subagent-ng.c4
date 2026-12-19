@@ -1,0 +1,106 @@
+specification {
+  element actor
+  element system
+  element container
+  element store
+  element component
+
+  tag external
+  tag contract
+}
+
+model {
+  operator = actor '操作员' {
+    description '在 omp 终端里驱动会话、调整插件设置并审批拆分请求的人'
+  }
+
+  plugin = system 'omp-subagent-ng' {
+    description '为 omp 会话提供对话分叉、子代理编排、swarm 委派，以及派发守卫与完成度裁判'
+
+    runtime = container '扩展运行时' {
+      technology 'omp 宿主进程内加载的扩展'
+      description '在每个会话里注册插件工具与钩子，执行分叉、编排、委派、守卫与裁判'
+    }
+
+    evalLib = container 'eval 编排库' {
+      technology 'omp eval 内核中运行的 Python 与 JavaScript 库'
+      description '让会话在 eval 单元里用普通代码调用编排工具'
+    }
+
+    forkRecords = store '分叉记录' {
+      technology '会话制品目录中的文件'
+      description '分叉子会话的请求副本、暂存对话与工作区起点'
+    }
+
+    flowLog = store '流程日志' {
+      technology '会话制品目录中的追加式文件'
+      description '每个会话一份流程的定义、提供值、结果与逐项笔记，流程状态的唯一来源'
+    }
+
+    passRecords = store '命令通过记录' {
+      technology '会话制品目录中的追加式文件'
+      description '编排者的命令在哪棵检出树上退出 0'
+    }
+
+    leases = store '路径租约登记' {
+      technology '检出 git 目录中的文件'
+      description '共享检出中哪些路径正由哪个代理持有'
+    }
+
+    usageCache = store '用量校准缓存' {
+      technology 'omp agent 目录中的文件'
+      description '子代理用量估算所用的校准常数与转写扫描缓存'
+    }
+  }
+
+  host = system 'omp 宿主' {
+    #external
+    description '承载会话与会话记录、子代理任务与后台作业、eval 内核，以及隔离工作区的创建与合并'
+  }
+
+  llm = system '模型提供方' {
+    #external
+    description '回应会话的模型请求与插件发起的裁判问询'
+  }
+
+  checkout = system 'Git 检出' {
+    #external
+    description '用户的仓库工作区与 git 目录'
+  }
+
+  // 顶层
+  operator -> host '驱动会话、调整设置并审批请求'
+  host -> plugin '调用插件工具并触发会话钩子'
+  plugin -> host '派发子代理、读写会话记录并投递消息'
+  plugin -> llm '发起派发与完成度裁判问询'
+  plugin -> checkout '读取检出树'
+  host -> llm '发送会话模型请求'
+  host -> checkout '创建与合并隔离工作区'
+
+  // plugin 容器层
+  host -> plugin.runtime '调用插件工具并触发会话钩子'
+  host -> plugin.evalLib '在 eval 单元中运行编排库'
+  plugin.evalLib -> host '经 eval 桥调用插件工具'
+  plugin.runtime -> host '派发子代理、读写会话记录并投递消息'
+  plugin.runtime -> llm '发起派发与完成度裁判问询'
+  plugin.runtime -> checkout '读取检出树'
+  plugin.runtime -> plugin.forkRecords '写入并读取分叉记录'
+  plugin.runtime -> plugin.flowLog '追加并重放流程日志'
+  plugin.runtime -> plugin.passRecords '写入并读取命令通过记录'
+  plugin.runtime -> plugin.leases '认领、核对与释放路径租约'
+  plugin.runtime -> plugin.usageCache '读写用量校准缓存'
+}
+
+views {
+  view index {
+    title 'omp-subagent-ng 系统上下文'
+    description 'omp-subagent-ng 为谁服务，又调用哪些外部系统'
+    include *
+  }
+
+  view pluginView of plugin {
+    title 'omp-subagent-ng 容器图'
+    description 'omp-subagent-ng 由哪些运行单元与存储组成，它们之间以及与外部怎样调用'
+    include *
+  }
+}

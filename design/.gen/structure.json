@@ -1,0 +1,261 @@
+{
+  "generatedBy": "ssot gen",
+  "elements": [
+    {
+      "fqn": "checkout",
+      "kind": "system",
+      "parent": null,
+      "children": [],
+      "tags": [
+        "external"
+      ],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "host",
+      "kind": "system",
+      "parent": null,
+      "children": [],
+      "tags": [
+        "external"
+      ],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "llm",
+      "kind": "system",
+      "parent": null,
+      "children": [],
+      "tags": [
+        "external"
+      ],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "operator",
+      "kind": "actor",
+      "parent": null,
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin",
+      "kind": "system",
+      "parent": null,
+      "children": [
+        "plugin.evalLib",
+        "plugin.flowLog",
+        "plugin.forkRecords",
+        "plugin.leases",
+        "plugin.passRecords",
+        "plugin.runtime",
+        "plugin.usageCache"
+      ],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.evalLib",
+      "kind": "container",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.flowLog",
+      "kind": "store",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.forkRecords",
+      "kind": "store",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.leases",
+      "kind": "store",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.passRecords",
+      "kind": "store",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.runtime",
+      "kind": "container",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.usageCache",
+      "kind": "store",
+      "parent": "plugin",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    }
+  ],
+  "relations": [
+    {
+      "source": "host",
+      "target": "checkout",
+      "title": "创建与合并隔离工作区"
+    },
+    {
+      "source": "host",
+      "target": "llm",
+      "title": "发送会话模型请求"
+    },
+    {
+      "source": "host",
+      "target": "plugin",
+      "title": "调用插件工具并触发会话钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.evalLib",
+      "title": "在 eval 单元中运行编排库"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime",
+      "title": "调用插件工具并触发会话钩子"
+    },
+    {
+      "source": "operator",
+      "target": "host",
+      "title": "驱动会话、调整设置并审批请求"
+    },
+    {
+      "source": "plugin",
+      "target": "checkout",
+      "title": "读取检出树"
+    },
+    {
+      "source": "plugin",
+      "target": "host",
+      "title": "派发子代理、读写会话记录并投递消息"
+    },
+    {
+      "source": "plugin",
+      "target": "llm",
+      "title": "发起派发与完成度裁判问询"
+    },
+    {
+      "source": "plugin.evalLib",
+      "target": "host",
+      "title": "经 eval 桥调用插件工具"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "checkout",
+      "title": "读取检出树"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "host",
+      "title": "派发子代理、读写会话记录并投递消息"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "llm",
+      "title": "发起派发与完成度裁判问询"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "plugin.flowLog",
+      "title": "追加并重放流程日志"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "plugin.forkRecords",
+      "title": "写入并读取分叉记录"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "plugin.leases",
+      "title": "认领、核对与释放路径租约"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "plugin.passRecords",
+      "title": "写入并读取命令通过记录"
+    },
+    {
+      "source": "plugin.runtime",
+      "target": "plugin.usageCache",
+      "title": "读写用量校准缓存"
+    }
+  ],
+  "views": [
+    {
+      "id": "index",
+      "of": null,
+      "nodes": [
+        "checkout",
+        "host",
+        "llm",
+        "operator",
+        "plugin"
+      ]
+    },
+    {
+      "id": "pluginView",
+      "of": "plugin",
+      "nodes": [
+        "checkout",
+        "host",
+        "llm",
+        "plugin",
+        "plugin.evalLib",
+        "plugin.flowLog",
+        "plugin.forkRecords",
+        "plugin.leases",
+        "plugin.passRecords",
+        "plugin.runtime",
+        "plugin.usageCache"
+      ]
+    }
+  ]
+}
