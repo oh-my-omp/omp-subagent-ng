@@ -15,11 +15,11 @@ model {
   }
 
   plugin = system 'omp-subagent-ng' {
-    description '让 omp 会话像调用函数一样用代码编排子代理，证明子代理交回的结果，并把守子代理的派发与交付'
+    description '让 omp 会话像调用函数一样用代码编排子代理，证明子代理交回的结果满足规约，并把守子代理的派发与交付'
 
     runtime = container '扩展运行时' {
       technology 'omp 宿主进程内加载的扩展'
-      description '在每个会话里以工具与钩子承担子代理的派发、证明与把关'
+      description '在每个会话里以工具与钩子承担子代理的派发、结果满足规约的证明与把关'
 
       forkTask = component '对话分叉' {
         description '派发一个接着调用方当前对话继续干活的子代理'
@@ -30,18 +30,18 @@ model {
 
       kernel = component '证明内核' {
         #contract
-        description '为 eval 编排库发起的子代理调用签发证明'
+        description '为 eval 编排库派发子代理、运行检查与裁判，签发结果满足规约的证明，并记入宿主转交的外部通知'
       }
 
       swarm = component '编排者委派' {
-        description '把主会话的一项任务交给一个编排者子代理完成'
+        description '把主会话的一项任务交给一个编排者子代理完成，并为它租下任务路径'
         metadata {
           group '委派'
         }
       }
 
       guards = component '派发守卫' {
-        description '把守子代理在共享检出中的派发与写入'
+        description '按派发规则拦截不合规的子代理派发与工具调用，并为子代理租下它编辑的文件'
         metadata {
           group '派发与交付关口'
         }
@@ -86,7 +86,7 @@ model {
 
   host = system 'omp 宿主' {
     #external
-    description '承载会话与会话记录、子代理任务与后台作业、eval 内核、隔离工作区的创建与合并，并接收远端 CI 等外部系统的通知'
+    description '承载会话与会话记录、子代理任务、eval 内核与隔离工作区，并接收远端 CI 等外部系统的通知'
   }
 
   llm = system '模型提供方' {
@@ -101,7 +101,7 @@ model {
 
   // 顶层
   operator -> host '驱动会话'
-  host -> plugin '调用本系统并转交收到的外部通知'
+  host -> plugin '调用本系统的工具、钩子与编排函数，并转交收到的外部通知'
   plugin -> host '经宿主派发子代理与读写会话'
   plugin -> llm '请求裁判结论'
   plugin -> checkout '在工作区运行项目的检查命令'
@@ -109,7 +109,7 @@ model {
   // plugin 容器层
   host -> plugin.runtime '调用工具与钩子并转交外部通知'
   host -> plugin.evalLib '在 eval 内核中运行编排函数'
-  plugin.evalLib -> host '经宿主调用证明内核的工具'
+  plugin.evalLib -> host '经宿主调用扩展运行时注册的证明工具'
   plugin.runtime -> host '派发子代理并读写会话'
   plugin.runtime -> llm '请求裁判结论'
   plugin.runtime -> checkout '在工作区运行项目的检查命令'
@@ -125,7 +125,7 @@ model {
   host -> plugin.runtime.completionJudge '在子代理交付前触发裁判钩子'
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.usage '调用用量工具'
-  plugin.runtime.kernel -> host '启动子代理并读取它的会话记录'
+  plugin.runtime.kernel -> host '在隔离工作区启动子代理并读取它的会话记录'
   plugin.runtime.kernel -> checkout '在工作区运行项目的检查命令'
   plugin.runtime.kernel -> llm '请求子代理结果是否满足规约的裁判'
   plugin.runtime.forkTask -> host '派发接续调用方对话的子代理'
@@ -134,8 +134,9 @@ model {
   plugin.runtime.swarm -> llm '请求新编排者与在跑编排者的冲突结论'
   plugin.runtime.swarm -> plugin.runtime.kernel '查询交回所需的证明'
   plugin.runtime.swarm -> plugin.leases '为编排者租下任务路径'
-  plugin.runtime.guards -> llm '请求派发合规结论'
-  plugin.runtime.guards -> plugin.leases '租下子代理首次编辑的文件'
+  plugin.runtime.guards -> llm '请求派发项是否多主题、是否限制报告长度的判断'
+  plugin.runtime.guards -> plugin.leases '为子代理租下它编辑的文件'
+  plugin.runtime.promptInject -> host '读取主会话中用户的原始请求'
   plugin.runtime.guards -> plugin.forkRecords '读取分叉来源'
   plugin.runtime.completionJudge -> host '读取会话记录与待办'
   plugin.runtime.completionJudge -> llm '请求完成度结论'

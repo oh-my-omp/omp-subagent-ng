@@ -200,7 +200,7 @@
     {
       "source": "host",
       "target": "plugin",
-      "title": "调用本系统并转交收到的外部通知"
+      "title": "调用本系统的工具、钩子与编排函数，并转交收到的外部通知"
     },
     {
       "source": "host",
@@ -270,7 +270,7 @@
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "经宿主调用证明内核的工具"
+      "title": "经宿主调用扩展运行时注册的证明工具"
     },
     {
       "source": "plugin.runtime",
@@ -325,7 +325,7 @@
     {
       "source": "plugin.runtime.guards",
       "target": "llm",
-      "title": "请求派发合规结论"
+      "title": "请求派发项是否多主题、是否限制报告长度的判断"
     },
     {
       "source": "plugin.runtime.guards",
@@ -335,7 +335,7 @@
     {
       "source": "plugin.runtime.guards",
       "target": "plugin.leases",
-      "title": "租下子代理首次编辑的文件"
+      "title": "为子代理租下它编辑的文件"
     },
     {
       "source": "plugin.runtime.kernel",
@@ -345,12 +345,17 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "host",
-      "title": "启动子代理并读取它的会话记录"
+      "title": "在隔离工作区启动子代理并读取它的会话记录"
     },
     {
       "source": "plugin.runtime.kernel",
       "target": "llm",
       "title": "请求子代理结果是否满足规约的裁判"
+    },
+    {
+      "source": "plugin.runtime.promptInject",
+      "target": "host",
+      "title": "读取主会话中用户的原始请求"
     },
     {
       "source": "plugin.runtime.swarm",
