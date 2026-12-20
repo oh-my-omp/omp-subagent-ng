@@ -67,7 +67,8 @@ inv mk_Kernel(t, ths, -, scs, ed, cands, rs) ==
   dom cands subset dom t.tree and
   rng cands subset dom scs and
   (forall s in set dom cands & Lcf`descends(t, scs(cands(s)).origin, s)) and
-  (forall r in set rng rs & r.origin in set dom t.tree)
+  (forall r in set rng rs & r.origin in set dom t.tree and r.scope in set dom scs union ed) and
+  (forall r in set rng rs & r.scope in set dom scs => Lcf`descends(t, scs(r.scope).origin, r.origin))
 init s == s = mk_Kernel(mk_Lcf`Trajectory({|->}, {|->}, {|->}), {|->}, {|->}, {|->}, {}, {|->}, {|->})
 end
 

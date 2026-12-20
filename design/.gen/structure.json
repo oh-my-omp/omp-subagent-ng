@@ -200,12 +200,12 @@
     {
       "source": "host",
       "target": "plugin",
-      "title": "调用工具与钩子"
+      "title": "调用工具与钩子并运行编排代码"
     },
     {
       "source": "host",
       "target": "plugin.evalLib",
-      "title": "执行会话写下的编排代码"
+      "title": "在 eval 内核中运行编排函数"
     },
     {
       "source": "host",
@@ -230,7 +230,7 @@
     {
       "source": "host",
       "target": "plugin.runtime.kernel",
-      "title": "转交推进与证明调用"
+      "title": "转交派发子代理与证明的调用"
     },
     {
       "source": "host",
@@ -260,7 +260,7 @@
     {
       "source": "plugin",
       "target": "host",
-      "title": "派发子代理并读写会话"
+      "title": "调用宿主工具、派发子代理并读写会话"
     },
     {
       "source": "plugin",
@@ -270,7 +270,7 @@
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "请求推进与证明工具"
+      "title": "调用派发子代理与证明的工具"
     },
     {
       "source": "plugin.runtime",
@@ -315,7 +315,7 @@
     {
       "source": "plugin.runtime.forkTask",
       "target": "host",
-      "title": "派发子代理并读取来源会话请求"
+      "title": "读取调用方会话的对话并派发子代理"
     },
     {
       "source": "plugin.runtime.forkTask",
@@ -335,7 +335,7 @@
     {
       "source": "plugin.runtime.guards",
       "target": "plugin.leases",
-      "title": "登记放行派发的写入路径"
+      "title": "为首次编辑的子代理租下文件"
     },
     {
       "source": "plugin.runtime.kernel",
@@ -345,12 +345,12 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "host",
-      "title": "派发推进与裁判子代理并读写会话"
+      "title": "派发干活与裁判子代理并读写会话"
     },
     {
       "source": "plugin.runtime.promptInject",
       "target": "host",
-      "title": "读取根会话提示并注入目标子代理"
+      "title": "读取主会话的用户请求并注入目标子代理"
     },
     {
       "source": "plugin.runtime.swarm",
@@ -360,17 +360,17 @@
     {
       "source": "plugin.runtime.swarm",
       "target": "llm",
-      "title": "请求新任务与在跑任务的冲突结论"
+      "title": "请求新编排者与在跑编排者的冲突结论"
     },
     {
       "source": "plugin.runtime.swarm",
       "target": "plugin.leases",
-      "title": "登记任务涉及的路径"
+      "title": "为编排者租下任务路径"
     },
     {
       "source": "plugin.runtime.swarm",
       "target": "plugin.runtime.kernel",
-      "title": "查询验证命令是否已在现在的工作区证实"
+      "title": "查询交回所需的证明"
     },
     {
       "source": "plugin.runtime.usage",
