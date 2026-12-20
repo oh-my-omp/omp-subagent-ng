@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "carrier": "quint",
+  "module": "act_lifecycle",
+  "items": {
+    "action:checkCandidate": {
+      "version": "sha256:ca68c197b6876a52",
+      "title": "检查候选",
+      "description": "在候选截面的工作区跑验证命令，通过与否由命令决定。"
+    },
+    "action:closeScope": {
+      "version": "sha256:d6ad02a4d87ff572",
+      "title": "结束目标",
+      "description": "检查通过的定理闭合目标，宿主移除该范围候选保留的工作区。"
+    },
+    "action:dropScope": {
+      "version": "sha256:ec48610848e62265",
+      "title": "放弃目标",
+      "description": "结束范围，宿主移除该范围候选保留的工作区。"
+    },
+    "action:land": {
+      "version": "sha256:64bdc37413094c33",
+      "title": "推进落地",
+      "description": "子会话交回结束截面；范围仍打开时工作区转为候选保留，已结束时移除。"
+    },
+    "action:loseChild": {
+      "version": "sha256:38e8ecfbe464c5bd",
+      "title": "子会话丢失",
+      "description": "子会话停下而不交回结束截面，工作区仍在。"
+    },
+    "action:openScope": {
+      "version": "sha256:41a62b2451b8b7e9",
+      "title": "打开目标",
+      "description": "从父会话的一个截面出发打开一个新范围。"
+    },
+    "action:reapRun": {
+      "version": "sha256:7477cf20ca05cf3c",
+      "title": "收回推进",
+      "description": "子会话已停下时撤下在途推进，宿主移除它的工作区。"
+    },
+    "action:spawnRun": {
+      "version": "sha256:c27fe86d020e6727",
+      "title": "发起推进",
+      "description": "在打开的范围里派发子会话，宿主为它建隔离工作区。"
+    },
+    "module": {
+      "version": "sha256:ef30c36147e2f4dd",
+      "title": "推进生命周期与目标范围收束",
+      "summary": "子会话推进、晚到落地、子会话丢失与目标收束之间的交错。",
+      "concern": [
+        "推进在所属范围结束后才回来，结束截面却登记进别的范围成为候选（热点 #126/#109）。",
+        "子会话丢失或范围结束后，它占用的隔离工作区既不属于在途推进也不属于候选而被遗留（热点 #57、#124/#107）。"
+      ]
+    },
+    "participant:child": {
+      "version": "sha256:67489ceb9e978122",
+      "title": "子会话",
+      "description": "被派发的子会话，结束时交回结束截面。"
+    },
+    "participant:host": {
+      "version": "sha256:db14c23a09572ddd",
+      "title": "宿主环境",
+      "description": "cell 中断或宿主终止让子会话停下而不交回结果。"
+    },
+    "participant:orchestrator": {
+      "version": "sha256:52d691aa77bed44a",
+      "title": "编排者",
+      "description": "eval 里的编排代码：打开与结束目标、派发推进、检查候选、收回丢失的推进。"
+    },
+    "property:candidatesFromOwnScope": {
+      "version": "sha256:2cb1e8cb8f28ac8b",
+      "title": "候选只来自本范围",
+      "description": "每个候选截面都从它所属范围的起点推进而来。"
+    },
+    "property:noOrphanWorktree": {
+      "version": "sha256:e45e4e071cd3f2e4",
+      "title": "无遗留工作区",
+      "description": "每个隔离工作区都属于在途推进或打开范围的候选。"
+    },
+    "property:safety": {
+      "version": "sha256:a0ec833096101f18",
+      "title": "底线",
+      "description": "候选只来自本范围，且没有遗留的隔离工作区。"
+    },
+    "target:witnessCandidateHeld": {
+      "version": "sha256:61b51c3f7ee8027d",
+      "title": "候选保留工作区",
+      "description": "落地的结束截面成为候选并保留工作区。"
+    },
+    "target:witnessClosed": {
+      "version": "sha256:08988fd4e92b3178",
+      "title": "候选收束",
+      "description": "检查通过的候选让目标结束，范围放下全部候选。"
+    },
+    "target:witnessLateLanding": {
+      "version": "sha256:e538bb9468521f46",
+      "title": "晚到落地",
+      "description": "推进回来时所属范围已经结束，结束截面被丢弃。"
+    },
+    "target:witnessReaped": {
+      "version": "sha256:8ca71d537828b3c2",
+      "title": "丢失后收回",
+      "description": "子会话丢失后，编排者撤下它的在途推进。"
+    },
+    "var:kern": {
+      "version": "sha256:692b5c0881100279",
+      "title": "证明器",
+      "description": "证明器契约的状态。"
+    },
+    "var:live": {
+      "version": "sha256:1f102f275ada2725",
+      "title": "运行中的子会话",
+      "description": "宿主上仍在运行的子会话。"
+    },
+    "var:wtRun": {
+      "version": "sha256:e8e6e95fe1272f54",
+      "title": "推进工作区",
+      "description": "在途推进占用的隔离工作区。"
+    },
+    "var:wtSnap": {
+      "version": "sha256:02f6a5d776241ce3",
+      "title": "候选工作区",
+      "description": "候选截面保留的隔离工作区。"
+    }
+  }
+}
