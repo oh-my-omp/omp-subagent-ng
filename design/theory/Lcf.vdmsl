@@ -133,7 +133,7 @@ functions
   oracleFree : Thm -> bool
   oracleFree(th) == th.oracles = {};
 
-  -- REQ-3：对账：主语截面落盘时的工作区就是见证的 tree
+  -- REQ-3：对账：主语截面落盘时的工作区就是见证的 tree；见证是宿主对工作区的观测，即外挂在系统内定理上的那条对账凭据，合并后定理才从轨迹上的命题拔高为工作区上的结论
   reconcile : Thm * Trajectory * Tree -> Reconciled
   reconcile(th, t, w) == mk_Reconciled(w, th.concl.spec, th.oracles, {})
   pre th.concl.subject in set dom t.tree and t.tree(th.concl.subject) = w;

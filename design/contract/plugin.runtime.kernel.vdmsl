@@ -40,7 +40,7 @@ types
   -- 在途推进：属于哪个范围，从哪个截面出发。
   Run :: scope : ScopeId
          origin : Lcf`Snapshot;
-  -- 推进结束的落点：新截面、它落盘时观测到的工作区、这一步经 tool call 写过的路径。
+  -- 推进结束的落点：新截面、宿主在它落盘时观测到的工作区、这一步经 tool call 写过的路径；工作区观测只由宿主给出，eval 编排代码无法构造。
   Landing :: snapshot : Lcf`Snapshot
              tree : Lcf`Tree
              writes : set of Lcf`Path;
@@ -82,7 +82,7 @@ functions
   held(scs, cands, s) == s in set dom cands or exists g in set rng scs & g.origin = s;
 
 operations
-  -- 打开目标：登记起点截面与它落盘时的工作区，开始一个从未用过的范围。
+  -- 打开目标：登记起点截面与宿主观测到的它的工作区，开始一个从未用过的范围；工作区观测只由宿主给出，eval 编排代码无法构造。
   openGoal(g : Lcf`Goal, w : Lcf`Tree) r : ScopeId
   ext rd ended
       wr traj, scopes
