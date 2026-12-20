@@ -49,6 +49,7 @@ module plugin_runtime_kernel {
   type RunId = str
   type Run = { scope: ScopeId, origin: Lcf::Snapshot }
   type Landing = { snapshot: Lcf::Snapshot, tree: Lcf::Tree, writes: Set[Lcf::Path] }
+  type Observed = { snapshot: Lcf::Snapshot, tree: Lcf::Tree }
   type RedGreenRef = { origin: Lcf::Snapshot, red: ThmId, green: ThmId }
   type Failed = | Failed_Failed
   type Passed = | Passed_Passed
@@ -65,9 +66,9 @@ module plugin_runtime_kernel {
     | spawn({ sc: ScopeId, s: Lcf::Snapshot, result: RunId })
     | settle({ rid: RunId, l: Landing, result: Settle_Result })
     | abandon({ rid: RunId })
-    | check({ c: Lcf::Checker, s: Lcf::Snapshot, result: Check_Result })
-    | refute({ c: Lcf::Checker, s: Lcf::Snapshot, result: Refute_Result })
-    | judge({ p: Lcf::Prop, result: Judge_Result })
+    | check({ c: Lcf::Checker, o: Observed, result: Check_Result })
+    | refute({ c: Lcf::Checker, o: Observed, result: Refute_Result })
+    | judge({ p: Lcf::Prop, w: Lcf::Tree, result: Judge_Result })
     | conjoin({ a: ThmId, b: ThmId, result: ThmId })
     | regressed({ claim: Lcf::Regressed, e: RedGreenRef, result: ThmId })
     | closeGoal({ sc: ScopeId, t: ThmId })

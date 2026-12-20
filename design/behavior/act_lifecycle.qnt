@@ -69,7 +69,7 @@ module act_lifecycle {
         | abandon(a) => { ...s, runs: without(s.runs, a.rid), retired: s.retired.union(Set(a.rid)) }
         | check(a) => match a.result {
             | Check_Result_ThmId(t) => { ...s,
-                thms: s.thms.put(t, { concl: { subject: a.s, spec: Set(Lcf::Atom_Passes({ checker: a.c })) }, oracles: Set() }) }
+                thms: s.thms.put(t, { concl: { subject: a.o.snapshot, spec: Set(Lcf::Atom_Passes({ checker: a.c })) }, oracles: Set() }) }
             | Check_Result_Failed(_) => s
           }
         | closeGoal(a) => { ...s, scopes: without(s.scopes, a.sc), ended: s.ended.union(Set(a.sc)),
@@ -125,14 +125,14 @@ module act_lifecycle {
     commit(plugin_runtime_kernel(Kern::spawn({ sc: g, s: s, result: r }))),
   }
 
-  // 检查候选：在候选截面的工作区跑验证命令，通过与否由命令决定。
+  // 检查候选：在候选截面的工作区跑验证命令，宿主观测到的工作区就是截面登记的那棵，通过与否由命令决定。
   action checkCandidate(s: Lcf::Snapshot, t: Kern::ThmId, pass: bool): bool = all {
     s.in(kern.candidates.keys()),
     not(pass) or not(t.in(kern.thms.keys())),
     val res = if (pass) Kern::Check_Result_ThmId(t) else Kern::Check_Result_Failed(Kern::Failed_Failed)
     all {
       epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
-      commit(plugin_runtime_kernel(Kern::check({ c: VERIFY, s: s, result: res }))),
+      commit(plugin_runtime_kernel(Kern::check({ c: VERIFY, o: { snapshot: s, tree: kern.traj.tree.get(s) }, result: res }))),
     }
   }
 
@@ -292,6 +292,10 @@ module act_lifecycle {
   // 回执晚于子会话停下：子会话已停下，回执还没送达，目录只靠回执保住。
   val witnessReceiptHeld = receipts.exists(r => not(r.in(live)) and r.in(dirs))
   pure val maxSteps_witnessReceiptHeld = 20
+  // 范围结束后子会话仍在运行：推进所属的范围已结束，它的子会话还在运行，目录由运行中的子会话保住。
+  val witnessLiveAfterEnd = live.exists(r =>
+    r.in(kern.runs.keys()) and kern.runs.get(r).scope.in(kern.ended) and r.in(dirs))
+  pure val maxSteps_witnessLiveAfterEnd = 20
   // 停下后收回：编排者撤下一次在途推进，它的子会话已不在运行、目录还在（子会话没交回就停下，或交回的回执随崩溃丢失）。
   val witnessReaped = match lastCall {
     | plugin_runtime_kernel(op) => match op {

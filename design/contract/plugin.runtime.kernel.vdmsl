@@ -1,6 +1,6 @@
 -- 证明内核：登记子会话从哪条会话记录出发、落到哪条记录、由哪次推进交回，执行检查与裁判，只经推理规则签发定理；已对账结论由定理对账得到，或由宿主送来的外部通知给出并标为只靠通知成立。
 -- 只写端口在数据上的前后条件；子会话结束回执与范围结束之间的先后由 design/behavior 持有。
--- 精度停在“定理只由规则签发、句柄只引用已签发的值、检查与裁判只作用于仍有工作区的截面、范围结束后不再持有候选、已落地截面可查到交回它的推进、系统内证实的通过只认不靠外部通知的检查”：子会话内容、命令输出、通知内容与裁判记录的模型和尝试次数保持不透明。
+-- 精度停在“定理只由规则签发、句柄只引用已签发的值、检查与裁判只作用于仍有工作区且运行时工作区与登记一致的截面、范围结束后不再持有候选、已落地截面可查到交回它的推进、系统内证实的通过只认不靠外部通知的检查”：子会话内容、命令输出、通知内容与裁判记录的模型和尝试次数保持不透明。
 module plugin_runtime_kernel
 imports
   from Lcf
@@ -11,16 +11,16 @@ imports
       descends; conj; regress; closes; reconcile; notice; checked; mergeRecs
 exports
   types
-    ScopeId; ThmId; RecId; RunId; struct Run; struct Landing; struct RedGreenRef;
+    ScopeId; ThmId; RecId; RunId; struct Run; struct Landing; struct Observed; struct RedGreenRef;
     struct Failed; struct Passed; struct Unjudged; struct Dropped
   operations
     openGoal : Lcf`Goal * Lcf`Tree ==> ScopeId;
     spawn : ScopeId * Lcf`Snapshot ==> RunId;
     settle : RunId * Landing ==> Lcf`Snapshot | Dropped;
     abandon : RunId ==> ();
-    check : Lcf`Checker * Lcf`Snapshot ==> ThmId | Failed;
-    refute : Lcf`Checker * Lcf`Snapshot ==> ThmId | Passed;
-    judge : Lcf`Prop ==> ThmId | Unjudged;
+    check : Lcf`Checker * Observed ==> ThmId | Failed;
+    refute : Lcf`Checker * Observed ==> ThmId | Passed;
+    judge : Lcf`Prop * Lcf`Tree ==> ThmId | Unjudged;
     conjoin : ThmId * ThmId ==> ThmId;
     regressed : Lcf`Regressed * RedGreenRef ==> ThmId;
     closeGoal : ScopeId * ThmId ==> ();
@@ -37,7 +37,7 @@ types
   ScopeId = token; -- 一个目标范围的标识，范围打开或已结束
   ThmId = token; -- 交给 eval 的定理句柄
   RecId = token; -- 交给 eval 的已对账结论句柄
-  RunId = token; -- 一次推进的标识，推进在途或已撤下
+  RunId = token; -- 一次推进的标识，推进在途或已结束
   -- 在途推进：属于哪个范围，从哪个截面出发。
   Run :: scope : ScopeId
          origin : Lcf`Snapshot;
@@ -45,6 +45,9 @@ types
   Landing :: snapshot : Lcf`Snapshot
              tree : Lcf`Tree
              writes : set of Lcf`Path;
+  -- 检查运行处：被检查的截面，以及宿主在运行命令时观测到的它的工作区；工作区观测只由宿主给出，eval 编排代码无法构造。
+  Observed :: snapshot : Lcf`Snapshot
+              tree : Lcf`Tree;
   -- 先红后绿的句柄：测试改动之前的截面，以及之后的失败与通过定理。
   RedGreenRef :: origin : Lcf`Snapshot
                  red : ThmId
@@ -54,7 +57,7 @@ types
   Unjudged = <Unjudged>; -- 裁判没有认定规约成立
   Dropped = <Dropped>; -- 推进结束时所属范围已经结束
 
--- 内核记下的轨迹、已签发的定理与结论、打开与已结束的范围、范围持有的候选截面、在途与已撤下的推进、已落地截面由哪次推进交回。
+-- 内核记下的轨迹、已签发的定理与结论、打开与已结束的范围、范围持有的候选截面、在途与已结束的推进、已落地截面由哪次推进交回。
 state Kernel of
   traj : Lcf`Trajectory -- 截面轨迹
   thms : map ThmId to Lcf`Thm -- 已签发定理
@@ -63,7 +66,7 @@ state Kernel of
   ended : set of ScopeId -- 已结束的目标范围
   candidates : map Lcf`Snapshot to ScopeId -- 范围持有的候选截面
   runs : map RunId to Run -- 在途推进
-  retired : set of RunId -- 已落地或已撤下的推进
+  retired : set of RunId -- 已结束的推进：已落地、结束截面被丢弃或已撤下
   landedBy : map Lcf`Snapshot to RunId -- 已落地截面由哪次推进交回
 inv mk_Kernel(t, ths, -, scs, ed, cands, rs, rt, lb) ==
   dom rs inter rt = {} and
@@ -128,28 +131,29 @@ operations
   post runs = {rid} <-: runs~ and retired = retired~ union {rid};
 
   -- REQ-2：检查命令在仍有工作区的截面上通过时签发“通过”定理，不依赖任何裁判
-  check(c : Lcf`Checker, s : Lcf`Snapshot) r : ThmId | Failed
-  ext rd scopes, candidates
+  -- 宿主在运行命令时观测到的工作区必须与截面登记的一致；不一致说明工作区被系统外改动，命令不是在这个截面上跑的。
+  check(c : Lcf`Checker, o : Observed) r : ThmId | Failed
+  ext rd traj, scopes, candidates
       wr thms
-  pre held(scopes, candidates, s)
+  pre held(scopes, candidates, o.snapshot) and traj.tree(o.snapshot) = o.tree
   post (r = <Failed> and thms = thms~) or
        (r not in set dom thms~ and
-        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(s, {mk_Lcf`Passes(c)}), {})});
+        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(o.snapshot, {mk_Lcf`Passes(c)}), {})});
 
-  -- REQ-6：检查命令在仍有工作区的截面上没有通过时签发“失败”定理，供先红后绿使用
-  refute(c : Lcf`Checker, s : Lcf`Snapshot) r : ThmId | Passed
-  ext rd scopes, candidates
+  -- REQ-6：检查命令在仍有工作区的截面上没有通过时签发“失败”定理，供先红后绿使用；运行时的工作区观测与 check 同样要与登记一致
+  refute(c : Lcf`Checker, o : Observed) r : ThmId | Passed
+  ext rd traj, scopes, candidates
       wr thms
-  pre held(scopes, candidates, s)
+  pre held(scopes, candidates, o.snapshot) and traj.tree(o.snapshot) = o.tree
   post (r = <Passed> and thms = thms~) or
        (r not in set dom thms~ and
-        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(s, {mk_Lcf`Fails(c)}), {})});
+        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(o.snapshot, {mk_Lcf`Fails(c)}), {})});
 
-  -- REQ-2：裁判在仍有工作区的截面上认定规约成立时签发定理，并记下证明内核自己执行的这次裁判；记下的模型与尝试次数由实现决定
-  judge(p : Lcf`Prop) r : ThmId | Unjudged
-  ext rd scopes, candidates
+  -- REQ-2：裁判在仍有工作区的截面上认定规约成立时签发定理，并记下证明内核自己执行的这次裁判；记下的模型与尝试次数由实现决定；裁判读到的工作区观测与 check 同样要与登记一致
+  judge(p : Lcf`Prop, w : Lcf`Tree) r : ThmId | Unjudged
+  ext rd traj, scopes, candidates
       wr thms
-  pre held(scopes, candidates, p.subject)
+  pre held(scopes, candidates, p.subject) and traj.tree(p.subject) = w
   post (r = <Unjudged> and thms = thms~) or
        (r not in set dom thms~ and
         dom thms = dom thms~ union {r} and {r} <-: thms = thms~ and

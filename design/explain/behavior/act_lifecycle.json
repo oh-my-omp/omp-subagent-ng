@@ -4,74 +4,74 @@
   "module": "act_lifecycle",
   "items": {
     "action:checkCandidate": {
-      "version": "sha256:a5d73a6f6dc74a15",
+      "version": "sha256:4e430641dddd3607",
       "title": "检查候选",
-      "description": "在候选截面的工作区跑验证命令，通过与否由命令决定。"
+      "description": "在候选截面的工作区跑验证命令，宿主观测到的工作区就是截面登记的那棵，通过与否由命令决定。"
     },
     "action:closeScope": {
-      "version": "sha256:8895082fd0c5e155",
+      "version": "sha256:0f446ecaf9c0a32d",
       "title": "结束目标",
       "description": "定理覆盖目标规约时结束范围，范围放下它的全部候选。"
     },
     "action:crash": {
-      "version": "sha256:bf7270d33c1b3c45",
+      "version": "sha256:192fd07a99ea9590",
       "title": "omp 进程崩溃",
       "description": "子会话随进程结束，待启动线、未送达的回执与待移除队列清空，证明内核状态与磁盘上的目录保留。"
     },
     "action:deliver": {
-      "version": "sha256:3674b2e98a7aabbe",
+      "version": "sha256:a57d90623938b788",
       "title": "送达回执",
       "description": "宿主截下子会话轨迹的结束截面，带上它观测到的工作区与这一步写过的路径送到证明内核，证明内核决定它成为候选还是被丢弃。"
     },
     "action:dropScope": {
-      "version": "sha256:5ca04e896fddecb2",
+      "version": "sha256:b9d78a06bfcf5c4b",
       "title": "放弃目标",
       "description": "结束范围，范围放下它的全部候选。"
     },
     "action:exitChild": {
-      "version": "sha256:e4b7e9835918a1eb",
+      "version": "sha256:32744ea4a7a27a52",
       "title": "子会话停下",
       "description": "子会话被 cell 中断或宿主终止，没有交回结束截面；目录仍在。"
     },
     "action:handBack": {
-      "version": "sha256:0fd1d68beb24e472",
+      "version": "sha256:dbed89032e8cbe39",
       "title": "交回",
       "description": "子会话交回后停下，回执等宿主送达。"
     },
     "action:openScope": {
-      "version": "sha256:a03ceb193c190c34",
+      "version": "sha256:00f9a3221217d397",
       "title": "打开目标",
       "description": "从父会话的一个截面，或从仍被持有的已落地截面（候选或打开范围的起点）出发，打开一个新范围。"
     },
     "action:reapRun": {
-      "version": "sha256:e43cc9309249e134",
+      "version": "sha256:5b5e9b00b05eaa98",
       "title": "收回推进",
       "description": "推进没有运行中的子会话、没有未送达的回执、也不在待启动线上时撤下它。"
     },
     "action:releaseDir": {
-      "version": "sha256:de2a743be87c0a30",
+      "version": "sha256:f31f92159dc05d50",
       "title": "移除目录",
       "description": "宿主取走待移除的目录并删掉它。"
     },
     "action:releaseRun": {
-      "version": "sha256:92b80d575cb2e03a",
+      "version": "sha256:a01a51c4569cc835",
       "title": "释放目录",
       "description": "目录不再被运行中的子会话、未送达的回执、候选、打开范围的起点或待启动推进的出发截面持有时，编排者把它排进待移除。"
     },
     "action:spawnRun": {
-      "version": "sha256:7a09414fa241fbd7",
+      "version": "sha256:32d9417ed1d4f228",
       "title": "发起推进",
       "description": "从范围起点或本范围的候选出发登记一个从未用过的推进，交给宿主启动。"
     },
     "action:startChild": {
-      "version": "sha256:855e9550a8ee6628",
+      "version": "sha256:fb4a4cc0f4428053",
       "title": "启动子会话",
       "description": "宿主取走待启动的推进，建一个以推进标识命名的隔离目录。"
     },
     "module": {
-      "version": "sha256:42bbcab52ff82fd2",
+      "version": "sha256:7f4f3691c0ae482c",
       "title": "推进生命周期与隔离目录收束",
-      "summary": "子会话推进、回执晚于子会话停下、子会话中途停下、omp 进程崩溃、嵌套目标与目标收束之间，宿主隔离目录的创建、保留与释放。目录以推进标识命名，推进标识从不复用；截面由哪次推进交回由证明内核在落地时记下，结束截面与它的工作区观测由宿主在送达回执时给出。运行中的子会话、未送达的回执、仍有工作区的截面（候选或打开范围的起点）与待启动推进的出发截面持有目录；不再被持有的已落地截面不能再当范围起点，其余目录由编排者排进待移除、宿主删掉。编排者、宿主与子会话同在一个 omp 进程内，崩溃时子会话随进程结束，待启动请求、未送达的回执与待移除请求一并丢失，证明内核状态与磁盘上的目录保留。",
+      "summary": "子会话推进、回执晚于子会话停下、子会话中途停下、omp 进程崩溃、嵌套目标与目标收束之间，宿主隔离目录的创建、保留与释放。目录以推进标识命名，推进标识从不复用；截面由哪次推进交回由证明内核在落地时记下，结束截面与它的工作区观测由宿主在送达回执时给出。运行中的子会话（所属范围结束后也一样）、未送达的回执、仍有工作区的截面（候选或打开范围的起点）与待启动推进的出发截面持有目录；不再被持有的已落地截面不能再当范围起点，其余目录由编排者排进待移除、宿主删掉。编排者、宿主与子会话同在一个 omp 进程内，崩溃时子会话随进程结束，待启动请求、未送达的回执与待移除请求一并丢失，证明内核状态与磁盘上的目录保留。",
       "concern": [
         "推进在所属范围结束后才回来、子会话中途停下或 omp 进程崩溃时，隔离目录被提前移除，让仍在运行的子会话、尚未送达的回执、仍有工作区的截面（候选或打开范围的起点）或待启动推进的出发截面失去工作区（热点 #126/#109 晚到回执唤醒已停编排者，#57 cell 中断取消子代理，#124/#107 保活期无法停止）。"
       ]
@@ -135,6 +135,11 @@
       "version": "sha256:a0a7efe58474c9c7",
       "title": "晚到落地",
       "description": "回执送达时所属范围已结束，结束截面被丢弃、不成为候选，推进的目录还在。"
+    },
+    "target:witnessLiveAfterEnd": {
+      "version": "sha256:539f959c27bc7461",
+      "title": "范围结束后子会话仍在运行",
+      "description": "推进所属的范围已结束，它的子会话还在运行，目录由运行中的子会话保住。"
     },
     "target:witnessNestedOrigin": {
       "version": "sha256:b9e537f93be3daf2",
