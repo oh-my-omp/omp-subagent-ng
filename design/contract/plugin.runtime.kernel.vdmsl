@@ -72,7 +72,7 @@ inv mk_Kernel(t, ths, -, scs, ed, cands, rs, rt, lb) ==
   (forall th in set rng ths & th.concl.subject in set dom t.tree) and
   (forall g in set rng scs & g.origin in set dom t.tree) and
   dom scs inter ed = {} and
-  dom cands subset dom t.tree and
+  dom cands subset dom lb and
   rng cands subset dom scs and
   (forall s in set dom cands & Lcf`descends(t, scs(cands(s)).origin, s)) and
   (forall r in set rng rs & r.origin in set dom t.tree and r.scope in set dom scs union ed) and
@@ -88,10 +88,12 @@ functions
 operations
   -- 打开目标：登记起点截面与宿主观测到的它的工作区，开始一个从未用过的范围；工作区观测只由宿主给出，eval 编排代码无法构造。
   -- 起点已登记时，这次观测必须与登记的一致；不一致说明工作区被系统外改动，调用方不能从这个截面打开目标，只能从新的截面打开。
+  -- 起点是已落地截面时，它必须仍有工作区（候选或打开范围的起点）；不再被持有的截面，工作区可能已释放。
   openGoal(g : Lcf`Goal, w : Lcf`Tree) r : ScopeId
-  ext rd ended
+  ext rd ended, candidates
       wr traj, scopes
-  pre g.origin in set dom traj.tree => traj.tree(g.origin) = w
+  pre (g.origin in set dom traj.tree => traj.tree(g.origin) = w) and
+      (g.origin in set dom traj.parent => held(scopes, candidates, g.origin))
   post r not in set dom scopes~ and r not in set ended and
        scopes = scopes~ munion {r |-> g} and
        traj = mk_Lcf`Trajectory(traj~.parent, traj~.tree ++ {g.origin |-> w}, traj~.writes);
