@@ -8,7 +8,7 @@ imports
       Snapshot; Checker; Path; Passes; Fails; Regressed; Spec; Prop; Goal; Tree;
       Trajectory; Thm; Reconciled; RedGreen
     functions
-      descends; conj; regress; closes; reconcile; mergeRecs
+      descends; conj; regress; closes; reconcile; notice; checked; mergeRecs
 exports
   types
     ScopeId; ThmId; RecId; RunId; struct Run; struct Landing; struct RedGreenRef;
@@ -63,8 +63,10 @@ state Kernel of
   candidates : map Lcf`Snapshot to ScopeId -- 范围持有的候选截面
   runs : map RunId to Run -- 在途推进
   retired : set of RunId -- 已落地或已撤下的推进
-inv mk_Kernel(t, ths, -, scs, ed, cands, rs, rt) ==
+  landedBy : map Lcf`Snapshot to RunId -- 已落地截面由哪次推进交回
+inv mk_Kernel(t, ths, -, scs, ed, cands, rs, rt, lb) ==
   dom rs inter rt = {} and
+  dom lb = dom t.parent and
   (forall th in set rng ths & th.concl.subject in set dom t.tree) and
   (forall g in set rng scs & g.origin in set dom t.tree) and
   dom scs inter ed = {} and
@@ -73,7 +75,7 @@ inv mk_Kernel(t, ths, -, scs, ed, cands, rs, rt) ==
   (forall s in set dom cands & Lcf`descends(t, scs(cands(s)).origin, s)) and
   (forall r in set rng rs & r.origin in set dom t.tree and r.scope in set dom scs union ed) and
   (forall r in set rng rs & r.scope in set dom scs => Lcf`descends(t, scs(r.scope).origin, r.origin))
-init s == s = mk_Kernel(mk_Lcf`Trajectory({|->}, {|->}, {|->}), {|->}, {|->}, {|->}, {}, {|->}, {|->}, {})
+init s == s = mk_Kernel(mk_Lcf`Trajectory({|->}, {|->}, {|->}), {|->}, {|->}, {|->}, {}, {|->}, {|->}, {}, {|->})
 end
 
 functions
@@ -83,6 +85,7 @@ functions
 
 operations
   -- 打开目标：登记起点截面与宿主观测到的它的工作区，开始一个从未用过的范围；工作区观测只由宿主给出，eval 编排代码无法构造。
+  -- 起点已登记时，这次观测必须与登记的一致；不一致说明工作区被系统外改动，调用方不能从这个截面打开目标，只能从新的截面打开。
   openGoal(g : Lcf`Goal, w : Lcf`Tree) r : ScopeId
   ext rd ended
       wr traj, scopes
@@ -102,16 +105,17 @@ operations
   -- REQ-1：推进像函数一样从一个截面得到下一个截面；范围仍打开时结束截面接到出发截面之后并成为该范围的候选，范围已结束时什么也不登记
   settle(rid : RunId, l : Landing) r : Lcf`Snapshot | Dropped
   ext rd scopes
-      wr traj, candidates, runs, retired
+      wr traj, candidates, runs, retired, landedBy
   pre rid in set dom runs and l.snapshot not in set dom traj.tree
   post runs = {rid} <-: runs~ and retired = retired~ union {rid} and
        ((runs~(rid).scope in set dom scopes and r = l.snapshot and
          traj = mk_Lcf`Trajectory(traj~.parent munion {l.snapshot |-> runs~(rid).origin},
                                   traj~.tree munion {l.snapshot |-> l.tree},
                                   traj~.writes munion {l.snapshot |-> l.writes}) and
-         candidates = candidates~ munion {l.snapshot |-> runs~(rid).scope}) or
+         candidates = candidates~ munion {l.snapshot |-> runs~(rid).scope} and
+         landedBy = landedBy~ munion {l.snapshot |-> rid}) or
         (runs~(rid).scope not in set dom scopes and r = <Dropped> and
-         traj = traj~ and candidates = candidates~));
+         traj = traj~ and candidates = candidates~ and landedBy = landedBy~));
 
   -- 放弃推进：撤下一次在途推进，不登记任何截面。
   abandon(rid : RunId)
@@ -187,7 +191,7 @@ operations
   -- REQ-4：宿主把收到的外部通知交给证明内核，记成全部原子只靠通知成立的已对账结论；内核不核验通知内容
   attest(w : Lcf`Tree, sp : Lcf`Spec) r : RecId
   ext wr recs
-  post r not in set dom recs~ and recs = recs~ munion {r |-> mk_Lcf`Reconciled(w, sp, {}, sp)};
+  post r not in set dom recs~ and recs = recs~ munion {r |-> Lcf`notice(w, sp)};
 
   -- REQ-3、REQ-4：同一棵 tree 上的已对账结论合并
   mergeReconciled(a : RecId, b : RecId) r : RecId
@@ -198,6 +202,6 @@ operations
   -- 系统内证实的通过：存在一条不依赖裁判的已对账结论，它的 tree 就是交来的工作区观测，且这条命令通过不只靠外部通知。
   certifiedPass(c : Lcf`Checker, w : Lcf`Tree) r : bool
   ext rd recs
-  post r <=> exists x in set rng recs & x.tree = w and mk_Lcf`Passes(c) in set x.spec \ x.attested and x.oracles = {}
+  post r <=> exists x in set rng recs & x.tree = w and mk_Lcf`Passes(c) in set Lcf`checked(x) and x.oracles = {}
 
 end plugin_runtime_kernel

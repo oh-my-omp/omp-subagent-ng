@@ -30,11 +30,11 @@ model {
 
       kernel = component '证明内核' {
         #contract
-        description '为 eval 编排库派发子代理、运行检查与裁判，签发结果满足规约的证明；宿主转交的外部通知也收为一类只靠通知成立的结论'
+        description '为 eval 编排库派发子代理、运行检查与裁判并签发结果满足规约的证明，把宿主转交的外部通知并入证明，供交回时查询'
       }
 
       swarm = component '编排者委派' {
-        description '把主会话的一项任务交给一个编排者子代理完成，并为它租下任务路径'
+        description '把主会话的一项任务交给一个编排者子代理完成，为它租下任务路径，并在它交回时向证明内核核对证明'
         metadata {
           group '委派'
         }
@@ -102,7 +102,7 @@ model {
   // 顶层
   operator -> host '驱动会话'
   host -> plugin '调用本系统的工具、钩子与编排函数，并转交收到的外部通知'
-  plugin -> host '经宿主派发子代理、调用证明工具与读写会话'
+  plugin -> host '经宿主派发子代理、调用本系统注册的证明工具并读取会话'
   plugin -> llm '请求裁判结论'
   plugin -> checkout '在主工作区或隔离工作区运行项目的检查命令'
 
@@ -110,7 +110,7 @@ model {
   host -> plugin.runtime '调用工具与钩子并转交外部通知'
   host -> plugin.evalLib '在 eval 内核中运行编排函数'
   plugin.evalLib -> host '经宿主调用扩展运行时注册的证明工具'
-  plugin.runtime -> host '派发子代理并读写会话'
+  plugin.runtime -> host '派发子代理并读取会话'
   plugin.runtime -> llm '请求裁判结论'
   plugin.runtime -> checkout '在主工作区或隔离工作区运行项目的检查命令'
   plugin.runtime -> plugin.forkRecords '读写分叉记录'
@@ -125,7 +125,7 @@ model {
   host -> plugin.runtime.completionJudge '在子代理交付前触发裁判钩子'
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.usage '调用用量工具'
-  plugin.runtime.kernel -> host '在隔离工作区启动子代理并读取它的会话记录'
+  plugin.runtime.kernel -> host '在隔离工作区启动子代理、读取它的会话记录，并请宿主移除不再需要的隔离工作区'
   plugin.runtime.kernel -> checkout '在主工作区或隔离工作区运行项目的检查命令'
   plugin.runtime.kernel -> llm '请求子代理结果是否满足规约的裁判'
   plugin.runtime.forkTask -> host '派发接续调用方对话的子代理'

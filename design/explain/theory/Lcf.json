@@ -8,6 +8,11 @@
       "title": "上溯祖先",
       "description": "从截面 b 沿父截面上溯至多 n 步得到的全部截面（含 b 本身）。"
     },
+    "fn:checked": {
+      "version": "sha256:6af29816db7abd4e",
+      "title": "系统内得出的原子",
+      "description": "已对账结论里不只靠外部通知、由系统内得出的原子（REQ-3）。"
+    },
     "fn:closes": {
       "version": "sha256:1482ace4c2b460c3",
       "title": "目标闭合",
@@ -39,7 +44,7 @@
       "description": "a 推进到 b、b 推进到 c，则 a 推进到 c。"
     },
     "fn:law_mergeKeepsChecked": {
-      "version": "sha256:b7e225799412c605",
+      "version": "sha256:0a4c08834b9261e2",
       "title": "合并不降级",
       "description": "合并后由系统内得出的原子恰为两侧系统内原子的并：外部通知既不会把系统内得出的原子降级，也不会让原子凭空变成系统内得出。"
     },
@@ -54,9 +59,14 @@
       "description": "截面 b 在轨迹上的全部祖先与它自己。"
     },
     "fn:mergeRecs": {
-      "version": "sha256:fce7fdeff9741167",
+      "version": "sha256:c2d304878dd11d7c",
       "title": "结论合并",
       "description": "同一棵 tree 上的两条已对账结论合并，规约与裁判依赖都取并；一个原子只要有一侧由系统内得出，合并后就不再算只靠外部通知（REQ-3、REQ-4）。"
+    },
+    "fn:notice": {
+      "version": "sha256:e88aae13447903ad",
+      "title": "外部通知",
+      "description": "宿主收到的通知说这棵 tree 满足规约，记成全部原子只靠通知成立的已对账结论（REQ-4）。"
     },
     "fn:oracleFree": {
       "version": "sha256:5d6b5a20be0ff627",
@@ -79,9 +89,9 @@
       "description": "失败定理在前、通过定理在后，都不依赖裁判；失败之前确有改动且只写测试路径，之后确有改动且只写生产路径时，签发先红后绿定理（REQ-6）。"
     },
     "module": {
-      "version": "sha256:c84487101a44872b",
+      "version": "sha256:eb6fee8af43ce3b8",
       "title": "证明值代数",
-      "summary": "会话截面构成的无环轨迹、规约、命题、系统内定理与已对账结论，以及只靠值就能判定的推理规则。定理证明的是 agent 在 tool call 轨迹上的命题（REQ-3）；已对账结论才谈得上工作区，并记下哪些原子只靠宿主外部通知成立（REQ-3、REQ-4）。"
+      "summary": "会话截面构成的无环轨迹、规约、命题、系统内定理与已对账结论，以及只靠值就能判定的推理规则。定理证明的是 agent 在 tool call 轨迹上的命题（REQ-3）；宿主对工作区的观测是外挂在定理上的对账凭据，对账后才谈得上工作区；外部通知给出的结论记下哪些原子只靠通知成立（REQ-3、REQ-4）。"
     },
     "type:Atom": {
       "version": "sha256:2440f9984b191d37",

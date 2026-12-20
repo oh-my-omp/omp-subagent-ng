@@ -27,6 +27,8 @@ module Lcf {
   type Model_regress = (Trajectory, Regressed, RedGreen) -> Thm
   type Model_closes = (Goal, Thm, Trajectory) -> bool
   type Model_reconcile = (Thm, Trajectory, Tree) -> Reconciled
+  type Model_notice = (Tree, Spec) -> Reconciled
+  type Model_checked = Reconciled -> Set[Atom]
   type Model_mergeRecs = (Reconciled, Reconciled) -> Reconciled
   pure def ancestors(p: Snapshot -> Snapshot, b: Snapshot, n: int): Set[Snapshot] = range(0, n + 1).foldl(Map(), (tbl1, j2) => tbl1.put(j2, if (j2 == 0) Set(b) else { val s = tbl1.get((j2 - 1)); s.union(s.filter(x => (p.keys()).contains(x)).map(x => p.get(x))) })).get(n)
   pure def lineage(t: Trajectory, b: Snapshot): Set[Snapshot] = ancestors(t.parent, b, ((t.parent).keys()).size())
@@ -35,7 +37,9 @@ module Lcf {
   pure def regress(t: Trajectory, r: Regressed, e: RedGreen): Thm = { concl: { subject: ((e.green).concl).subject, spec: Set(Atom_Regressed(r)) }, oracles: Set() }
   pure def closes(g: Goal, th: Thm, t: Trajectory): bool = (g.spec).subseteq((th.concl).spec) and descends(t, g.origin, (th.concl).subject)
   pure def reconcile(th: Thm, t: Trajectory, w: Tree): Reconciled = { tree: w, spec: (th.concl).spec, oracles: th.oracles, attested: Set() }
-  pure def mergeRecs(a: Reconciled, b: Reconciled): Reconciled = { tree: a.tree, spec: (a.spec).union(b.spec), oracles: (a.oracles).union(b.oracles), attested: ((a.attested).union(b.attested)).exclude(((a.spec).exclude(a.attested)).union((b.spec).exclude(b.attested))) }
+  pure def notice(w: Tree, sp: Spec): Reconciled = { tree: w, spec: sp, oracles: Set(), attested: sp }
+  pure def checked(r: Reconciled): Set[Atom] = (r.spec).exclude(r.attested)
+  pure def mergeRecs(a: Reconciled, b: Reconciled): Reconciled = { tree: a.tree, spec: (a.spec).union(b.spec), oracles: (a.oracles).union(b.oracles), attested: ((a.attested).union(b.attested)).exclude((checked(a)).union(checked(b))) }
 }
 module plugin_runtime_kernel {
   import Lcf as Lcf
@@ -50,8 +54,8 @@ module plugin_runtime_kernel {
   type Passed = | Passed_Passed
   type Unjudged = | Unjudged_Unjudged
   type Dropped = | Dropped_Dropped
-  type Kernel = { traj: Lcf::Trajectory, thms: ThmId -> Lcf::Thm, recs: RecId -> Lcf::Reconciled, scopes: ScopeId -> Lcf::Goal, ended: Set[ScopeId], candidates: Lcf::Snapshot -> ScopeId, runs: RunId -> Run, retired: Set[RunId] }
-  pure val initial: Kernel = { traj: { parent: Map(), tree: Map(), writes: Map() }, thms: Map(), recs: Map(), scopes: Map(), ended: Set(), candidates: Map(), runs: Map(), retired: Set() }
+  type Kernel = { traj: Lcf::Trajectory, thms: ThmId -> Lcf::Thm, recs: RecId -> Lcf::Reconciled, scopes: ScopeId -> Lcf::Goal, ended: Set[ScopeId], candidates: Lcf::Snapshot -> ScopeId, runs: RunId -> Run, retired: Set[RunId], landedBy: Lcf::Snapshot -> RunId }
+  pure val initial: Kernel = { traj: { parent: Map(), tree: Map(), writes: Map() }, thms: Map(), recs: Map(), scopes: Map(), ended: Set(), candidates: Map(), runs: Map(), retired: Set(), landedBy: Map() }
   type Settle_Result = | Settle_Result_Snapshot(Lcf::Snapshot) | Settle_Result_Dropped(Dropped)
   type Check_Result = | Check_Result_Failed(Failed) | Check_Result_ThmId(ThmId)
   type Refute_Result = | Refute_Result_Passed(Passed) | Refute_Result_ThmId(ThmId)

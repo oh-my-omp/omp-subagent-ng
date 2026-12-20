@@ -14,6 +14,8 @@ exports
     regress : Trajectory * Regressed * RedGreen -> Thm;
     closes : Goal * Thm * Trajectory -> bool;
     reconcile : Thm * Trajectory * Tree -> Reconciled;
+    notice : Tree * Spec -> Reconciled;
+    checked : Reconciled -> set of Atom;
     mergeRecs : Reconciled * Reconciled -> Reconciled;
     law_descendsTransitive : Trajectory * Snapshot * Snapshot * Snapshot +> bool;
     law_pathWritesSplit : Trajectory * Snapshot * Snapshot * Snapshot +> bool;
@@ -138,11 +140,19 @@ functions
   reconcile(th, t, w) == mk_Reconciled(w, th.concl.spec, th.oracles, {})
   pre th.concl.subject in set dom t.tree and t.tree(th.concl.subject) = w;
 
+  -- REQ-4：外部通知：宿主收到的通知说这棵 tree 满足规约，全部原子只靠通知成立
+  notice : Tree * Spec -> Reconciled
+  notice(w, sp) == mk_Reconciled(w, sp, {}, sp);
+
+  -- REQ-3：已对账结论里由系统内得出的原子
+  checked : Reconciled -> set of Atom
+  checked(r) == r.spec \ r.attested;
+
   -- REQ-3、REQ-4：同一棵 tree 上的已对账结论可以合并；任一侧由系统内得出的原子在合并后不再只靠外部通知
   mergeRecs : Reconciled * Reconciled -> Reconciled
   mergeRecs(a, b) ==
     mk_Reconciled(a.tree, a.spec union b.spec, a.oracles union b.oracles,
-                  (a.attested union b.attested) \ ((a.spec \ a.attested) union (b.spec \ b.attested)))
+                  (a.attested union b.attested) \ (checked(a) union checked(b)))
   pre a.tree = b.tree;
 
   law_descendsTransitive : Trajectory * Snapshot * Snapshot * Snapshot +> bool
@@ -164,7 +174,7 @@ functions
   law_mergeKeepsChecked : Reconciled * Reconciled +> bool
   law_mergeKeepsChecked(a, b) ==
     pre_mergeRecs(a, b) =>
-      mergeRecs(a, b).spec \ mergeRecs(a, b).attested = (a.spec \ a.attested) union (b.spec \ b.attested)
+      checked(mergeRecs(a, b)) = checked(a) union checked(b)
   post RESULT;
 
   law_closeSurvivesConj : Goal * Thm * Thm * Trajectory +> bool
