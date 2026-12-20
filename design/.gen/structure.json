@@ -230,12 +230,7 @@
     {
       "source": "host",
       "target": "plugin.runtime.kernel",
-      "title": "转交 eval 编排库的证明工具调用"
-    },
-    {
-      "source": "host",
-      "target": "plugin.runtime.kernel",
-      "title": "送交收到的外部通知"
+      "title": "转交证明工具调用与外部通知"
     },
     {
       "source": "host",
@@ -260,12 +255,12 @@
     {
       "source": "plugin",
       "target": "checkout",
-      "title": "在工作区执行检查命令"
+      "title": "在工作区运行项目的检查命令"
     },
     {
       "source": "plugin",
       "target": "host",
-      "title": "派发子代理并读写会话"
+      "title": "派发子代理、读写会话并请宿主转交工具调用"
     },
     {
       "source": "plugin",
@@ -275,12 +270,12 @@
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "调用扩展运行时注册的证明工具"
+      "title": "请宿主转交证明工具调用"
     },
     {
       "source": "plugin.runtime",
       "target": "checkout",
-      "title": "在工作区执行检查命令"
+      "title": "在工作区运行项目的检查命令"
     },
     {
       "source": "plugin.runtime",
@@ -345,12 +340,17 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "checkout",
-      "title": "在工作区执行检查命令"
+      "title": "在工作区运行项目的检查命令"
     },
     {
       "source": "plugin.runtime.kernel",
       "target": "host",
       "title": "启动子代理并读取它的会话记录"
+    },
+    {
+      "source": "plugin.runtime.kernel",
+      "target": "llm",
+      "title": "请求裁判结论"
     },
     {
       "source": "plugin.runtime.promptInject",

@@ -63,7 +63,7 @@ module plugin_runtime_kernel {
     | abandon({ rid: RunId })
     | check({ c: Lcf::Checker, s: Lcf::Snapshot, result: Check_Result })
     | refute({ c: Lcf::Checker, s: Lcf::Snapshot, result: Refute_Result })
-    | judge({ p: Lcf::Prop, o: Lcf::Oracle, result: Judge_Result })
+    | judge({ p: Lcf::Prop, result: Judge_Result })
     | conjoin({ a: ThmId, b: ThmId, result: ThmId })
     | regressed({ claim: Lcf::Regressed, e: RedGreenRef, result: ThmId })
     | closeGoal({ sc: ScopeId, t: ThmId })

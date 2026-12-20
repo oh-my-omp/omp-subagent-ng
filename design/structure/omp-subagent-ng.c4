@@ -30,7 +30,7 @@ model {
 
       kernel = component '证明内核' {
         #contract
-        description '只按推理规则为 eval 编排库发起的子代理调用签发证明，证明对象是子代理会话中的某条记录'
+        description '为 eval 编排库发起的子代理调用签发证明'
       }
 
       swarm = component '编排者委派' {
@@ -102,24 +102,23 @@ model {
   // 顶层
   operator -> host '驱动会话'
   host -> plugin '调用本系统的工具、钩子与编排函数'
-  plugin -> host '派发子代理并读写会话'
+  plugin -> host '派发子代理、读写会话并请宿主转交工具调用'
   plugin -> llm '请求裁判结论'
-  plugin -> checkout '在工作区执行检查命令'
+  plugin -> checkout '在工作区运行项目的检查命令'
 
   // plugin 容器层
   host -> plugin.runtime '调用工具与钩子'
   host -> plugin.evalLib '在 eval 内核中运行编排函数'
-  plugin.evalLib -> host '调用扩展运行时注册的证明工具'
+  plugin.evalLib -> host '请宿主转交证明工具调用'
   plugin.runtime -> host '派发子代理并读写会话'
   plugin.runtime -> llm '请求裁判结论'
-  plugin.runtime -> checkout '在工作区执行检查命令'
+  plugin.runtime -> checkout '在工作区运行项目的检查命令'
   plugin.runtime -> plugin.forkRecords '读写分叉记录'
   plugin.runtime -> plugin.leases '读写路径租约'
   plugin.runtime -> plugin.usageCache '读写用量校准缓存'
 
   // runtime 组件层
-  host -> plugin.runtime.kernel '转交 eval 编排库的证明工具调用'
-  host -> plugin.runtime.kernel '送交收到的外部通知'
+  host -> plugin.runtime.kernel '转交证明工具调用与外部通知'
   host -> plugin.runtime.forkTask '调用分叉工具'
   host -> plugin.runtime.swarm '调用委派工具'
   host -> plugin.runtime.guards '在工具调用与子代理启动前触发守卫钩子'
@@ -127,7 +126,8 @@ model {
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.usage '调用用量工具'
   plugin.runtime.kernel -> host '启动子代理并读取它的会话记录'
-  plugin.runtime.kernel -> checkout '在工作区执行检查命令'
+  plugin.runtime.kernel -> checkout '在工作区运行项目的检查命令'
+  plugin.runtime.kernel -> llm '请求裁判结论'
   plugin.runtime.forkTask -> host '派发接续调用方对话的子代理'
   plugin.runtime.forkTask -> plugin.forkRecords '读写分叉记录'
   plugin.runtime.swarm -> host '启动编排者子代理并向它发送消息'

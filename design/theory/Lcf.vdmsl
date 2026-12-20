@@ -118,7 +118,6 @@ functions
   pre e.red.concl.spec = {mk_Fails(r.checker)} and e.green.concl.spec = {mk_Passes(r.checker)} and
       pathWrites(t, e.origin, e.red.concl.subject) <> {} and
       e.red.oracles = {} and e.green.oracles = {} and
-      e.red.concl.subject <> e.green.concl.subject and
       descends(t, e.origin, e.red.concl.subject) and
       descends(t, e.red.concl.subject, e.green.concl.subject) and
       pathWrites(t, e.red.concl.subject, e.green.concl.subject) <> {} and
@@ -165,7 +164,6 @@ functions
   law_mergeKeepsChecked : Reconciled * Reconciled +> bool
   law_mergeKeepsChecked(a, b) ==
     pre_mergeRecs(a, b) =>
-      (a.spec \ a.attested) subset (mergeRecs(a, b).spec \ mergeRecs(a, b).attested) and
       mergeRecs(a, b).spec \ mergeRecs(a, b).attested = (a.spec \ a.attested) union (b.spec \ b.attested)
   post RESULT;
 

@@ -34,9 +34,9 @@
       "description": "子会话交回结束截面，证明内核决定它成为候选还是被丢弃。"
     },
     "action:openScope": {
-      "version": "sha256:b85f5d7a3b887cd4",
+      "version": "sha256:82831f5b3e052717",
       "title": "打开目标",
-      "description": "从父会话的一个截面出发打开一个新范围。"
+      "description": "从父会话的一个截面，或从目录仍在且未排进待移除的已落地截面出发，打开一个新范围。"
     },
     "action:reapRun": {
       "version": "sha256:20b487d4c56bdbdf",
@@ -49,9 +49,9 @@
       "description": "宿主取走待移除的目录并删掉它。"
     },
     "action:releaseRun": {
-      "version": "sha256:a04b383e2bc57425",
+      "version": "sha256:d7b1162066faed71",
       "title": "释放目录",
-      "description": "目录不再被在途推进、运行中的子会话或候选持有时，编排者把它排进待移除。"
+      "description": "目录不再被在途推进、运行中的子会话、候选或打开范围的起点持有时，编排者把它排进待移除。"
     },
     "action:spawnRun": {
       "version": "sha256:c78cd8d05dff60e1",
@@ -59,16 +59,16 @@
       "description": "从范围起点或本范围的候选出发登记一个从未用过的推进，交给宿主启动。"
     },
     "action:startChild": {
-      "version": "sha256:5e5601f0607908cf",
+      "version": "sha256:e06fc436f6aa0705",
       "title": "启动子会话",
-      "description": "宿主取走待启动的推进，建一个以推进标识命名的隔离目录。"
+      "description": "宿主取走待启动的推进，建一个以推进标识命名的隔离目录，并记下建它的进程。"
     },
     "module": {
-      "version": "sha256:8d85033b1d51f342",
+      "version": "sha256:ed12a97e48b2b818",
       "title": "推进生命周期与隔离目录收束",
-      "summary": "子会话推进、晚到落地、子会话停下、编排进程崩溃与目标收束之间，宿主隔离目录的创建、保留与释放。目录以推进标识命名，推进标识从不复用；不再被任何推进、子会话或候选持有的目录都经编排者释放。",
+      "summary": "子会话推进、晚到落地、子会话停下、编排进程崩溃、嵌套目标与目标收束之间，宿主隔离目录的创建、保留与释放。目录以推进标识命名，推进标识从不复用；范围可以从已落地截面打开，这时范围起点也持有目录；不再被任何推进、子会话、候选或范围起点持有的目录都经编排者释放。",
       "concern": [
-        "推进在所属范围结束后才回来、子会话中途停下或编排进程崩溃时，隔离目录被提前移除，让运行中的子会话或候选截面失去工作区（热点 #126/#109、#57、#124/#107）。"
+        "推进在所属范围结束后才回来、子会话中途停下或编排进程崩溃时，隔离目录被提前移除，让运行中的子会话、候选截面或打开范围的起点失去工作区（热点 #126/#109、#57、#124/#107）。"
       ]
     },
     "participant:child": {
@@ -101,15 +101,20 @@
       "title": "运行中的子会话有目录",
       "description": "每个仍在运行的子会话都还有它的隔离目录。"
     },
+    "property:originHasDir": {
+      "version": "sha256:4dd3473b7a24cb84",
+      "title": "范围起点有目录",
+      "description": "每个打开范围的起点若是已落地截面，产生它的推进的隔离目录都还在。"
+    },
     "property:safety": {
-      "version": "sha256:650ebd37f2e78f5d",
+      "version": "sha256:c958c0d259270abe",
       "title": "底线",
-      "description": "运行中的子会话与候选截面都还有各自推进的隔离目录。"
+      "description": "运行中的子会话、候选截面与打开范围的已落地起点，都还有各自推进的隔离目录。"
     },
     "target:witnessCandidateHeld": {
-      "version": "sha256:065dab1b05a58e6b",
+      "version": "sha256:a83632819210369f",
       "title": "候选保留目录",
-      "description": "落地的结束截面成为候选并保留目录。"
+      "description": "子会话已停下、推进已撤下，只剩候选保住它的目录。"
     },
     "target:witnessClosed": {
       "version": "sha256:09fb2a355b87081f",
@@ -117,14 +122,19 @@
       "description": "第一个结束的范围由它自己的候选上的通过定理结束，范围放下这个候选，目录还在等待释放。"
     },
     "target:witnessDroppedHeld": {
-      "version": "sha256:822a6fb59c4c1f22",
+      "version": "sha256:33fb9b2857f535d0",
       "title": "放弃持有候选的范围",
-      "description": "第一个结束的范围是被放弃的，它持有过的候选不再被持有，目录还在等待释放。"
+      "description": "第一个结束的范围是被放弃的，它持有过的候选不再被持有，子会话已停下，目录等待释放。"
     },
     "target:witnessLateLanding": {
       "version": "sha256:e538bb9468521f46",
       "title": "晚到落地",
       "description": "推进回来时所属范围已经结束，结束截面被丢弃。"
+    },
+    "target:witnessNestedOrigin": {
+      "version": "sha256:5c262b7d89f5db18",
+      "title": "起点保留目录",
+      "description": "从已落地截面打开的范围仍打开，该截面已不是候选、子会话已停下，目录只靠范围起点保住。"
     },
     "target:witnessOrphanAfterCrash": {
       "version": "sha256:0ca0e2309809690a",
@@ -132,9 +142,14 @@
       "description": "重启后的编排者把崩溃前建的、已无人持有的目录排进待移除。"
     },
     "target:witnessReaped": {
-      "version": "sha256:d621654ea6a7aaaa",
+      "version": "sha256:1785cdbd674eb2d3",
       "title": "停下后收回",
       "description": "子会话启动后没有交回结束截面就停下，编排者撤下它的在途推进。"
+    },
+    "target:witnessReleased": {
+      "version": "sha256:6d1b7e902c2d0d3c",
+      "title": "已移除目录",
+      "description": "有落地过的推进的目录已被删掉，同时仍有运行中的子会话或候选持有自己的目录。"
     },
     "var:dirs": {
       "version": "sha256:b335a1626c297fce",

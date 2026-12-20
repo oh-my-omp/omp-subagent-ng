@@ -39,9 +39,9 @@
       "description": "a 推进到 b、b 推进到 c，则 a 推进到 c。"
     },
     "fn:law_mergeKeepsChecked": {
-      "version": "sha256:77ab8aafd70ea38a",
+      "version": "sha256:b7e225799412c605",
       "title": "合并不降级",
-      "description": "合并后系统内得出的原子恰为两侧系统内原子的并：外部通知不会把已由系统内得出的原子降级，也不会凭空让原子变成系统内得出。"
+      "description": "合并后由系统内得出的原子恰为两侧系统内原子的并：外部通知既不会把系统内得出的原子降级，也不会让原子凭空变成系统内得出。"
     },
     "fn:law_pathWritesSplit": {
       "version": "sha256:e7038b9720de8e99",
@@ -74,7 +74,7 @@
       "description": "定理主语截面落盘时的工作区就是见证的 tree 时，得到这棵 tree 上的已对账结论；裁判依赖原样保留，没有原子只靠外部通知（REQ-3）。"
     },
     "fn:regress": {
-      "version": "sha256:d43ad035b25307ab",
+      "version": "sha256:74fc72b5553fcef6",
       "title": "先红后绿规则",
       "description": "失败定理在前、通过定理在后，都不依赖裁判；失败之前确有改动且只写测试路径，之后确有改动且只写生产路径时，签发先红后绿定理（REQ-6）。"
     },
