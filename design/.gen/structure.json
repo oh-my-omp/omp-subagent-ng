@@ -53,10 +53,8 @@
       "parent": null,
       "children": [
         "plugin.evalLib",
-        "plugin.flowLog",
         "plugin.forkRecords",
         "plugin.leases",
-        "plugin.passRecords",
         "plugin.runtime",
         "plugin.usageCache"
       ],
@@ -68,16 +66,6 @@
     {
       "fqn": "plugin.evalLib",
       "kind": "container",
-      "parent": "plugin",
-      "children": [],
-      "tags": [],
-      "group": null,
-      "business": false,
-      "contract": null
-    },
-    {
-      "fqn": "plugin.flowLog",
-      "kind": "store",
       "parent": "plugin",
       "children": [],
       "tags": [],
@@ -106,9 +94,71 @@
       "contract": null
     },
     {
-      "fqn": "plugin.passRecords",
-      "kind": "store",
+      "fqn": "plugin.runtime",
+      "kind": "container",
       "parent": "plugin",
+      "children": [
+        "plugin.runtime.completionJudge",
+        "plugin.runtime.forkTask",
+        "plugin.runtime.guards",
+        "plugin.runtime.kernel",
+        "plugin.runtime.promptInject",
+        "plugin.runtime.swarm",
+        "plugin.runtime.usage"
+      ],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.runtime.completionJudge",
+      "kind": "component",
+      "parent": "plugin.runtime",
+      "children": [],
+      "tags": [],
+      "group": "守卫与裁判",
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.runtime.forkTask",
+      "kind": "component",
+      "parent": "plugin.runtime",
+      "children": [],
+      "tags": [],
+      "group": "委派",
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.runtime.guards",
+      "kind": "component",
+      "parent": "plugin.runtime",
+      "children": [],
+      "tags": [],
+      "group": "守卫与裁判",
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.runtime.kernel",
+      "kind": "component",
+      "parent": "plugin.runtime",
+      "children": [],
+      "tags": [
+        "contract"
+      ],
+      "group": null,
+      "business": false,
+      "contract": {
+        "module": "plugin_runtime_kernel"
+      }
+    },
+    {
+      "fqn": "plugin.runtime.promptInject",
+      "kind": "component",
+      "parent": "plugin.runtime",
       "children": [],
       "tags": [],
       "group": null,
@@ -116,9 +166,19 @@
       "contract": null
     },
     {
-      "fqn": "plugin.runtime",
-      "kind": "container",
-      "parent": "plugin",
+      "fqn": "plugin.runtime.swarm",
+      "kind": "component",
+      "parent": "plugin.runtime",
+      "children": [],
+      "tags": [],
+      "group": "委派",
+      "business": false,
+      "contract": null
+    },
+    {
+      "fqn": "plugin.runtime.usage",
+      "kind": "component",
+      "parent": "plugin.runtime",
       "children": [],
       "tags": [],
       "group": null,
@@ -150,47 +210,82 @@
     {
       "source": "host",
       "target": "plugin",
-      "title": "调用插件工具并触发会话钩子"
+      "title": "调用工具、触发会话钩子并执行编排调用"
     },
     {
       "source": "host",
       "target": "plugin.evalLib",
-      "title": "在 eval 单元中运行编排库"
+      "title": "执行会话写下的编排调用"
     },
     {
       "source": "host",
       "target": "plugin.runtime",
-      "title": "调用插件工具并触发会话钩子"
+      "title": "调用工具并触发会话钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.completionJudge",
+      "title": "在子代理交付前触发裁判钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.forkTask",
+      "title": "调用分叉工具并触发子代理启动钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.guards",
+      "title": "在工具调用与子代理启动前触发守卫钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.kernel",
+      "title": "调用编排与证明工具"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.promptInject",
+      "title": "在子代理请求前触发注入钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.swarm",
+      "title": "调用委派工具并触发会话钩子"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.usage",
+      "title": "调用用量工具"
     },
     {
       "source": "operator",
       "target": "host",
-      "title": "驱动会话、调整设置并审批请求"
+      "title": "驱动会话并调整设置"
     },
     {
       "source": "plugin",
       "target": "checkout",
-      "title": "读取检出树"
+      "title": "读取检出树并在工作区执行检查命令"
     },
     {
       "source": "plugin",
       "target": "host",
-      "title": "派发子代理、读写会话记录并投递消息"
+      "title": "派发子代理、读写会话记录、投递消息并请求执行工具"
     },
     {
       "source": "plugin",
       "target": "llm",
-      "title": "发起派发与完成度裁判问询"
+      "title": "发起派发、完成度与冲突裁判问询"
     },
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "经 eval 桥调用插件工具"
+      "title": "请求执行编排与证明工具"
     },
     {
       "source": "plugin.runtime",
       "target": "checkout",
-      "title": "读取检出树"
+      "title": "读取检出树并在工作区执行检查命令"
     },
     {
       "source": "plugin.runtime",
@@ -200,12 +295,7 @@
     {
       "source": "plugin.runtime",
       "target": "llm",
-      "title": "发起派发与完成度裁判问询"
-    },
-    {
-      "source": "plugin.runtime",
-      "target": "plugin.flowLog",
-      "title": "追加并重放流程日志"
+      "title": "发起派发、完成度与冲突裁判问询"
     },
     {
       "source": "plugin.runtime",
@@ -219,11 +309,86 @@
     },
     {
       "source": "plugin.runtime",
-      "target": "plugin.passRecords",
-      "title": "写入并读取命令通过记录"
+      "target": "plugin.usageCache",
+      "title": "读写用量校准缓存"
     },
     {
-      "source": "plugin.runtime",
+      "source": "plugin.runtime.completionJudge",
+      "target": "host",
+      "title": "读取会话记录与待办"
+    },
+    {
+      "source": "plugin.runtime.completionJudge",
+      "target": "llm",
+      "title": "请求完成度结论"
+    },
+    {
+      "source": "plugin.runtime.forkTask",
+      "target": "host",
+      "title": "派发子代理并读取来源会话请求"
+    },
+    {
+      "source": "plugin.runtime.forkTask",
+      "target": "plugin.forkRecords",
+      "title": "写入并读取分叉记录"
+    },
+    {
+      "source": "plugin.runtime.guards",
+      "target": "llm",
+      "title": "问询派发是否混了多个主题或限制了报告长度"
+    },
+    {
+      "source": "plugin.runtime.guards",
+      "target": "plugin.forkRecords",
+      "title": "读取分叉子代理继承的角色"
+    },
+    {
+      "source": "plugin.runtime.guards",
+      "target": "plugin.leases",
+      "title": "为写入目标认领、核对与释放租约"
+    },
+    {
+      "source": "plugin.runtime.kernel",
+      "target": "checkout",
+      "title": "读取检出树并在工作区执行检查命令"
+    },
+    {
+      "source": "plugin.runtime.kernel",
+      "target": "host",
+      "title": "派发工作与裁判子代理并读写会话记录"
+    },
+    {
+      "source": "plugin.runtime.promptInject",
+      "target": "host",
+      "title": "读取根会话提示并注入目标子代理"
+    },
+    {
+      "source": "plugin.runtime.swarm",
+      "target": "host",
+      "title": "启动编排者子代理并向它发送消息"
+    },
+    {
+      "source": "plugin.runtime.swarm",
+      "target": "llm",
+      "title": "判定新简报与在跑编排者是否冲突"
+    },
+    {
+      "source": "plugin.runtime.swarm",
+      "target": "plugin.leases",
+      "title": "为简报路径认领与释放租约"
+    },
+    {
+      "source": "plugin.runtime.swarm",
+      "target": "plugin.runtime.kernel",
+      "title": "查询验证命令是否已证实在现在的工作区通过"
+    },
+    {
+      "source": "plugin.runtime.usage",
+      "target": "host",
+      "title": "读取本机会话记录"
+    },
+    {
+      "source": "plugin.runtime.usage",
       "target": "plugin.usageCache",
       "title": "读写用量校准缓存"
     }
@@ -249,11 +414,29 @@
         "llm",
         "plugin",
         "plugin.evalLib",
-        "plugin.flowLog",
         "plugin.forkRecords",
         "plugin.leases",
-        "plugin.passRecords",
         "plugin.runtime",
+        "plugin.usageCache"
+      ]
+    },
+    {
+      "id": "runtimeView",
+      "of": "plugin.runtime",
+      "nodes": [
+        "checkout",
+        "host",
+        "llm",
+        "plugin.forkRecords",
+        "plugin.leases",
+        "plugin.runtime",
+        "plugin.runtime.completionJudge",
+        "plugin.runtime.forkTask",
+        "plugin.runtime.guards",
+        "plugin.runtime.kernel",
+        "plugin.runtime.promptInject",
+        "plugin.runtime.swarm",
+        "plugin.runtime.usage",
         "plugin.usageCache"
       ]
     }

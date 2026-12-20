@@ -1,0 +1,175 @@
+-- 证明内核：推进会话截面、执行检查与裁判，只经推理规则签发定理，并与工作区对账。
+-- 只写端口在数据上的前后条件；子会话结束回执与范围结束之间的先后由 design/behavior 持有。
+-- 精度停在“定理与结论只由规则签发、句柄只引用已签发的值、范围结束后不再持有候选”：子会话内容、命令输出与通知来源保持不透明。
+module plugin_runtime_kernel
+imports
+  from Lcf
+    types
+      Snapshot; Checker; Path; Passes; Fails; Regressed; Spec; Prop; Oracle; Goal; Tree;
+      Trajectory; Thm; Reconciled; RedGreen
+    functions
+      descends; conj; regress; closes; reconcile; mergeRecs
+exports
+  types
+    ScopeId; ThmId; RecId; RunId; struct Run; struct Landing;
+    struct Failed; struct Passed; struct Unjudged; struct Dropped
+  operations
+    openGoal : Lcf`Snapshot * Lcf`Spec * Lcf`Tree ==> ScopeId;
+    spawn : ScopeId * Lcf`Snapshot ==> RunId;
+    settle : RunId * Landing ==> Lcf`Snapshot | Dropped;
+    check : Lcf`Checker * Lcf`Snapshot ==> ThmId | Failed;
+    refute : Lcf`Checker * Lcf`Snapshot ==> ThmId | Passed;
+    judge : Lcf`Spec * Lcf`Snapshot * Lcf`Oracle ==> ThmId | Unjudged;
+    conjoin : ThmId * ThmId ==> ThmId;
+    regressed : Lcf`Regressed * Lcf`Snapshot * ThmId * ThmId ==> ThmId;
+    closeGoal : ScopeId * ThmId ==> ThmId;
+    dropGoal : ScopeId ==> ();
+    reconcileThm : ThmId * Lcf`Tree ==> RecId;
+    attest : Lcf`Tree * Lcf`Spec ==> RecId;
+    mergeReconciled : RecId * RecId ==> RecId;
+    admitsHandBack : Lcf`Checker * Lcf`Tree ==> bool
+definitions
+types
+  ScopeId = token; -- 一个打开的目标范围
+  ThmId = token; -- 交给 eval 的定理句柄
+  RecId = token; -- 交给 eval 的已对账结论句柄
+  RunId = token; -- 一次在途的推进
+  -- 在途推进：属于哪个范围，从哪个截面出发。
+  Run :: scope : ScopeId
+         origin : Lcf`Snapshot;
+  -- 推进结束的落点：新截面、它落盘时观测到的工作区、这一步经 tool call 写过的路径。
+  Landing :: snapshot : Lcf`Snapshot
+             tree : Lcf`Tree
+             writes : set of Lcf`Path;
+  Failed = <Failed>; -- 检查命令没有通过
+  Passed = <Passed>; -- 检查命令通过了，无法证明它失败
+  Unjudged = <Unjudged>; -- 裁判没有认定规约成立
+  Dropped = <Dropped>; -- 推进结束时所属范围已经结束
+
+-- 内核记下的轨迹、已签发的定理与结论、打开的范围、范围持有的候选截面与在途推进。
+state Kernel of
+  traj : Lcf`Trajectory -- 截面轨迹
+  thms : map ThmId to Lcf`Thm -- 已签发定理
+  recs : map RecId to Lcf`Reconciled -- 已对账结论
+  scopes : map ScopeId to Lcf`Goal -- 打开的目标范围
+  candidates : map Lcf`Snapshot to ScopeId -- 范围持有的候选截面
+  runs : map RunId to Run -- 在途推进
+inv mk_Kernel(t, ths, -, scs, cands, rs) ==
+  (forall th in set rng ths & th.concl.subject in set dom t.tree) and
+  (forall g in set rng scs & g.origin in set dom t.tree) and
+  dom cands subset dom t.tree and
+  rng cands subset dom scs and
+  (forall r in set rng rs & r.origin in set dom t.tree)
+init s == s = mk_Kernel(mk_Lcf`Trajectory({|->}, {|->}, {|->}), {|->}, {|->}, {|->}, {|->}, {|->})
+end
+
+operations
+  -- 打开目标：登记起点截面与它落盘时的工作区，开始一个范围。
+  openGoal(origin : Lcf`Snapshot, sp : Lcf`Spec, w : Lcf`Tree) r : ScopeId
+  ext wr traj, scopes
+  pre origin not in set dom traj.parent and
+      (origin in set dom traj.tree => traj.tree(origin) = w)
+  post r not in set dom scopes~ and
+       scopes = scopes~ munion {r |-> mk_Lcf`Goal(origin, sp)} and
+       traj = mk_Lcf`Trajectory(traj~.parent, traj~.tree ++ {origin |-> w}, traj~.writes);
+
+  -- 发起推进：在一个打开的范围里，从该范围起点可达的截面出发派发子会话。
+  spawn(sc : ScopeId, s : Lcf`Snapshot) r : RunId
+  ext rd traj, scopes
+      wr runs
+  pre sc in set dom scopes and s in set dom traj.tree and Lcf`descends(traj, scopes(sc).origin, s)
+  post r not in set dom runs~ and runs = runs~ munion {r |-> mk_Run(sc, s)};
+
+  -- REQ-1：推进像函数一样从一个截面得到下一个截面；范围仍打开时结束截面接到出发截面之后并成为该范围的候选，范围已结束时什么也不登记
+  settle(rid : RunId, l : Landing) r : Lcf`Snapshot | Dropped
+  ext rd scopes
+      wr traj, candidates, runs
+  pre rid in set dom runs and l.snapshot not in set dom traj.tree
+  post runs = {rid} <-: runs~ and
+       ((runs~(rid).scope in set dom scopes and r = l.snapshot and
+         traj = mk_Lcf`Trajectory(traj~.parent munion {l.snapshot |-> runs~(rid).origin},
+                                  traj~.tree munion {l.snapshot |-> l.tree},
+                                  traj~.writes munion {l.snapshot |-> l.writes}) and
+         candidates = candidates~ munion {l.snapshot |-> runs~(rid).scope}) or
+        (runs~(rid).scope not in set dom scopes and r = <Dropped> and
+         traj = traj~ and candidates = candidates~));
+
+  -- REQ-2：检查命令在新进程里于该截面的工作区退出 0 时签发“通过”定理，不依赖任何裁判
+  check(c : Lcf`Checker, s : Lcf`Snapshot) r : ThmId | Failed
+  ext rd traj
+      wr thms
+  pre s in set dom traj.tree
+  post (r = <Failed> and thms = thms~) or
+       (r not in set dom thms~ and
+        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(s, {mk_Lcf`Passes(c)}), {})});
+
+  -- 检查命令在该截面的工作区没有通过时签发“失败”定理，供先红后绿使用。
+  refute(c : Lcf`Checker, s : Lcf`Snapshot) r : ThmId | Passed
+  ext rd traj
+      wr thms
+  pre s in set dom traj.tree
+  post (r = <Passed> and thms = thms~) or
+       (r not in set dom thms~ and
+        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(s, {mk_Lcf`Fails(c)}), {})});
+
+  -- REQ-2：裁判认定规约成立时签发定理，并记下这次裁判
+  judge(sp : Lcf`Spec, s : Lcf`Snapshot, o : Lcf`Oracle) r : ThmId | Unjudged
+  ext rd traj
+      wr thms
+  pre s in set dom traj.tree
+  post (r = <Unjudged> and thms = thms~) or
+       (r not in set dom thms~ and
+        thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(s, sp), {o})});
+
+  -- REQ-2：句柄只引用已签发的定理，合取也只由规则得出
+  conjoin(a : ThmId, b : ThmId) r : ThmId
+  ext wr thms
+  pre a in set dom thms and b in set dom thms and Lcf`pre_conj(thms(a), thms(b))
+  post r not in set dom thms~ and thms = thms~ munion {r |-> Lcf`conj(thms~(a), thms~(b))};
+
+  -- 由已签发的“失败”与“通过”定理推出先红后绿。
+  regressed(claim : Lcf`Regressed, s0 : Lcf`Snapshot, red : ThmId, green : ThmId) r : ThmId
+  ext rd traj
+      wr thms
+  pre red in set dom thms and green in set dom thms and
+      Lcf`pre_regress(traj, claim, mk_Lcf`RedGreen(s0, thms(red), thms(green)))
+  post r not in set dom thms~ and
+       thms = thms~ munion {r |-> Lcf`regress(traj, claim, mk_Lcf`RedGreen(s0, thms~(red), thms~(green)))};
+
+  -- REQ-2：结束目标：定理的结论覆盖目标规约且主语从目标起点可达，范围结束并放下它持有的全部候选
+  closeGoal(sc : ScopeId, t : ThmId) r : ThmId
+  ext rd traj, thms
+      wr scopes, candidates
+  pre sc in set dom scopes and t in set dom thms and Lcf`closes(scopes(sc), thms(t), traj)
+  post r = t and scopes = {sc} <-: scopes~ and candidates = candidates~ :-> {sc};
+
+  -- 放弃目标：范围结束并放下它持有的全部候选。
+  dropGoal(sc : ScopeId)
+  ext wr scopes, candidates
+  pre sc in set dom scopes
+  post scopes = {sc} <-: scopes~ and candidates = candidates~ :-> {sc};
+
+  -- REQ-3：对账：定理的主语截面落盘时的工作区就是现在观测到的工作区
+  reconcileThm(t : ThmId, w : Lcf`Tree) r : RecId
+  ext rd traj, thms
+      wr recs
+  pre t in set dom thms and Lcf`pre_reconcile(thms(t), traj, w)
+  post r not in set dom recs~ and recs = recs~ munion {r |-> Lcf`reconcile(thms(t), traj, w)};
+
+  -- REQ-4：宿主送来的外部通知经验证后直接成为已对账结论
+  attest(w : Lcf`Tree, sp : Lcf`Spec) r : RecId
+  ext wr recs
+  post r not in set dom recs~ and recs = recs~ munion {r |-> mk_Lcf`Reconciled(w, sp, {})};
+
+  -- REQ-3、REQ-4：同一棵 tree 上的已对账结论合并
+  mergeReconciled(a : RecId, b : RecId) r : RecId
+  ext wr recs
+  pre a in set dom recs and b in set dom recs and Lcf`pre_mergeRecs(recs(a), recs(b))
+  post r not in set dom recs~ and recs = recs~ munion {r |-> Lcf`mergeRecs(recs~(a), recs~(b))};
+
+  -- 交单门：存在一条不依赖裁判的已对账结论，它的 tree 就是现在的工作区，规约里有这条验证命令通过。
+  admitsHandBack(c : Lcf`Checker, w : Lcf`Tree) r : bool
+  ext rd recs
+  post r <=> exists x in set rng recs & x.tree = w and mk_Lcf`Passes(c) in set x.spec and x.oracles = {}
+
+end plugin_runtime_kernel

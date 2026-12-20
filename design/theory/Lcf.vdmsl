@@ -1,0 +1,172 @@
+-- 证明值代数：会话截面构成的轨迹、规约、命题、系统内定理与已对账结论。
+-- 只写推理规则在值上的前提与结论；谁持有定理表、端口之间的先后归契约与行为模块。
+-- 精度停在“主语截面、轨迹先后、写入路径划分、oracle 与 tree 一致”：检查命令、裁判文本、路径与工作区内容保持不透明。
+module Lcf
+exports
+  types
+    Snapshot; Checker; Text; Path; Model; Tree;
+    struct Passes; struct Fails; struct Meets; struct Regressed; struct Atom; struct Spec;
+    struct Prop; struct Oracle; struct Goal; struct Trajectory; struct Thm; struct Reconciled;
+    struct RedGreen
+  functions
+    descends : Trajectory * Snapshot * Snapshot -> bool;
+    pathWrites : Trajectory * Snapshot * Snapshot -> set of Path;
+    conj : Thm * Thm -> Thm;
+    regress : Trajectory * Regressed * RedGreen -> Thm;
+    closes : Goal * Thm * Trajectory -> bool;
+    oracleFree : Thm -> bool;
+    reconcile : Thm * Trajectory * Tree -> Reconciled;
+    mergeRecs : Reconciled * Reconciled -> Reconciled;
+    law_descendsTransitive : Trajectory * Snapshot * Snapshot * Snapshot +> bool;
+    law_pathWritesSplit : Trajectory * Snapshot * Snapshot * Snapshot +> bool;
+    law_conjTaint : Thm * Thm +> bool;
+    law_closeSurvivesConj : Goal * Thm * Thm * Trajectory +> bool;
+    law_reconcileKeepsTaint : Thm * Trajectory * Tree +> bool;
+    law_mergeTaint : Reconciled * Reconciled +> bool
+definitions
+types
+  Snapshot = token; -- tool call 轨迹上的一个位置
+  Checker = token; -- 检查命令的身份
+  Text = token; -- 交给裁判的规约文本
+  Path = token; -- 工作区里的一个路径
+  Model = token; -- 裁判所用的模型
+  Tree = token; -- 工作区内容的 tree 身份
+
+  Passes :: checker : Checker;
+  Fails :: checker : Checker;
+  Meets :: text : Text;
+  -- 先红后绿：同一检查在测试路径改动后失败，只改生产路径后通过；两组路径不相交。
+  Regressed :: checker : Checker
+               tests : set of Path
+               prod : set of Path
+  inv r == r.tests inter r.prod = {};
+
+  Atom = Passes | Fails | Meets | Regressed;
+
+  -- REQ-2：规约是原子的合取，合取不分先后、不计重复
+  Spec = set1 of Atom;
+
+  -- REQ-2、REQ-5：命题只关于截面与规约，不含宿主环境
+  Prop :: subject : Snapshot
+          spec : Spec;
+
+  -- REQ-2：定理依赖的一次裁判：哪个模型、第几次尝试
+  Oracle :: model : Model
+            attempt : nat1;
+
+  -- REQ-2：目标是从该截面出发，找到满足规约的截面
+  Goal :: origin : Snapshot
+          spec : Spec;
+
+  -- REQ-3：轨迹记录每个截面由哪一步推进而来、那一步经 tool call 写了哪些路径，以及截面落盘时观测到的工作区
+  Trajectory :: parent : map Snapshot to Snapshot
+                tree : map Snapshot to Tree
+                writes : map Snapshot to set of Path
+  inv t ==
+    dom t.writes = dom t.parent and
+    dom t.parent subset dom t.tree and
+    rng t.parent subset dom t.tree;
+
+  -- REQ-3：系统内定理，证明的是轨迹上的命题，不是现实世界
+  Thm :: concl : Prop
+         oracles : set of Oracle;
+
+  -- REQ-3：已对账结论，证明的是一棵工作区 tree 满足规约
+  Reconciled :: tree : Tree
+                spec : Spec
+                oracles : set of Oracle;
+
+  -- 先红后绿的证据：测试改动之前的截面，以及之后的失败与通过定理。
+  RedGreen :: origin : Snapshot
+              red : Thm
+              green : Thm;
+
+functions
+  ancestors : map Snapshot to Snapshot * Snapshot * nat -> set of Snapshot
+  ancestors(p, b, n) ==
+    if n = 0 then {b}
+    else let s = ancestors(p, b, n - 1) in s union {p(x) | x in set s & x in set dom p}
+  measure n;
+
+  lineage : Trajectory * Snapshot -> set of Snapshot
+  lineage(t, b) == ancestors(t.parent, b, card dom t.parent);
+
+  -- a 是 b 本身或 b 的祖先。
+  descends : Trajectory * Snapshot * Snapshot -> bool
+  descends(t, a, b) == a in set lineage(t, b);
+
+  -- 从 a 推进到 b 的各步经 tool call 写过的全部路径。
+  pathWrites : Trajectory * Snapshot * Snapshot -> set of Path
+  pathWrites(t, a, b) ==
+    dunion {t.writes(x) | x in set lineage(t, b) \ lineage(t, a) & x in set dom t.writes};
+
+  -- REQ-2：快照相同才能合并；合并后依赖的裁判是两边的并集
+  conj : Thm * Thm -> Thm
+  conj(a, b) ==
+    mk_Thm(mk_Prop(a.concl.subject, a.concl.spec union b.concl.spec),
+           a.oracles union b.oracles)
+  pre a.concl.subject = b.concl.subject;
+
+  -- 先红后绿：失败在前、通过在后，都由命令得出；两段推进写过的路径分别落在测试与生产路径内。
+  regress : Trajectory * Regressed * RedGreen -> Thm
+  regress(t, r, e) ==
+    mk_Thm(mk_Prop(e.green.concl.subject, {r}), {})
+  pre e.red.concl.spec = {mk_Fails(r.checker)} and e.green.concl.spec = {mk_Passes(r.checker)} and
+      e.red.oracles = {} and e.green.oracles = {} and
+      e.red.concl.subject <> e.green.concl.subject and
+      descends(t, e.origin, e.red.concl.subject) and
+      descends(t, e.red.concl.subject, e.green.concl.subject) and
+      pathWrites(t, e.origin, e.red.concl.subject) subset r.tests and
+      pathWrites(t, e.red.concl.subject, e.green.concl.subject) subset r.prod;
+
+  -- REQ-2：核对定理的结论覆盖目标的规约，且主语截面从目标截面出发可达
+  closes : Goal * Thm * Trajectory -> bool
+  closes(g, th, t) ==
+    g.spec subset th.concl.spec and descends(t, g.origin, th.concl.subject);
+
+  -- 不依赖任何裁判的定理。
+  oracleFree : Thm -> bool
+  oracleFree(th) == th.oracles = {};
+
+  -- REQ-3：对账：主语截面落盘时的工作区就是见证的 tree
+  reconcile : Thm * Trajectory * Tree -> Reconciled
+  reconcile(th, t, w) == mk_Reconciled(w, th.concl.spec, th.oracles)
+  pre th.concl.subject in set dom t.tree and t.tree(th.concl.subject) = w;
+
+  -- REQ-3：同一棵 tree 上的已对账结论可以合并
+  mergeRecs : Reconciled * Reconciled -> Reconciled
+  mergeRecs(a, b) == mk_Reconciled(a.tree, a.spec union b.spec, a.oracles union b.oracles)
+  pre a.tree = b.tree;
+
+  law_descendsTransitive : Trajectory * Snapshot * Snapshot * Snapshot +> bool
+  law_descendsTransitive(t, a, b, c) ==
+    (descends(t, a, b) and descends(t, b, c)) => descends(t, a, c)
+  post RESULT;
+
+  law_pathWritesSplit : Trajectory * Snapshot * Snapshot * Snapshot +> bool
+  law_pathWritesSplit(t, a, b, c) ==
+    (descends(t, a, b) and descends(t, b, c)) =>
+      pathWrites(t, a, c) = pathWrites(t, a, b) union pathWrites(t, b, c)
+  post RESULT;
+
+  law_conjTaint : Thm * Thm +> bool
+  law_conjTaint(a, b) ==
+    pre_conj(a, b) => (oracleFree(conj(a, b)) <=> (oracleFree(a) and oracleFree(b)))
+  post RESULT;
+
+  law_closeSurvivesConj : Goal * Thm * Thm * Trajectory +> bool
+  law_closeSurvivesConj(g, a, b, t) ==
+    (pre_conj(a, b) and closes(g, a, t)) => closes(g, conj(a, b), t)
+  post RESULT;
+
+  law_reconcileKeepsTaint : Thm * Trajectory * Tree +> bool
+  law_reconcileKeepsTaint(th, t, w) ==
+    pre_reconcile(th, t, w) => reconcile(th, t, w).oracles = th.oracles
+  post RESULT;
+
+  law_mergeTaint : Reconciled * Reconciled +> bool
+  law_mergeTaint(a, b) ==
+    pre_mergeRecs(a, b) => mergeRecs(a, b).oracles = a.oracles union b.oracles
+  post RESULT
+
+end Lcf
