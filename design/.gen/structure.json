@@ -260,7 +260,7 @@
     {
       "source": "plugin",
       "target": "host",
-      "title": "经宿主派发子代理、调用本系统注册的证明工具并读取会话"
+      "title": "派发子代理、读取会话并收回隔离工作区"
     },
     {
       "source": "plugin",
@@ -280,7 +280,7 @@
     {
       "source": "plugin.runtime",
       "target": "host",
-      "title": "派发子代理并读取会话"
+      "title": "派发子代理、读取会话并收回隔离工作区"
     },
     {
       "source": "plugin.runtime",
@@ -345,7 +345,7 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "host",
-      "title": "在隔离工作区启动子代理、读取它的会话记录，并请宿主移除不再需要的隔离工作区"
+      "title": "在隔离工作区派发子代理并收回工作区"
     },
     {
       "source": "plugin.runtime.kernel",

@@ -76,6 +76,7 @@ module plugin_runtime_kernel {
     | attest({ w: Lcf::Tree, sp: Lcf::Spec, result: RecId })
     | mergeReconciled({ a: RecId, b: RecId, result: RecId })
     | certifiedPass({ c: Lcf::Checker, w: Lcf::Tree, result: bool })
+    | landedRun({ s: Lcf::Snapshot, result: RunId })
   type Model_held = (ScopeId -> Lcf::Goal, Lcf::Snapshot -> ScopeId, Lcf::Snapshot) -> bool
   pure def held(scs: ScopeId -> Lcf::Goal, cands: Lcf::Snapshot -> ScopeId, s: Lcf::Snapshot): bool = (cands.keys()).contains(s) or ({ val m1 = scs; m1.keys().map(k2 => m1.get(k2)) }).exists(g => (g.origin == s))
 }

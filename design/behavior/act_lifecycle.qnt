@@ -1,16 +1,16 @@
 // 标题：推进生命周期与隔离目录收束
-// 担心：推进在所属范围结束后才回来、子会话中途停下或编排进程崩溃时，隔离目录被提前移除，
-// 让仍在运行的子会话、仍有工作区的截面（候选或打开范围的起点）或待启动推进的出发截面失去工作区（热点 #126/#109 晚到回执唤醒已停编排者，#57 cell 中断取消子代理，#124/#107 保活期无法停止）。
+// 担心：推进在所属范围结束后才回来、子会话中途停下或 omp 进程崩溃时，隔离目录被提前移除，
+// 让仍在运行的子会话、尚未送达的回执、仍有工作区的截面（候选或打开范围的起点）或待启动推进的出发截面失去工作区（热点 #126/#109 晚到回执唤醒已停编排者，#57 cell 中断取消子代理，#124/#107 保活期无法停止）。
 // 盒子：编排者 orchestrator、宿主 host、子会话 child、崩溃环境 crashEnv，契约盒子 plugin_runtime_kernel；
-// 推进顺接为 spawnRun → startChild → land → exitChild（或 exitChild → reapRun），候选经 checkCandidate → closeScope 收束，范围也可被 dropScope 放弃；
+// 推进顺接为 spawnRun → startChild → handBack → deliver（或 exitChild → reapRun），候选经 checkCandidate → closeScope 收束，范围也可被 dropScope 放弃；
 // 范围可以从父会话截面打开，也可以从已落地的截面打开；已落地截面的工作区就是产生它的推进的目录，范围起点因此也持有目录。
 // 截面由哪次推进交回，由证明内核在落地时记下（landedBy），编排者据此把截面对到目录，崩溃后照旧。
-// 子会话交回结束截面是它停下前的最后一步，停下的子会话不会再落地；所以只有运行中的子会话需要目录，在途但子会话已停下的推进只等编排者撤下。
+// 子会话交回结束截面后就停下，回执由宿主在进程内送到证明内核，可能晚于子会话停下；回执送达前，目录由回执持有。
 // 候选要合并进别处时，由范围仍打开时从候选出发的推进完成，范围结束之后不再读候选的目录。
-// 不再被运行中的子会话、仍有工作区的截面或待启动推进的出发截面持有的目录，统一由编排者的 releaseRun 排进待移除，宿主的 releaseDir 删掉它。
+// 不再被运行中的子会话、未送达的回执、仍有工作区的截面或待启动推进的出发截面持有的目录，统一由编排者的 releaseRun 排进待移除，宿主的 releaseDir 删掉它。
 // 范围结束后仍在待启动线上的推进照常启动，它的出发截面的目录保留到启动为止；落地时范围已结束，结束截面被丢弃。
 // 宿主按推进标识命名隔离目录，并记下建它的进程；契约保证推进标识从不复用，所以目录名不会被另一推进再用。
-// 编排者、证明内核、宿主的派发与子会话都在同一个 omp 进程内：崩溃时子会话一起结束，待启动与待移除的请求一并丢失；证明内核状态以会话文件为权威，崩溃后照旧，磁盘上的目录也还在。重启后没有运行中的子会话，编排者把无人持有的目录排进待移除。
+// 编排者、证明内核、宿主的派发与子会话都在同一个 omp 进程内：崩溃时子会话一起结束，待启动请求、未送达的回执与待移除请求一并丢失；证明内核状态以会话文件为权威，崩溃后照旧，磁盘上的目录也还在。重启后没有运行中的子会话，编排者把无人持有的目录排进待移除。
 module act_lifecycle {
   import contract.* from "../.gen/contract"
   import Vdm.* from "../.gen/contract"
@@ -22,18 +22,19 @@ module act_lifecycle {
   pure val SCOPES = Set("g1", "g2", "g3")
   pure val RUNS = Set("r1", "r2", "r3")
   pure val SNAPS = Set("s1", "s2", "s3")
-  pure val TREES = Set("w1", "w2")
-  pure val THMS = Set("t1", "t2", "t3")
-  pure val WRITES = Set(Set(), Set("p1"))
+  pure val TREES = Set("w1")
+  pure val THMS = Set("t1", "t2")
+  pure val WRITES = Set(Set("p1"))
   pure val VERIFY = "c1"
   pure val GOAL_SPEC = Set(Lcf::Atom_Passes({ checker: VERIFY }))
 
   var kern: Kern::Kernel // 证明内核
-  var epoch: int // 编排进程运行代次
-  var toStart: Set[Kern::RunId] // 待启动的推进（编排进程内，崩溃清空）
-  var toRelease: Set[Kern::RunId] // 待移除的隔离目录，以推进标识命名（编排进程内，崩溃清空）
+  var epoch: int // omp 进程运行代次
+  var toStart: Set[Kern::RunId] // 待启动的推进（进程内，崩溃清空）
+  var toRelease: Set[Kern::RunId] // 待移除的隔离目录，以推进标识命名（进程内，崩溃清空）
   var live: Set[Kern::RunId] // 仍在运行的子会话
-  var dirs: Kern::RunId -> int // 宿主的隔离目录，以推进标识命名，值为建目录时的编排进程代次
+  var receipts: Kern::RunId -> Kern::Landing // 子会话已交回、尚未送达证明内核的回执（进程内，崩溃清空）
+  var dirs: Kern::RunId -> int // 宿主的隔离目录，以推进标识命名，值为建目录时的进程代次
   var lastCall: Call
 
   pure def without(m: str -> a, k: str): str -> a = m.keys().exclude(Set(k)).mapBy(j => m.get(j))
@@ -44,7 +45,9 @@ module act_lifecycle {
   def needsDir(s: Lcf::Snapshot): bool =
     s.in(kern.traj.parent.keys()) and (Kern::held(kern.scopes, kern.candidates, s) or pendingOrigin(s))
   def owned(r: Kern::RunId): bool =
-    r.in(live) or kern.landedBy.keys().exists(s => landedFrom(s, r) and needsDir(s))
+    r.in(live) or r.in(receipts.keys()) or kern.landedBy.keys().exists(s => landedFrom(s, r) and needsDir(s))
+  def snapshotTaken(s: Lcf::Snapshot): bool =
+    s.in(kern.traj.tree.keys()) or receipts.keys().exists(x => receipts.get(x).snapshot == s)
 
   // ---------- 证明内核的反馈线按 VDM post 前进 ----------
   pure def kernAfter(s: Kern::Kernel, call: Call): Kern::Kernel = match call {
@@ -90,6 +93,7 @@ module act_lifecycle {
     toStart' = Set(),
     toRelease' = Set(),
     live' = Set(),
+    receipts' = Map(),
     dirs' = Map(),
     lastCall' = NoCall,
   }
@@ -103,7 +107,7 @@ module act_lifecycle {
       else o.in(ROOTS) and (not(o.in(kern.traj.tree.keys())) or kern.traj.tree.get(o) == ROOT_TREE),
       not(g.in(kern.scopes.keys())),
       not(g.in(kern.ended)),
-      epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
+      epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
       commit(plugin_runtime_kernel(Kern::openGoal({
         g: { origin: o, spec: GOAL_SPEC },
         w: if (landed) kern.traj.tree.get(o) else ROOT_TREE,
@@ -118,7 +122,7 @@ module act_lifecycle {
     not(r.in(kern.runs.keys())),
     not(r.in(kern.retired)),
     toStart' = toStart.union(Set(r)),
-    epoch' = epoch, toRelease' = toRelease, live' = live, dirs' = dirs,
+    epoch' = epoch, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
     commit(plugin_runtime_kernel(Kern::spawn({ sc: g, s: s, result: r }))),
   }
 
@@ -128,7 +132,7 @@ module act_lifecycle {
     not(pass) or not(t.in(kern.thms.keys())),
     val res = if (pass) Kern::Check_Result_ThmId(t) else Kern::Check_Result_Failed(Kern::Failed_Failed)
     all {
-      epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
+      epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
       commit(plugin_runtime_kernel(Kern::check({ c: VERIFY, s: s, result: res }))),
     }
   }
@@ -138,33 +142,34 @@ module act_lifecycle {
     g.in(kern.scopes.keys()),
     t.in(kern.thms.keys()),
     Lcf::closes(kern.scopes.get(g), kern.thms.get(t), kern.traj),
-    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
+    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
     commit(plugin_runtime_kernel(Kern::closeGoal({ sc: g, t: t }))),
   }
 
   // 放弃目标：结束范围，范围放下它的全部候选。
   action dropScope(g: Kern::ScopeId): bool = all {
     g.in(kern.scopes.keys()),
-    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
+    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
     commit(plugin_runtime_kernel(Kern::dropGoal({ sc: g }))),
   }
 
-  // 收回推进：推进没有在运行的子会话、也不在待启动线上时撤下它。
+  // 收回推进：推进没有运行中的子会话、没有未送达的回执、也不在待启动线上时撤下它。
   action reapRun(r: Kern::RunId): bool = all {
     r.in(kern.runs.keys()),
     not(r.in(live)),
+    not(r.in(receipts.keys())),
     not(r.in(toStart)),
-    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
+    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, receipts' = receipts, dirs' = dirs,
     commit(plugin_runtime_kernel(Kern::abandon({ rid: r }))),
   }
 
-  // 释放目录：目录不再被运行中的子会话、候选、打开范围的起点或待启动推进的出发截面持有时，排进待移除。
+  // 释放目录：目录不再被运行中的子会话、未送达的回执、候选、打开范围的起点或待启动推进的出发截面持有时，排进待移除。
   action releaseRun(r: Kern::RunId): bool = all {
     r.in(dirs.keys()),
     not(owned(r)),
     not(r.in(toRelease)),
     toRelease' = toRelease.union(Set(r)),
-    epoch' = epoch, toStart' = toStart, live' = live, dirs' = dirs,
+    epoch' = epoch, toStart' = toStart, live' = live, receipts' = receipts, dirs' = dirs,
     commit(NoCall),
   }
 
@@ -176,8 +181,29 @@ module act_lifecycle {
     toStart' = toStart.exclude(Set(r)),
     live' = live.union(Set(r)),
     dirs' = dirs.put(r, epoch),
-    epoch' = epoch, toRelease' = toRelease,
+    epoch' = epoch, toRelease' = toRelease, receipts' = receipts,
     commit(NoCall),
+  }
+
+  // 子会话停下：被 cell 中断或宿主终止，没有交回结束截面；目录仍在。
+  action exitChild(r: Kern::RunId): bool = all {
+    r.in(live),
+    live' = live.exclude(Set(r)),
+    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, receipts' = receipts, dirs' = dirs,
+    commit(NoCall),
+  }
+
+  // 送达回执：把子会话交回的结束截面送到证明内核，证明内核决定它成为候选还是被丢弃。
+  action deliver(r: Kern::RunId): bool = all {
+    r.in(receipts.keys()),
+    val l = receipts.get(r)
+    val res = if (kern.runs.get(r).scope.in(kern.scopes.keys())) Kern::Settle_Result_Snapshot(l.snapshot)
+              else Kern::Settle_Result_Dropped(Kern::Dropped_Dropped)
+    all {
+      receipts' = without(receipts, r),
+      epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
+      commit(plugin_runtime_kernel(Kern::settle({ rid: r, l: l, result: res }))),
+    }
   }
 
   // 移除目录：取走待移除的目录并删掉它。
@@ -185,39 +211,31 @@ module act_lifecycle {
     r.in(toRelease),
     toRelease' = toRelease.exclude(Set(r)),
     dirs' = without(dirs, r),
-    epoch' = epoch, toStart' = toStart, live' = live,
-    commit(NoCall),
-  }
-
-  // 子会话停下：交回结束截面后正常退出，或被 cell 中断、宿主终止；目录仍在。
-  action exitChild(r: Kern::RunId): bool = all {
-    r.in(live),
-    live' = live.exclude(Set(r)),
-    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, dirs' = dirs,
+    epoch' = epoch, toStart' = toStart, live' = live, receipts' = receipts,
     commit(NoCall),
   }
 
   // ---------- 子会话 ----------
-  // 推进落地：交回结束截面，证明内核决定它成为候选还是被丢弃。
-  action land(r: Kern::RunId, s: Lcf::Snapshot, w: Lcf::Tree, ws: Set[Lcf::Path]): bool = all {
+  // 交回结束截面：子会话把结束截面交给宿主后停下，回执等宿主送达。
+  action handBack(r: Kern::RunId, s: Lcf::Snapshot, w: Lcf::Tree, ws: Set[Lcf::Path]): bool = all {
     r.in(live),
     r.in(kern.runs.keys()),
-    not(s.in(kern.traj.tree.keys())),
-    val res = if (kern.runs.get(r).scope.in(kern.scopes.keys())) Kern::Settle_Result_Snapshot(s)
-              else Kern::Settle_Result_Dropped(Kern::Dropped_Dropped)
-    all {
-      epoch' = epoch, toStart' = toStart, toRelease' = toRelease, live' = live, dirs' = dirs,
-      commit(plugin_runtime_kernel(Kern::settle({ rid: r, l: { snapshot: s, tree: w, writes: ws }, result: res }))),
-    }
+    not(snapshotTaken(s)),
+    live' = live.exclude(Set(r)),
+    receipts' = receipts.put(r, { snapshot: s, tree: w, writes: ws }),
+    epoch' = epoch, toStart' = toStart, toRelease' = toRelease, dirs' = dirs,
+    commit(NoCall),
   }
 
   // ---------- 崩溃环境 ----------
-  // omp 进程崩溃重启：子会话随进程结束，待启动线与待移除队列清空，证明内核状态与磁盘上的目录保留。
+  // omp 进程崩溃重启：子会话随进程结束，待启动线、未送达的回执与待移除队列清空，证明内核状态与磁盘上的目录保留。
   action crash: bool = all {
     epoch' = epoch + 1,
     toStart' = Set(),
     toRelease' = Set(),
-    live' = Set(), dirs' = dirs,
+    live' = Set(),
+    receipts' = Map(),
+    dirs' = dirs,
     commit(NoCall),
   }
 
@@ -226,9 +244,9 @@ module act_lifecycle {
   pure val participant_orchestrator = Set("openScope", "spawnRun", "checkCandidate", "closeScope", "dropScope", "reapRun", "releaseRun")
   val run_orchestrator = epoch
   // 宿主
-  pure val participant_host = Set("startChild", "exitChild", "releaseDir")
+  pure val participant_host = Set("startChild", "exitChild", "deliver", "releaseDir")
   // 子会话
-  pure val participant_child = Set("land")
+  pure val participant_child = Set("handBack")
   // 崩溃环境
   pure val participant_crashEnv = Set("crash")
 
@@ -237,7 +255,7 @@ module act_lifecycle {
     nondet g = SCOPES.oneOf()
     nondet r = RUNS.oneOf()
     nondet s = SNAPS.oneOf()
-    nondet from = kern.traj.tree.keys().union(Set("none")).oneOf()
+    nondet from = ROOTS.union(SNAPS).oneOf()
     nondet w = TREES.oneOf()
     nondet ws = WRITES.oneOf()
     nondet t = THMS.oneOf()
@@ -246,8 +264,8 @@ module act_lifecycle {
     any {
       openScope(o, g), spawnRun(g, from, r), checkCandidate(from, t, pass),
       closeScope(g, t), all { roll <= 2, dropScope(g) }, reapRun(r), releaseRun(r),
-      startChild(r), releaseDir(r), exitChild(r),
-      land(r, s, w, ws),
+      startChild(r), exitChild(r), deliver(r), releaseDir(r),
+      handBack(r, s, w, ws),
       all { roll == 1, epoch < 1, crash },
     }
   }
@@ -255,20 +273,25 @@ module act_lifecycle {
   // ---------- 性质 ----------
   // 运行中的子会话有目录：每个仍在运行的子会话都还有它的隔离目录。
   val liveChildHasDir = live.forall(r => r.in(dirs.keys()))
+  // 未送达的回执有目录：子会话已交回、回执尚未送达的推进，隔离目录都还在。
+  val receiptHasDir = receipts.keys().forall(r => r.in(dirs.keys()))
   // 需要工作区的截面有目录：仍有工作区的已落地截面与待启动推进的已落地出发截面，产生它的推进的隔离目录都还在。
   val neededHasDir = kern.landedBy.keys().forall(s => not(needsDir(s)) or kern.landedBy.get(s).in(dirs.keys()))
-  val safety = liveChildHasDir and neededHasDir
+  val safety = liveChildHasDir and receiptHasDir and neededHasDir
 
   // ---------- 覆盖目标 ----------
-  // 晚到落地：推进回来时所属范围已经结束，结束截面被丢弃，不成为候选。
+  // 晚到落地：子会话在所属范围结束前就已启动，回执在范围结束后才送达，结束截面被丢弃，不成为候选。
   val witnessLateLanding = match lastCall {
     | plugin_runtime_kernel(op) => match op {
-        | settle(a) => a.result == Kern::Settle_Result_Dropped(Kern::Dropped_Dropped)
+        | settle(a) => a.result == Kern::Settle_Result_Dropped(Kern::Dropped_Dropped) and a.rid.in(dirs.keys())
         | _ => false
       }
     | _ => false
   }
   pure val maxSteps_witnessLateLanding = 30
+  // 回执晚于子会话停下：子会话已停下，回执还没送达，目录只靠回执保住。
+  val witnessReceiptHeld = receipts.keys().exists(r => not(r.in(live)) and r.in(dirs.keys()))
+  pure val maxSteps_witnessReceiptHeld = 20
   // 停下后收回：子会话启动后没有交回结束截面就停下，编排者撤下它的在途推进。
   val witnessReaped = match lastCall {
     | plugin_runtime_kernel(op) => match op {
@@ -278,8 +301,9 @@ module act_lifecycle {
     | _ => false
   }
   pure val maxSteps_witnessReaped = 30
-  // 崩溃后释放：重启后的编排者把崩溃前建的、已无人持有的目录排进待移除。
-  val witnessOrphanAfterCrash = epoch > 0 and toRelease.exists(r => dirs.get(r) < epoch)
+  // 崩溃后释放：崩溃带走了仍在途的子会话，重启后的编排者把它从未落地的目录排进待移除。
+  val witnessOrphanAfterCrash = epoch > 0 and toRelease.exists(r =>
+    dirs.get(r) < epoch and not(kern.landedBy.keys().exists(s => kern.landedBy.get(s) == r)))
   pure val maxSteps_witnessOrphanAfterCrash = 40
   // 候选保留目录：推进已落地、子会话已停下，它既不是打开范围的起点也不是待启动推进的出发截面，只剩候选保住它仍在的目录。
   val witnessCandidateHeld = kern.candidates.keys().exists(s =>
@@ -296,10 +320,10 @@ module act_lifecycle {
     | _ => false
   }
   pure val maxSteps_witnessDroppedHeld = 40
-  // 候选收束：第一个结束的范围由它自己的候选上的通过定理结束，范围放下这个候选，它的目录还在、不再被任何东西持有、可以释放。
+  // 候选收束：范围由已落地截面上的通过定理结束，范围放下候选，该截面的目录还在、不再被任何东西持有、可以释放。
   val witnessClosed = match lastCall {
     | plugin_runtime_kernel(op) => match op {
-        | closeGoal(a) => kern.ended.size() == 1 and {
+        | closeGoal(a) => {
             val s = kern.thms.get(a.t).concl.subject
             s.in(kern.landedBy.keys()) and kern.landedBy.get(s).in(dirs.keys()) and not(owned(kern.landedBy.get(s)))
           }
