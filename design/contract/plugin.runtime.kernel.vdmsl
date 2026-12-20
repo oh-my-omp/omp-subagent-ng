@@ -1,7 +1,6 @@
 -- 证明内核：登记子会话从哪条会话记录出发、落到哪条记录，执行检查与裁判，只经推理规则签发定理；已对账结论由定理对账得到，或由宿主送来的外部通知给出并标为只靠通知成立。
 -- 只写端口在数据上的前后条件；子会话结束回执与范围结束之间的先后由 design/behavior 持有。
--- 精度停在“定理只由规则签发、句柄只引用已签发的值、检查与裁判只作用于仍有工作区的截面、范围结束后不再持有候选、交单只认系统内检查得出的验证命令通过”：子会话内容、命令输出与通知内容保持不透明。
--- 交单门沿用现有编排者委派的交单条件（一次通过的检查覆盖当前工作区），改为由已对账结论给出。
+-- 精度停在“定理只由规则签发、句柄只引用已签发的值、检查与裁判只作用于仍有工作区的截面、范围结束后不再持有候选、系统内证实的通过只认不靠外部通知的检查”：子会话内容、命令输出、通知内容与裁判记录的模型和尝试次数保持不透明。
 module plugin_runtime_kernel
 imports
   from Lcf
@@ -29,7 +28,9 @@ exports
     reconcileThm : ThmId * Lcf`Tree ==> RecId;
     attest : Lcf`Tree * Lcf`Spec ==> RecId;
     mergeReconciled : RecId * RecId ==> RecId;
-    admitsHandBack : Lcf`Checker * Lcf`Tree ==> bool
+    certifiedPass : Lcf`Checker * Lcf`Tree ==> bool
+  functions
+    held : map ScopeId to Lcf`Goal * map Lcf`Snapshot to ScopeId * Lcf`Snapshot -> bool
 definitions
 types
   ScopeId = token; -- 一个打开的目标范围
@@ -76,7 +77,7 @@ init s == s = mk_Kernel(mk_Lcf`Trajectory({|->}, {|->}, {|->}), {|->}, {|->}, {|
 end
 
 functions
-  -- 截面仍有工作区：它是某个打开范围的起点，或某个打开范围持有的候选。
+  -- 截面仍有工作区：它是候选截面，或某个打开范围的起点。
   held : map ScopeId to Lcf`Goal * map Lcf`Snapshot to ScopeId * Lcf`Snapshot -> bool
   held(scs, cands, s) == s in set dom cands or exists g in set rng scs & g.origin = s;
 
@@ -136,7 +137,7 @@ operations
        (r not in set dom thms~ and
         thms = thms~ munion {r |-> mk_Lcf`Thm(mk_Lcf`Prop(s, {mk_Lcf`Fails(c)}), {})});
 
-  -- REQ-2：裁判在仍有工作区的截面上认定规约成立时签发定理，并记下证明内核自己执行的这次裁判
+  -- REQ-2：裁判在仍有工作区的截面上认定规约成立时签发定理，并记下证明内核自己执行的这次裁判；记下的模型与尝试次数由实现决定
   judge(p : Lcf`Prop) r : ThmId | Unjudged
   ext rd scopes, candidates
       wr thms
@@ -194,8 +195,8 @@ operations
   pre a in set dom recs and b in set dom recs and Lcf`pre_mergeRecs(recs(a), recs(b))
   post r not in set dom recs~ and recs = recs~ munion {r |-> Lcf`mergeRecs(recs~(a), recs~(b))};
 
-  -- 交单门：存在一条不依赖裁判的已对账结论，它的 tree 就是交来的工作区观测，且验证命令通过不只靠外部通知。
-  admitsHandBack(c : Lcf`Checker, w : Lcf`Tree) r : bool
+  -- 系统内证实的通过：存在一条不依赖裁判的已对账结论，它的 tree 就是交来的工作区观测，且这条命令通过不只靠外部通知。
+  certifiedPass(c : Lcf`Checker, w : Lcf`Tree) r : bool
   ext rd recs
   post r <=> exists x in set rng recs & x.tree = w and mk_Lcf`Passes(c) in set x.spec \ x.attested and x.oracles = {}
 

@@ -200,7 +200,7 @@
     {
       "source": "host",
       "target": "plugin",
-      "title": "调用本系统的工具、钩子与编排函数"
+      "title": "调用本系统并转交收到的外部通知"
     },
     {
       "source": "host",
@@ -210,7 +210,7 @@
     {
       "source": "host",
       "target": "plugin.runtime",
-      "title": "调用工具与钩子"
+      "title": "调用工具与钩子并转交外部通知"
     },
     {
       "source": "host",
@@ -230,7 +230,7 @@
     {
       "source": "host",
       "target": "plugin.runtime.kernel",
-      "title": "转交证明工具调用与外部通知"
+      "title": "转交证明工具调用与收到的外部通知"
     },
     {
       "source": "host",
@@ -260,7 +260,7 @@
     {
       "source": "plugin",
       "target": "host",
-      "title": "派发子代理、读写会话并请宿主转交工具调用"
+      "title": "经宿主派发子代理与读写会话"
     },
     {
       "source": "plugin",
@@ -270,7 +270,7 @@
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "请宿主转交证明工具调用"
+      "title": "经宿主调用证明内核的工具"
     },
     {
       "source": "plugin.runtime",
@@ -350,12 +350,7 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "llm",
-      "title": "请求裁判结论"
-    },
-    {
-      "source": "plugin.runtime.promptInject",
-      "target": "host",
-      "title": "把主会话的用户请求注入目标子代理"
+      "title": "请求子代理结果是否满足规约的裁判"
     },
     {
       "source": "plugin.runtime.swarm",
