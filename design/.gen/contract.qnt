@@ -49,12 +49,13 @@ module plugin_runtime_kernel {
   type RunId = str
   type Run = { scope: ScopeId, origin: Lcf::Snapshot }
   type Landing = { snapshot: Lcf::Snapshot, tree: Lcf::Tree, writes: Set[Lcf::Path] }
+  type RedGreenRef = { origin: Lcf::Snapshot, red: ThmId, green: ThmId }
   type Failed = | Failed_Failed
   type Passed = | Passed_Passed
   type Unjudged = | Unjudged_Unjudged
   type Dropped = | Dropped_Dropped
-  type Kernel = { traj: Lcf::Trajectory, thms: ThmId -> Lcf::Thm, recs: RecId -> Lcf::Reconciled, scopes: ScopeId -> Lcf::Goal, candidates: Lcf::Snapshot -> ScopeId, runs: RunId -> Run }
-  pure val initial: Kernel = { traj: { parent: Map(), tree: Map(), writes: Map() }, thms: Map(), recs: Map(), scopes: Map(), candidates: Map(), runs: Map() }
+  type Kernel = { traj: Lcf::Trajectory, thms: ThmId -> Lcf::Thm, recs: RecId -> Lcf::Reconciled, scopes: ScopeId -> Lcf::Goal, ended: Set[ScopeId], candidates: Lcf::Snapshot -> ScopeId, runs: RunId -> Run }
+  pure val initial: Kernel = { traj: { parent: Map(), tree: Map(), writes: Map() }, thms: Map(), recs: Map(), scopes: Map(), ended: Set(), candidates: Map(), runs: Map() }
   type Settle_Result = | Settle_Result_Snapshot(Lcf::Snapshot) | Settle_Result_Dropped(Dropped)
   type Check_Result = | Check_Result_Failed(Failed) | Check_Result_ThmId(ThmId)
   type Refute_Result = | Refute_Result_Passed(Passed) | Refute_Result_ThmId(ThmId)
@@ -63,11 +64,12 @@ module plugin_runtime_kernel {
     | openGoal({ origin: Lcf::Snapshot, sp: Lcf::Spec, w: Lcf::Tree, result: ScopeId })
     | spawn({ sc: ScopeId, s: Lcf::Snapshot, result: RunId })
     | settle({ rid: RunId, l: Landing, result: Settle_Result })
+    | abandon({ rid: RunId })
     | check({ c: Lcf::Checker, s: Lcf::Snapshot, result: Check_Result })
     | refute({ c: Lcf::Checker, s: Lcf::Snapshot, result: Refute_Result })
     | judge({ sp: Lcf::Spec, s: Lcf::Snapshot, o: Lcf::Oracle, result: Judge_Result })
     | conjoin({ a: ThmId, b: ThmId, result: ThmId })
-    | regressed({ claim: Lcf::Regressed, s0: Lcf::Snapshot, red: ThmId, green: ThmId, result: ThmId })
+    | regressed({ claim: Lcf::Regressed, e: RedGreenRef, result: ThmId })
     | closeGoal({ sc: ScopeId, t: ThmId, result: ThmId })
     | dropGoal({ sc: ScopeId })
     | reconcileThm({ t: ThmId, w: Lcf::Tree, result: RecId })
