@@ -200,7 +200,7 @@
     {
       "source": "host",
       "target": "plugin",
-      "title": "调用工具与钩子并运行编排代码"
+      "title": "调用本系统的工具、钩子与编排函数"
     },
     {
       "source": "host",
@@ -220,7 +220,7 @@
     {
       "source": "host",
       "target": "plugin.runtime.forkTask",
-      "title": "调用分叉工具并触发子代理启动钩子"
+      "title": "调用分叉工具"
     },
     {
       "source": "host",
@@ -230,7 +230,12 @@
     {
       "source": "host",
       "target": "plugin.runtime.kernel",
-      "title": "转交派发子代理与证明的调用"
+      "title": "转交 eval 编排库的证明工具调用"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.kernel",
+      "title": "送交收到的外部通知"
     },
     {
       "source": "host",
@@ -240,7 +245,7 @@
     {
       "source": "host",
       "target": "plugin.runtime.swarm",
-      "title": "调用委派工具并触发会话钩子"
+      "title": "调用委派工具"
     },
     {
       "source": "host",
@@ -260,7 +265,7 @@
     {
       "source": "plugin",
       "target": "host",
-      "title": "调用宿主工具、派发子代理并读写会话"
+      "title": "派发子代理并读写会话"
     },
     {
       "source": "plugin",
@@ -270,7 +275,7 @@
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "调用派发子代理与证明的工具"
+      "title": "调用扩展运行时注册的证明工具"
     },
     {
       "source": "plugin.runtime",
@@ -290,12 +295,12 @@
     {
       "source": "plugin.runtime",
       "target": "plugin.forkRecords",
-      "title": "写入并读取分叉记录"
+      "title": "读写分叉记录"
     },
     {
       "source": "plugin.runtime",
       "target": "plugin.leases",
-      "title": "登记路径租约"
+      "title": "读写路径租约"
     },
     {
       "source": "plugin.runtime",
@@ -315,12 +320,12 @@
     {
       "source": "plugin.runtime.forkTask",
       "target": "host",
-      "title": "读取调用方会话的对话并派发子代理"
+      "title": "派发接续调用方对话的子代理"
     },
     {
       "source": "plugin.runtime.forkTask",
       "target": "plugin.forkRecords",
-      "title": "写入并读取分叉记录"
+      "title": "读写分叉记录"
     },
     {
       "source": "plugin.runtime.guards",
@@ -335,7 +340,7 @@
     {
       "source": "plugin.runtime.guards",
       "target": "plugin.leases",
-      "title": "为首次编辑的子代理租下文件"
+      "title": "租下子代理首次编辑的文件"
     },
     {
       "source": "plugin.runtime.kernel",
@@ -345,12 +350,12 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "host",
-      "title": "派发干活与裁判子代理并读写会话"
+      "title": "启动子代理并读取它的会话记录"
     },
     {
       "source": "plugin.runtime.promptInject",
       "target": "host",
-      "title": "读取主会话的用户请求并注入目标子代理"
+      "title": "把主会话的用户请求注入目标子代理"
     },
     {
       "source": "plugin.runtime.swarm",

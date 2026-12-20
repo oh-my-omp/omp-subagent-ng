@@ -38,6 +38,11 @@
       "title": "可达可传递",
       "description": "a 推进到 b、b 推进到 c，则 a 推进到 c。"
     },
+    "fn:law_mergeKeepsChecked": {
+      "version": "sha256:77ab8aafd70ea38a",
+      "title": "合并不降级",
+      "description": "合并后系统内得出的原子恰为两侧系统内原子的并：外部通知不会把已由系统内得出的原子降级，也不会凭空让原子变成系统内得出。"
+    },
     "fn:law_pathWritesSplit": {
       "version": "sha256:e7038b9720de8e99",
       "title": "写入可拆分",
@@ -49,9 +54,9 @@
       "description": "截面 b 在轨迹上的全部祖先与它自己。"
     },
     "fn:mergeRecs": {
-      "version": "sha256:67c13990fd7ef079",
+      "version": "sha256:fce7fdeff9741167",
       "title": "结论合并",
-      "description": "同一棵 tree 上的两条已对账结论合并，规约与裁判依赖都取并（REQ-3、REQ-4）。"
+      "description": "同一棵 tree 上的两条已对账结论合并，规约与裁判依赖都取并；一个原子只要有一侧由系统内得出，合并后就不再算只靠外部通知（REQ-3、REQ-4）。"
     },
     "fn:oracleFree": {
       "version": "sha256:5d6b5a20be0ff627",
@@ -64,19 +69,19 @@
       "description": "从 a 推进到 b 的各步经 tool call 写过的全部路径。"
     },
     "fn:reconcile": {
-      "version": "sha256:27d1b6ffa021f1d9",
+      "version": "sha256:fbd51d5d4c5f43ef",
       "title": "对账",
-      "description": "定理主语截面落盘时的工作区就是见证的 tree 时，得到这棵 tree 上的已对账结论，裁判依赖原样保留（REQ-3）。"
+      "description": "定理主语截面落盘时的工作区就是见证的 tree 时，得到这棵 tree 上的已对账结论；裁判依赖原样保留，没有原子只靠外部通知（REQ-3）。"
     },
     "fn:regress": {
-      "version": "sha256:319088be3841ac05",
+      "version": "sha256:d43ad035b25307ab",
       "title": "先红后绿规则",
-      "description": "失败定理在前、通过定理在后，都不依赖裁判；失败之前确有改动且只写测试路径，之后只写生产路径时，签发先红后绿定理（REQ-6）。"
+      "description": "失败定理在前、通过定理在后，都不依赖裁判；失败之前确有改动且只写测试路径，之后确有改动且只写生产路径时，签发先红后绿定理（REQ-6）。"
     },
     "module": {
-      "version": "sha256:4687bdac9e82add6",
+      "version": "sha256:c84487101a44872b",
       "title": "证明值代数",
-      "summary": "会话截面构成的无环轨迹、规约、命题、系统内定理与已对账结论，以及只靠值就能判定的推理规则。定理证明的是 agent 在 tool call 轨迹上的命题（REQ-3），已对账结论才谈得上工作区（REQ-3、REQ-4）。"
+      "summary": "会话截面构成的无环轨迹、规约、命题、系统内定理与已对账结论，以及只靠值就能判定的推理规则。定理证明的是 agent 在 tool call 轨迹上的命题（REQ-3）；已对账结论才谈得上工作区，并记下哪些原子只靠宿主外部通知成立（REQ-3、REQ-4）。"
     },
     "type:Atom": {
       "version": "sha256:2440f9984b191d37",
@@ -129,9 +134,9 @@
       "description": "“这个截面满足这份规约”。命题只关于截面与规约，不含宿主环境或 PATH（REQ-2、REQ-5）。"
     },
     "type:Reconciled": {
-      "version": "sha256:34092d3e7097729d",
+      "version": "sha256:7e285ea1ce819807",
       "title": "已对账结论",
-      "description": "一棵工作区 tree 满足规约，并带着依赖的裁判；由定理与工作区观测对账得到，或由外部通知直接给出（REQ-3、REQ-4）。"
+      "description": "一棵工作区 tree 满足规约，带着依赖的裁判，并记下哪些原子只靠宿主外部通知成立；由定理与工作区观测对账得到时这一组为空，由外部通知给出时全部原子都在其中（REQ-3、REQ-4）。"
     },
     "type:RedGreen": {
       "version": "sha256:ab1fa0cb96ae7510",
@@ -141,7 +146,7 @@
     "type:Regressed": {
       "version": "sha256:39414b00927ecb97",
       "title": "先红后绿",
-      "description": "规约原子：同一检查在只改测试路径后失败、再只改生产路径后通过；测试路径与生产路径不能相交。"
+      "description": "规约原子：同一检查在确有测试路径改动后失败、又在确有生产路径改动后通过；测试路径与生产路径不能相交。"
     },
     "type:Snapshot": {
       "version": "sha256:eafcb63e8c3d9e21",
@@ -161,7 +166,7 @@
     "type:Thm": {
       "version": "sha256:6881369bc27628ff",
       "title": "定理",
-      "description": "系统内定理：结论是一个命题，并带着它依赖的全部裁判；只能由推理规则签发（REQ-3）。"
+      "description": "系统内定理：结论是一个命题，并带着它依赖的全部裁判（REQ-3）。只有证明内核按推理规则签发的定理才有交给编排代码的句柄。"
     },
     "type:Trajectory": {
       "version": "sha256:38fc0e2cc4af7571",

@@ -18,6 +18,7 @@ exports
     law_descendsTransitive : Trajectory * Snapshot * Snapshot * Snapshot +> bool;
     law_pathWritesSplit : Trajectory * Snapshot * Snapshot * Snapshot +> bool;
     law_conjTaint : Thm * Thm +> bool;
+    law_mergeKeepsChecked : Reconciled * Reconciled +> bool;
     law_closeSurvivesConj : Goal * Thm * Thm * Trajectory +> bool
 definitions
 types
@@ -34,7 +35,7 @@ types
   Fails :: checker : Checker;
   -- 满足要求：裁判认定截面满足这段规约文本。
   Meets :: text : Text;
-  -- REQ-6：先红后绿：同一检查在确有测试路径改动后失败，只改生产路径后通过；两组路径不相交
+  -- REQ-6：先红后绿：同一检查在确有测试路径改动后失败，又在确有生产路径改动后通过；两组路径不相交
   Regressed :: checker : Checker
                tests : set of Path
                prod : set of Path
@@ -72,10 +73,12 @@ types
   Thm :: concl : Prop
          oracles : set of Oracle;
 
-  -- REQ-3：已对账结论，证明的是一棵工作区 tree 满足规约
+  -- REQ-3、REQ-4：已对账结论，证明的是一棵工作区 tree 满足规约；attested 是只靠宿主外部通知成立的原子
   Reconciled :: tree : Tree
                 spec : Spec
-                oracles : set of Oracle;
+                oracles : set of Oracle
+                attested : set of Atom
+  inv r == r.attested subset r.spec;
 
   -- REQ-6：先红后绿的证据：测试改动之前的截面，以及之后的失败与通过定理
   RedGreen :: origin : Snapshot
@@ -108,7 +111,7 @@ functions
            a.oracles union b.oracles)
   pre a.concl.subject = b.concl.subject;
 
-  -- REQ-6：先红后绿：失败在前、通过在后，都由命令得出；失败之前确有改动且只写测试路径，之后只写生产路径
+  -- REQ-6：先红后绿：失败在前、通过在后，都由命令得出；失败之前确有改动且只写测试路径，之后确有改动且只写生产路径
   regress : Trajectory * Regressed * RedGreen -> Thm
   regress(t, r, e) ==
     mk_Thm(mk_Prop(e.green.concl.subject, {r}), {})
@@ -118,6 +121,7 @@ functions
       e.red.concl.subject <> e.green.concl.subject and
       descends(t, e.origin, e.red.concl.subject) and
       descends(t, e.red.concl.subject, e.green.concl.subject) and
+      pathWrites(t, e.red.concl.subject, e.green.concl.subject) <> {} and
       pathWrites(t, e.origin, e.red.concl.subject) subset r.tests and
       pathWrites(t, e.red.concl.subject, e.green.concl.subject) subset r.prod;
 
@@ -132,12 +136,14 @@ functions
 
   -- REQ-3：对账：主语截面落盘时的工作区就是见证的 tree
   reconcile : Thm * Trajectory * Tree -> Reconciled
-  reconcile(th, t, w) == mk_Reconciled(w, th.concl.spec, th.oracles)
+  reconcile(th, t, w) == mk_Reconciled(w, th.concl.spec, th.oracles, {})
   pre th.concl.subject in set dom t.tree and t.tree(th.concl.subject) = w;
 
-  -- REQ-3：同一棵 tree 上的已对账结论可以合并
+  -- REQ-3、REQ-4：同一棵 tree 上的已对账结论可以合并；任一侧由系统内得出的原子在合并后不再只靠外部通知
   mergeRecs : Reconciled * Reconciled -> Reconciled
-  mergeRecs(a, b) == mk_Reconciled(a.tree, a.spec union b.spec, a.oracles union b.oracles)
+  mergeRecs(a, b) ==
+    mk_Reconciled(a.tree, a.spec union b.spec, a.oracles union b.oracles,
+                  (a.attested union b.attested) \ ((a.spec \ a.attested) union (b.spec \ b.attested)))
   pre a.tree = b.tree;
 
   law_descendsTransitive : Trajectory * Snapshot * Snapshot * Snapshot +> bool
@@ -154,6 +160,13 @@ functions
   law_conjTaint : Thm * Thm +> bool
   law_conjTaint(a, b) ==
     pre_conj(a, b) => (oracleFree(conj(a, b)) <=> (oracleFree(a) and oracleFree(b)))
+  post RESULT;
+
+  law_mergeKeepsChecked : Reconciled * Reconciled +> bool
+  law_mergeKeepsChecked(a, b) ==
+    pre_mergeRecs(a, b) =>
+      (a.spec \ a.attested) subset (mergeRecs(a, b).spec \ mergeRecs(a, b).attested) and
+      mergeRecs(a, b).spec \ mergeRecs(a, b).attested = (a.spec \ a.attested) union (b.spec \ b.attested)
   post RESULT;
 
   law_closeSurvivesConj : Goal * Thm * Thm * Trajectory +> bool

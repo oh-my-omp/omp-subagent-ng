@@ -19,7 +19,7 @@ module Lcf {
   type Model = str
   type Oracle = { model: Model, attempt: int }
   type Thm = { concl: Prop, oracles: Set[Oracle] }
-  type Reconciled = { tree: Tree, spec: Spec, oracles: Set[Oracle] }
+  type Reconciled = { tree: Tree, spec: Spec, oracles: Set[Oracle], attested: Set[Atom] }
   type Goal = { origin: Snapshot, spec: Spec }
   type Model_descends = (Trajectory, Snapshot, Snapshot) -> bool
   type Model_conj = (Thm, Thm) -> Thm
@@ -34,8 +34,8 @@ module Lcf {
   pure def conj(a: Thm, b: Thm): Thm = { concl: { subject: (a.concl).subject, spec: ((a.concl).spec).union((b.concl).spec) }, oracles: (a.oracles).union(b.oracles) }
   pure def regress(t: Trajectory, r: Regressed, e: RedGreen): Thm = { concl: { subject: ((e.green).concl).subject, spec: Set(Atom_Regressed(r)) }, oracles: Set() }
   pure def closes(g: Goal, th: Thm, t: Trajectory): bool = (g.spec).subseteq((th.concl).spec) and descends(t, g.origin, (th.concl).subject)
-  pure def reconcile(th: Thm, t: Trajectory, w: Tree): Reconciled = { tree: w, spec: (th.concl).spec, oracles: th.oracles }
-  pure def mergeRecs(a: Reconciled, b: Reconciled): Reconciled = { tree: a.tree, spec: (a.spec).union(b.spec), oracles: (a.oracles).union(b.oracles) }
+  pure def reconcile(th: Thm, t: Trajectory, w: Tree): Reconciled = { tree: w, spec: (th.concl).spec, oracles: th.oracles, attested: Set() }
+  pure def mergeRecs(a: Reconciled, b: Reconciled): Reconciled = { tree: a.tree, spec: (a.spec).union(b.spec), oracles: (a.oracles).union(b.oracles), attested: ((a.attested).union(b.attested)).exclude(((a.spec).exclude(a.attested)).union((b.spec).exclude(b.attested))) }
 }
 module plugin_runtime_kernel {
   import Lcf as Lcf
@@ -50,20 +50,20 @@ module plugin_runtime_kernel {
   type Passed = | Passed_Passed
   type Unjudged = | Unjudged_Unjudged
   type Dropped = | Dropped_Dropped
-  type Kernel = { traj: Lcf::Trajectory, thms: ThmId -> Lcf::Thm, recs: RecId -> Lcf::Reconciled, scopes: ScopeId -> Lcf::Goal, ended: Set[ScopeId], candidates: Lcf::Snapshot -> ScopeId, runs: RunId -> Run }
-  pure val initial: Kernel = { traj: { parent: Map(), tree: Map(), writes: Map() }, thms: Map(), recs: Map(), scopes: Map(), ended: Set(), candidates: Map(), runs: Map() }
+  type Kernel = { traj: Lcf::Trajectory, thms: ThmId -> Lcf::Thm, recs: RecId -> Lcf::Reconciled, scopes: ScopeId -> Lcf::Goal, ended: Set[ScopeId], candidates: Lcf::Snapshot -> ScopeId, runs: RunId -> Run, retired: Set[RunId] }
+  pure val initial: Kernel = { traj: { parent: Map(), tree: Map(), writes: Map() }, thms: Map(), recs: Map(), scopes: Map(), ended: Set(), candidates: Map(), runs: Map(), retired: Set() }
   type Settle_Result = | Settle_Result_Snapshot(Lcf::Snapshot) | Settle_Result_Dropped(Dropped)
   type Check_Result = | Check_Result_Failed(Failed) | Check_Result_ThmId(ThmId)
   type Refute_Result = | Refute_Result_Passed(Passed) | Refute_Result_ThmId(ThmId)
   type Judge_Result = | Judge_Result_ThmId(ThmId) | Judge_Result_Unjudged(Unjudged)
   type Call =
-    | openGoal({ origin: Lcf::Snapshot, sp: Lcf::Spec, w: Lcf::Tree, result: ScopeId })
+    | openGoal({ g: Lcf::Goal, w: Lcf::Tree, result: ScopeId })
     | spawn({ sc: ScopeId, s: Lcf::Snapshot, result: RunId })
     | settle({ rid: RunId, l: Landing, result: Settle_Result })
     | abandon({ rid: RunId })
     | check({ c: Lcf::Checker, s: Lcf::Snapshot, result: Check_Result })
     | refute({ c: Lcf::Checker, s: Lcf::Snapshot, result: Refute_Result })
-    | judge({ sp: Lcf::Spec, s: Lcf::Snapshot, o: Lcf::Oracle, result: Judge_Result })
+    | judge({ p: Lcf::Prop, o: Lcf::Oracle, result: Judge_Result })
     | conjoin({ a: ThmId, b: ThmId, result: ThmId })
     | regressed({ claim: Lcf::Regressed, e: RedGreenRef, result: ThmId })
     | closeGoal({ sc: ScopeId, t: ThmId })

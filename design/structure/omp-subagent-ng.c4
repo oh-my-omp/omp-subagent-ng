@@ -22,33 +22,33 @@ model {
       description '在每个会话里以工具与钩子承担子代理的派发、证明与把关'
 
       forkTask = component '对话分叉' {
-        description '复制调用方会话的对话，派发接着这段对话干活的子代理'
+        description '派发一个接着调用方当前对话继续干活的子代理'
         metadata {
           group '委派'
         }
       }
 
-      kernel = component '证明器' {
+      kernel = component '证明内核' {
         #contract
-        description '替 eval 编排代码派发从会话截面出发干活的子代理，并只按推理规则签发证明结论'
+        description '只按推理规则为 eval 编排库发起的子代理调用签发证明，证明对象是子代理会话中的某条记录'
       }
 
       swarm = component '编排者委派' {
-        description '把主会话的一项任务交给一个编排者子代理，开出前排除与在跑编排者的冲突并租下任务路径，交回前核对证明'
+        description '把主会话的一项任务交给一个编排者子代理完成'
         metadata {
           group '委派'
         }
       }
 
       guards = component '派发守卫' {
-        description '在子代理启动前决定一次派发能否放行，并在子代理首次编辑文件时为它租下该文件'
+        description '把守子代理在共享检出中的派发与写入'
         metadata {
           group '派发与交付关口'
         }
       }
 
       completionJudge = component '完成度裁判' {
-        description '在开启了完成度裁判的子代理交付前判断任务是否已完成'
+        description '在子代理交付前判断任务是否已完成'
         metadata {
           group '派发与交付关口'
         }
@@ -101,44 +101,45 @@ model {
 
   // 顶层
   operator -> host '驱动会话'
-  host -> plugin '调用工具与钩子并运行编排代码'
-  plugin -> host '调用宿主工具、派发子代理并读写会话'
+  host -> plugin '调用本系统的工具、钩子与编排函数'
+  plugin -> host '派发子代理并读写会话'
   plugin -> llm '请求裁判结论'
   plugin -> checkout '在工作区执行检查命令'
 
   // plugin 容器层
   host -> plugin.runtime '调用工具与钩子'
   host -> plugin.evalLib '在 eval 内核中运行编排函数'
-  plugin.evalLib -> host '调用派发子代理与证明的工具'
+  plugin.evalLib -> host '调用扩展运行时注册的证明工具'
   plugin.runtime -> host '派发子代理并读写会话'
   plugin.runtime -> llm '请求裁判结论'
   plugin.runtime -> checkout '在工作区执行检查命令'
-  plugin.runtime -> plugin.forkRecords '写入并读取分叉记录'
-  plugin.runtime -> plugin.leases '登记路径租约'
+  plugin.runtime -> plugin.forkRecords '读写分叉记录'
+  plugin.runtime -> plugin.leases '读写路径租约'
   plugin.runtime -> plugin.usageCache '读写用量校准缓存'
 
   // runtime 组件层
-  host -> plugin.runtime.kernel '转交派发子代理与证明的调用'
-  host -> plugin.runtime.forkTask '调用分叉工具并触发子代理启动钩子'
-  host -> plugin.runtime.swarm '调用委派工具并触发会话钩子'
+  host -> plugin.runtime.kernel '转交 eval 编排库的证明工具调用'
+  host -> plugin.runtime.kernel '送交收到的外部通知'
+  host -> plugin.runtime.forkTask '调用分叉工具'
+  host -> plugin.runtime.swarm '调用委派工具'
   host -> plugin.runtime.guards '在工具调用与子代理启动前触发守卫钩子'
   host -> plugin.runtime.completionJudge '在子代理交付前触发裁判钩子'
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.usage '调用用量工具'
-  plugin.runtime.kernel -> host '派发干活与裁判子代理并读写会话'
+  plugin.runtime.kernel -> host '启动子代理并读取它的会话记录'
   plugin.runtime.kernel -> checkout '在工作区执行检查命令'
-  plugin.runtime.forkTask -> host '读取调用方会话的对话并派发子代理'
-  plugin.runtime.forkTask -> plugin.forkRecords '写入并读取分叉记录'
+  plugin.runtime.forkTask -> host '派发接续调用方对话的子代理'
+  plugin.runtime.forkTask -> plugin.forkRecords '读写分叉记录'
   plugin.runtime.swarm -> host '启动编排者子代理并向它发送消息'
   plugin.runtime.swarm -> llm '请求新编排者与在跑编排者的冲突结论'
   plugin.runtime.swarm -> plugin.runtime.kernel '查询交回所需的证明'
   plugin.runtime.swarm -> plugin.leases '为编排者租下任务路径'
   plugin.runtime.guards -> llm '请求派发合规结论'
-  plugin.runtime.guards -> plugin.leases '为首次编辑的子代理租下文件'
+  plugin.runtime.guards -> plugin.leases '租下子代理首次编辑的文件'
   plugin.runtime.guards -> plugin.forkRecords '读取分叉来源'
   plugin.runtime.completionJudge -> host '读取会话记录与待办'
   plugin.runtime.completionJudge -> llm '请求完成度结论'
-  plugin.runtime.promptInject -> host '读取主会话的用户请求并注入目标子代理'
+  plugin.runtime.promptInject -> host '把主会话的用户请求注入目标子代理'
   plugin.runtime.usage -> host '读取本机会话记录'
   plugin.runtime.usage -> plugin.usageCache '读写用量校准缓存'
 }
