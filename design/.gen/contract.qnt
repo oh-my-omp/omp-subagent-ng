@@ -22,22 +22,18 @@ module Lcf {
   type Reconciled = { tree: Tree, spec: Spec, oracles: Set[Oracle] }
   type Goal = { origin: Snapshot, spec: Spec }
   type Model_descends = (Trajectory, Snapshot, Snapshot) -> bool
-  type Model_pathWrites = (Trajectory, Snapshot, Snapshot) -> Set[Path]
   type Model_conj = (Thm, Thm) -> Thm
   type RedGreen = { origin: Snapshot, red: Thm, green: Thm }
   type Model_regress = (Trajectory, Regressed, RedGreen) -> Thm
   type Model_closes = (Goal, Thm, Trajectory) -> bool
-  type Model_oracleFree = Thm -> bool
   type Model_reconcile = (Thm, Trajectory, Tree) -> Reconciled
   type Model_mergeRecs = (Reconciled, Reconciled) -> Reconciled
   pure def ancestors(p: Snapshot -> Snapshot, b: Snapshot, n: int): Set[Snapshot] = range(0, n + 1).foldl(Map(), (tbl1, j2) => tbl1.put(j2, if (j2 == 0) Set(b) else { val s = tbl1.get((j2 - 1)); s.union(s.filter(x => (p.keys()).contains(x)).map(x => p.get(x))) })).get(n)
   pure def lineage(t: Trajectory, b: Snapshot): Set[Snapshot] = ancestors(t.parent, b, ((t.parent).keys()).size())
   pure def descends(t: Trajectory, a: Snapshot, b: Snapshot): bool = (lineage(t, b)).contains(a)
-  pure def pathWrites(t: Trajectory, a: Snapshot, b: Snapshot): Set[Path] = (((lineage(t, b)).exclude(lineage(t, a))).filter(x => ((t.writes).keys()).contains(x)).map(x => (t.writes).get(x))).flatten()
   pure def conj(a: Thm, b: Thm): Thm = { concl: { subject: (a.concl).subject, spec: ((a.concl).spec).union((b.concl).spec) }, oracles: (a.oracles).union(b.oracles) }
   pure def regress(t: Trajectory, r: Regressed, e: RedGreen): Thm = { concl: { subject: ((e.green).concl).subject, spec: Set(Atom_Regressed(r)) }, oracles: Set() }
   pure def closes(g: Goal, th: Thm, t: Trajectory): bool = (g.spec).subseteq((th.concl).spec) and descends(t, g.origin, (th.concl).subject)
-  pure def oracleFree(th: Thm): bool = th.oracles == Set()
   pure def reconcile(th: Thm, t: Trajectory, w: Tree): Reconciled = { tree: w, spec: (th.concl).spec, oracles: th.oracles }
   pure def mergeRecs(a: Reconciled, b: Reconciled): Reconciled = { tree: a.tree, spec: (a.spec).union(b.spec), oracles: (a.oracles).union(b.oracles) }
 }
@@ -70,7 +66,7 @@ module plugin_runtime_kernel {
     | judge({ sp: Lcf::Spec, s: Lcf::Snapshot, o: Lcf::Oracle, result: Judge_Result })
     | conjoin({ a: ThmId, b: ThmId, result: ThmId })
     | regressed({ claim: Lcf::Regressed, e: RedGreenRef, result: ThmId })
-    | closeGoal({ sc: ScopeId, t: ThmId, result: ThmId })
+    | closeGoal({ sc: ScopeId, t: ThmId })
     | dropGoal({ sc: ScopeId })
     | reconcileThm({ t: ThmId, w: Lcf::Tree, result: RecId })
     | attest({ w: Lcf::Tree, sp: Lcf::Spec, result: RecId })

@@ -117,7 +117,7 @@
       "parent": "plugin.runtime",
       "children": [],
       "tags": [],
-      "group": "守卫与裁判",
+      "group": "派发与交付关口",
       "business": false,
       "contract": null
     },
@@ -137,7 +137,7 @@
       "parent": "plugin.runtime",
       "children": [],
       "tags": [],
-      "group": "守卫与裁判",
+      "group": "派发与交付关口",
       "business": false,
       "contract": null
     },
@@ -199,28 +199,18 @@
   "relations": [
     {
       "source": "host",
-      "target": "checkout",
-      "title": "创建与合并隔离工作区"
-    },
-    {
-      "source": "host",
-      "target": "llm",
-      "title": "发送会话模型请求"
-    },
-    {
-      "source": "host",
       "target": "plugin",
-      "title": "调用工具、触发会话钩子并执行编排调用"
+      "title": "调用工具与钩子"
     },
     {
       "source": "host",
       "target": "plugin.evalLib",
-      "title": "执行会话写下的编排调用"
+      "title": "执行会话写下的编排代码"
     },
     {
       "source": "host",
       "target": "plugin.runtime",
-      "title": "调用工具并触发会话钩子"
+      "title": "调用工具与钩子"
     },
     {
       "source": "host",
@@ -240,7 +230,7 @@
     {
       "source": "host",
       "target": "plugin.runtime.kernel",
-      "title": "调用编排与证明工具"
+      "title": "转交推进与证明调用"
     },
     {
       "source": "host",
@@ -260,42 +250,42 @@
     {
       "source": "operator",
       "target": "host",
-      "title": "驱动会话并调整设置"
+      "title": "驱动会话"
     },
     {
       "source": "plugin",
       "target": "checkout",
-      "title": "读取检出树并在工作区执行检查命令"
+      "title": "在工作区执行检查命令"
     },
     {
       "source": "plugin",
       "target": "host",
-      "title": "派发子代理、读写会话记录、投递消息并请求执行工具"
+      "title": "派发子代理并读写会话"
     },
     {
       "source": "plugin",
       "target": "llm",
-      "title": "发起派发、完成度与冲突裁判问询"
+      "title": "请求裁判结论"
     },
     {
       "source": "plugin.evalLib",
       "target": "host",
-      "title": "请求执行编排与证明工具"
+      "title": "请求推进与证明工具"
     },
     {
       "source": "plugin.runtime",
       "target": "checkout",
-      "title": "读取检出树并在工作区执行检查命令"
+      "title": "在工作区执行检查命令"
     },
     {
       "source": "plugin.runtime",
       "target": "host",
-      "title": "派发子代理、读写会话记录并投递消息"
+      "title": "派发子代理并读写会话"
     },
     {
       "source": "plugin.runtime",
       "target": "llm",
-      "title": "发起派发、完成度与冲突裁判问询"
+      "title": "请求裁判结论"
     },
     {
       "source": "plugin.runtime",
@@ -305,7 +295,7 @@
     {
       "source": "plugin.runtime",
       "target": "plugin.leases",
-      "title": "认领、核对与释放路径租约"
+      "title": "登记路径租约"
     },
     {
       "source": "plugin.runtime",
@@ -335,27 +325,27 @@
     {
       "source": "plugin.runtime.guards",
       "target": "llm",
-      "title": "问询派发是否混了多个主题或限制了报告长度"
+      "title": "请求派发合规结论"
     },
     {
       "source": "plugin.runtime.guards",
       "target": "plugin.forkRecords",
-      "title": "读取分叉子代理继承的角色"
+      "title": "读取分叉来源"
     },
     {
       "source": "plugin.runtime.guards",
       "target": "plugin.leases",
-      "title": "为写入目标认领、核对与释放租约"
+      "title": "登记放行派发的写入路径"
     },
     {
       "source": "plugin.runtime.kernel",
       "target": "checkout",
-      "title": "读取检出树并在工作区执行检查命令"
+      "title": "在工作区执行检查命令"
     },
     {
       "source": "plugin.runtime.kernel",
       "target": "host",
-      "title": "派发工作与裁判子代理并读写会话记录"
+      "title": "派发推进与裁判子代理并读写会话"
     },
     {
       "source": "plugin.runtime.promptInject",
@@ -370,17 +360,17 @@
     {
       "source": "plugin.runtime.swarm",
       "target": "llm",
-      "title": "判定新简报与在跑编排者是否冲突"
+      "title": "请求新任务与在跑任务的冲突结论"
     },
     {
       "source": "plugin.runtime.swarm",
       "target": "plugin.leases",
-      "title": "为简报路径认领与释放租约"
+      "title": "登记任务涉及的路径"
     },
     {
       "source": "plugin.runtime.swarm",
       "target": "plugin.runtime.kernel",
-      "title": "查询验证命令是否已证实在现在的工作区通过"
+      "title": "查询验证命令是否已在现在的工作区证实"
     },
     {
       "source": "plugin.runtime.usage",

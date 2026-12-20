@@ -38,20 +38,10 @@
       "title": "可达可传递",
       "description": "a 推进到 b、b 推进到 c，则 a 推进到 c。"
     },
-    "fn:law_mergeTaint": {
-      "version": "sha256:9f9e4832fd55bf64",
-      "title": "合并不洗白",
-      "description": "合并结论的裁判依赖是两边依赖之并。"
-    },
     "fn:law_pathWritesSplit": {
       "version": "sha256:e7038b9720de8e99",
       "title": "写入可拆分",
       "description": "a→b→c 写过的路径等于 a→b 与 b→c 两段写过的路径之并。"
-    },
-    "fn:law_reconcileKeepsTaint": {
-      "version": "sha256:1a7ba0599d232d33",
-      "title": "对账不洗白",
-      "description": "对账得到的结论保留原定理的全部裁判依赖。"
     },
     "fn:lineage": {
       "version": "sha256:fce430683ba8610d",
@@ -79,14 +69,14 @@
       "description": "定理主语截面落盘时的工作区就是见证的 tree 时，得到这棵 tree 上的已对账结论，裁判依赖原样保留（REQ-3）。"
     },
     "fn:regress": {
-      "version": "sha256:272a9617a5a8243d",
+      "version": "sha256:319088be3841ac05",
       "title": "先红后绿规则",
-      "description": "失败定理在前、通过定理在后，都不依赖裁判；测试改动只碰测试路径、修复只碰生产路径时，签发先红后绿定理。"
+      "description": "失败定理在前、通过定理在后，都不依赖裁判；失败之前确有改动且只写测试路径，之后只写生产路径时，签发先红后绿定理（REQ-6）。"
     },
     "module": {
-      "version": "sha256:0f7dd501a8b01137",
+      "version": "sha256:4687bdac9e82add6",
       "title": "证明值代数",
-      "summary": "会话截面构成的轨迹、规约、命题、系统内定理与已对账结论，以及只靠值就能判定的推理规则。定理证明的是 agent 在 tool call 轨迹上的命题（REQ-3），已对账结论才谈得上工作区（REQ-3、REQ-4）。"
+      "summary": "会话截面构成的无环轨迹、规约、命题、系统内定理与已对账结论，以及只靠值就能判定的推理规则。定理证明的是 agent 在 tool call 轨迹上的命题（REQ-3），已对账结论才谈得上工作区（REQ-3、REQ-4）。"
     },
     "type:Atom": {
       "version": "sha256:2440f9984b191d37",
@@ -174,9 +164,9 @@
       "description": "系统内定理：结论是一个命题，并带着它依赖的全部裁判；只能由推理规则签发（REQ-3）。"
     },
     "type:Trajectory": {
-      "version": "sha256:09e6cc04a4177c03",
+      "version": "sha256:38fc0e2cc4af7571",
       "title": "轨迹",
-      "description": "每个截面由哪一个截面推进而来、那一步经 tool call 写了哪些路径、截面落盘时的工作区 tree（REQ-3）。"
+      "description": "每个截面由哪一个截面推进而来、那一步经 tool call 写了哪些路径、截面落盘时的工作区 tree；推进关系不成环（REQ-3）。"
     },
     "type:Tree": {
       "version": "sha256:390181cf3fbaf014",

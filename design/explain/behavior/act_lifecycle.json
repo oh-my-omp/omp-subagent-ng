@@ -4,52 +4,71 @@
   "module": "act_lifecycle",
   "items": {
     "action:checkCandidate": {
-      "version": "sha256:ca68c197b6876a52",
+      "version": "sha256:4e5fdf012da7718f",
       "title": "检查候选",
       "description": "在候选截面的工作区跑验证命令，通过与否由命令决定。"
     },
     "action:closeScope": {
-      "version": "sha256:d6ad02a4d87ff572",
+      "version": "sha256:ac3a7b2419a36beb",
       "title": "结束目标",
-      "description": "检查通过的定理闭合目标，宿主移除该范围候选保留的工作区。"
+      "description": "检查通过的定理闭合目标，该范围候选的目录排进待移除。"
+    },
+    "action:crash": {
+      "version": "sha256:9c23fea82fbca0f6",
+      "title": "编排进程崩溃",
+      "description": "进程内的待启动线与待移除队列清空，证明器状态、子会话与目录保留。"
     },
     "action:dropScope": {
-      "version": "sha256:ec48610848e62265",
+      "version": "sha256:2b9841a9cc10ec2e",
       "title": "放弃目标",
-      "description": "结束范围，宿主移除该范围候选保留的工作区。"
+      "description": "结束范围，该范围候选的目录排进待移除。"
     },
     "action:land": {
-      "version": "sha256:64bdc37413094c33",
+      "version": "sha256:fbf282bb5766d650",
       "title": "推进落地",
-      "description": "子会话交回结束截面；范围仍打开时工作区转为候选保留，已结束时移除。"
+      "description": "子会话交回结束截面；范围仍打开时目录改归候选截面保留，已结束时排进待移除。"
     },
     "action:loseChild": {
-      "version": "sha256:38e8ecfbe464c5bd",
+      "version": "sha256:5d9dae819be4b28b",
       "title": "子会话丢失",
-      "description": "子会话停下而不交回结束截面，工作区仍在。"
+      "description": "子会话停下而不交回结束截面，目录仍在。"
     },
     "action:openScope": {
-      "version": "sha256:41a62b2451b8b7e9",
+      "version": "sha256:bee2e073e0986159",
       "title": "打开目标",
       "description": "从父会话的一个截面出发打开一个新范围。"
     },
     "action:reapRun": {
-      "version": "sha256:7477cf20ca05cf3c",
+      "version": "sha256:fef6d6a02a6e10a4",
       "title": "收回推进",
-      "description": "子会话已停下时撤下在途推进，宿主移除它的工作区。"
+      "description": "推进既没有运行中的子会话、也不在待启动线上时撤下它，目录排进待移除。"
+    },
+    "action:releaseDir": {
+      "version": "sha256:88b3ace726a9277a",
+      "title": "移除目录",
+      "description": "宿主取走待移除的目录并删掉它。"
     },
     "action:spawnRun": {
-      "version": "sha256:c27fe86d020e6727",
+      "version": "sha256:c95c5cb51fc4cc76",
       "title": "发起推进",
-      "description": "在打开的范围里派发子会话，宿主为它建隔离工作区。"
+      "description": "从范围起点或本范围的候选出发登记推进，交给宿主启动。"
+    },
+    "action:startChild": {
+      "version": "sha256:57c4f748d42cb5cb",
+      "title": "启动子会话",
+      "description": "宿主取走待启动的推进，建一个归它所有的隔离目录。"
+    },
+    "action:sweep": {
+      "version": "sha256:5fed43ab4ac7cbc7",
+      "title": "回收孤儿目录",
+      "description": "目录的归属既不是在途推进、候选截面，也不是运行中的子会话时，宿主删掉它。"
     },
     "module": {
-      "version": "sha256:ef30c36147e2f4dd",
-      "title": "推进生命周期与目标范围收束",
-      "summary": "子会话推进、晚到落地、子会话丢失与目标收束之间的交错。",
+      "version": "sha256:a42b8e16f2d57158",
+      "title": "推进生命周期与隔离目录收束",
+      "summary": "子会话推进、晚到落地、子会话丢失、编排进程崩溃与目标收束之间，宿主隔离目录的创建、保留、移除与回收。",
       "concern": [
-        "推进在所属范围结束后才回来，结束截面却登记进别的范围成为候选（热点 #126/#109）。",
-        "子会话丢失或范围结束后，它占用的隔离工作区既不属于在途推进也不属于候选而被遗留（热点 #57、#124/#107）。"
+        "推进在所属范围结束后才回来、子会话丢失或编排进程崩溃时，隔离目录被提前移除，让运行中的子会话或候选截面失去工作区（热点 #126/#109、#57、#124/#107）。"
       ]
     },
     "participant:child": {
@@ -57,50 +76,75 @@
       "title": "子会话",
       "description": "被派发的子会话，结束时交回结束截面。"
     },
+    "participant:crashEnv": {
+      "version": "sha256:9ef8a328bbe89323",
+      "title": "崩溃环境",
+      "description": "编排进程崩溃重启。"
+    },
     "participant:host": {
-      "version": "sha256:db14c23a09572ddd",
-      "title": "宿主环境",
-      "description": "cell 中断或宿主终止让子会话停下而不交回结果。"
+      "version": "sha256:81a48825d4365cb9",
+      "title": "宿主",
+      "description": "启动子会话并建隔离目录、移除排队的目录、按归属回收孤儿目录；子会话也可能在宿主侧丢失。"
     },
     "participant:orchestrator": {
-      "version": "sha256:52d691aa77bed44a",
+      "version": "sha256:1eb1fd02927b1983",
       "title": "编排者",
-      "description": "eval 里的编排代码：打开与结束目标、派发推进、检查候选、收回丢失的推进。"
+      "description": "eval 里的编排代码与扩展进程：打开与结束目标、登记推进、检查候选、收回丢失的推进，并把待启动的推进与待移除的目录交给宿主。"
     },
-    "property:candidatesFromOwnScope": {
-      "version": "sha256:2cb1e8cb8f28ac8b",
-      "title": "候选只来自本范围",
-      "description": "每个候选截面都从它所属范围的起点推进而来。"
+    "property:candidateHasDir": {
+      "version": "sha256:b29b6bb281a33769",
+      "title": "候选截面有目录",
+      "description": "每个被打开范围持有的候选截面都还有归它所有的隔离目录。"
     },
-    "property:noOrphanWorktree": {
-      "version": "sha256:e45e4e071cd3f2e4",
-      "title": "无遗留工作区",
-      "description": "每个隔离工作区都属于在途推进或打开范围的候选。"
+    "property:liveChildHasDir": {
+      "version": "sha256:a2fbe84af996a5ce",
+      "title": "运行中的子会话有目录",
+      "description": "每个仍在运行的子会话都还有归它所有的隔离目录。"
     },
     "property:safety": {
-      "version": "sha256:a0ec833096101f18",
+      "version": "sha256:a6a81ad984c47db7",
       "title": "底线",
-      "description": "候选只来自本范围，且没有遗留的隔离工作区。"
+      "description": "运行中的子会话与候选截面都还有自己的隔离目录。"
     },
     "target:witnessCandidateHeld": {
-      "version": "sha256:61b51c3f7ee8027d",
-      "title": "候选保留工作区",
-      "description": "落地的结束截面成为候选并保留工作区。"
+      "version": "sha256:065dab1b05a58e6b",
+      "title": "候选保留目录",
+      "description": "落地的结束截面成为候选并保留目录。"
     },
     "target:witnessClosed": {
       "version": "sha256:08988fd4e92b3178",
       "title": "候选收束",
       "description": "检查通过的候选让目标结束，范围放下全部候选。"
     },
+    "target:witnessDroppedHeld": {
+      "version": "sha256:aa9c64ccaab48082",
+      "title": "放弃持有候选的范围",
+      "description": "范围被放弃时，它持有的候选目录排进待移除。"
+    },
     "target:witnessLateLanding": {
       "version": "sha256:e538bb9468521f46",
       "title": "晚到落地",
       "description": "推进回来时所属范围已经结束，结束截面被丢弃。"
     },
+    "target:witnessOrphanAfterCrash": {
+      "version": "sha256:ae59579e92046723",
+      "title": "崩溃留下孤儿目录",
+      "description": "编排进程崩溃后，有目录不再归任何在途推进、候选或运行中的子会话，也不在待移除队列里。"
+    },
     "target:witnessReaped": {
       "version": "sha256:8ca71d537828b3c2",
       "title": "丢失后收回",
       "description": "子会话丢失后，编排者撤下它的在途推进。"
+    },
+    "var:dirs": {
+      "version": "sha256:f92f456f7f4fc1db",
+      "title": "隔离目录",
+      "description": "宿主上的隔离目录及其归属：在途推进或候选截面。"
+    },
+    "var:epoch": {
+      "version": "sha256:e874c475d8b837e0",
+      "title": "编排进程代次",
+      "description": "编排进程第几次运行；崩溃重启加一。"
     },
     "var:kern": {
       "version": "sha256:692b5c0881100279",
@@ -112,15 +156,15 @@
       "title": "运行中的子会话",
       "description": "宿主上仍在运行的子会话。"
     },
-    "var:wtRun": {
-      "version": "sha256:e8e6e95fe1272f54",
-      "title": "推进工作区",
-      "description": "在途推进占用的隔离工作区。"
+    "var:toRelease": {
+      "version": "sha256:d1cde16b8036203e",
+      "title": "待移除目录",
+      "description": "已排队、等宿主删除的隔离目录；在编排进程内，崩溃清空。"
     },
-    "var:wtSnap": {
-      "version": "sha256:02f6a5d776241ce3",
-      "title": "候选工作区",
-      "description": "候选截面保留的隔离工作区。"
+    "var:toStart": {
+      "version": "sha256:b0c7d434c8c6f451",
+      "title": "待启动推进",
+      "description": "已登记、等宿主启动的推进；在编排进程内，崩溃清空。"
     }
   }
 }

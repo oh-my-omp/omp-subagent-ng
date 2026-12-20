@@ -38,15 +38,20 @@
       "title": "截面轨迹",
       "description": "每个截面的来历与落盘工作区。"
     },
+    "fn:held": {
+      "version": "sha256:efcd453d2856b1dd",
+      "title": "仍有工作区",
+      "description": "截面是某个打开范围的起点，或某个打开范围持有的候选。"
+    },
     "inv:state": {
-      "version": "sha256:215379607259c1f8",
+      "version": "sha256:b7cb19bddb983d77",
       "title": "状态铁律",
-      "description": "定理、目标与在途推进引用的截面都在轨迹里；打开的范围从未结束过；候选只属于打开的范围。"
+      "description": "定理、目标与在途推进引用的截面都在轨迹里；打开的范围从未结束过；候选只属于打开的范围，且从该范围起点推进而来。"
     },
     "module": {
-      "version": "sha256:fbd1fbf7c55d7d54",
+      "version": "sha256:1e5b77a639908780",
       "title": "证明器",
-      "summary": "推进会话截面、执行检查与裁判、只经推理规则签发定理，并与工作区对账；交单门只认不依赖裁判、tree 与现在工作区一致的已对账结论。"
+      "summary": "推进会话截面、执行检查与裁判、只经推理规则签发定理；已对账结论由定理对账得到，或由宿主送来的外部通知直接给出。交单门只认不依赖裁判、tree 与交来的工作区观测一致的已对账结论。"
     },
     "op:abandon": {
       "version": "sha256:d37adb035dcf4ac5",
@@ -64,12 +69,12 @@
       "description": "宿主送来的外部通知经验证后直接成为已对账结论（REQ-4）。"
     },
     "op:check": {
-      "version": "sha256:a3acc194d0d705c6",
+      "version": "sha256:fe561a63cedb9d25",
       "title": "检查",
-      "description": "检查命令在新进程里于该截面的工作区退出 0 时签发“命令通过”定理，不依赖裁判（REQ-2）。"
+      "description": "检查命令在仍有工作区的截面上通过时签发“命令通过”定理，不依赖裁判（REQ-2）。"
     },
     "op:closeGoal": {
-      "version": "sha256:733462af89d06add",
+      "version": "sha256:0ccf5a5810a856fb",
       "title": "结束目标",
       "description": "定理覆盖目标规约且截面从目标起点可达时结束范围，放下它持有的全部候选（REQ-2）。"
     },
@@ -84,9 +89,9 @@
       "description": "结束范围并放下它持有的全部候选。"
     },
     "op:judge": {
-      "version": "sha256:0b3fa05b44bca522",
+      "version": "sha256:587920bc25192c91",
       "title": "裁判",
-      "description": "裁判认定规约成立时签发定理，并记下这次裁判（REQ-2）。"
+      "description": "裁判在仍有工作区的截面上认定规约成立时签发定理，并记下这次裁判（REQ-2）。"
     },
     "op:mergeReconciled": {
       "version": "sha256:6b43f21d98bafcf5",
@@ -94,7 +99,7 @@
       "description": "同一棵 tree 上的已对账结论合并（REQ-3、REQ-4）。"
     },
     "op:openGoal": {
-      "version": "sha256:c6c349f35ebbbabd",
+      "version": "sha256:6aebf987cfd1edda",
       "title": "打开目标",
       "description": "登记起点截面与它落盘时的工作区，开始一个从未用过的范围（REQ-2）。"
     },
@@ -104,9 +109,9 @@
       "description": "定理主语截面落盘时的工作区就是现在观测到的工作区时，得到已对账结论（REQ-3）。"
     },
     "op:refute": {
-      "version": "sha256:c021e5fac92559f4",
+      "version": "sha256:870dae5865ec0e33",
       "title": "反驳",
-      "description": "检查命令没有通过时签发“命令失败”定理，供先红后绿使用。"
+      "description": "检查命令在仍有工作区的截面上没有通过时签发“命令失败”定理，供先红后绿使用（REQ-6）。"
     },
     "op:regressed": {
       "version": "sha256:6fd63120af0e39f2",
@@ -119,9 +124,9 @@
       "description": "推进像函数一样从一个截面得到下一个截面；范围仍打开时结束截面成为候选，范围已结束时返回已丢弃（REQ-1）。"
     },
     "op:spawn": {
-      "version": "sha256:a39dfa1835ade270",
+      "version": "sha256:19db9fa5524886e3",
       "title": "发起推进",
-      "description": "在打开的范围里，从该范围起点可达的截面出发派发子会话。"
+      "description": "在打开的范围里，从该范围的起点或它持有的候选出发派发子会话。"
     },
     "state:Kernel": {
       "version": "sha256:c7939ef590ef1487",

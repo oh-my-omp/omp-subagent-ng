@@ -11,15 +11,15 @@ specification {
 
 model {
   operator = actor '操作员' {
-    description '在 omp 终端里驱动会话并调整 omp-subagent-ng 设置的人'
+    description '在 omp 终端里驱动会话的人'
   }
 
   plugin = system 'omp-subagent-ng' {
-    description '为 omp 会话提供对话分叉、在 eval 单元里用代码编排子代理并证明结果、swarm 委派，以及派发守卫与完成度裁判'
+    description '让 omp 会话像调用函数一样用代码编排子代理，证明子代理交回的结果，并把守子代理的派发与交付'
 
     runtime = container '扩展运行时' {
       technology 'omp 宿主进程内加载的扩展'
-      description '在每个会话里注册工具与钩子，提供对话分叉、子代理编排与证明、swarm 委派、派发守卫、完成度裁判、用户提示注入与用量估算'
+      description '在每个会话里以工具与钩子承担子代理的派发、推进、证明与把关'
 
       forkTask = component '对话分叉' {
         description '复制来源会话的请求，派发继续该对话的子代理'
@@ -30,27 +30,27 @@ model {
 
       kernel = component '证明器' {
         #contract
-        description '记录子代理把会话推进到了哪里，用检查命令与只读裁判子代理证明结果满足要求，并核对证明是否对应现在的工作区'
+        description '执行 eval 发来的推进与证明调用，只按推理规则签发结论'
       }
 
-      swarm = component 'swarm 委派' {
-        description '把主会话的工作交给单一编排者，交单前要求证明器证实验证命令在现在的工作区通过'
+      swarm = component '编排者委派' {
+        description '把主会话交来的任务交给单一编排者子代理完成并收回结果'
         metadata {
           group '委派'
         }
       }
 
       guards = component '派发守卫' {
-        description '在子代理启动前拦下不合规的派发，并管理共享检出的路径租约'
+        description '在子代理启动前决定一次派发能否放行'
         metadata {
-          group '守卫与裁判'
+          group '派发与交付关口'
         }
       }
 
       completionJudge = component '完成度裁判' {
         description '在开启了完成度裁判的子代理交付前判断任务是否已完成'
         metadata {
-          group '守卫与裁判'
+          group '派发与交付关口'
         }
       }
 
@@ -65,12 +65,12 @@ model {
 
     evalLib = container 'eval 编排库' {
       technology 'omp eval 内核中运行的 Python 与 JavaScript 库'
-      description '在 eval 单元里提供编排符，把会话写下的编排调用转成编排与证明工具调用'
+      description '在 eval 单元里提供把子代理调用与普通代码组合起来的函数，其中的推进与证明经宿主工具调用交给扩展运行时'
     }
 
     forkRecords = store '分叉记录' {
       technology '会话制品目录中的文件'
-      description '分叉子代理的请求副本、来源角色、暂存对话与工作区起点'
+      description '每次对话分叉留下的来源与起点记录'
     }
 
     leases = store '路径租约登记' {
@@ -100,44 +100,42 @@ model {
   }
 
   // 顶层
-  operator -> host '驱动会话并调整设置'
-  host -> plugin '调用工具、触发会话钩子并执行编排调用'
-  plugin -> host '派发子代理、读写会话记录、投递消息并请求执行工具'
-  plugin -> llm '发起派发、完成度与冲突裁判问询'
-  plugin -> checkout '读取检出树并在工作区执行检查命令'
-  host -> llm '发送会话模型请求'
-  host -> checkout '创建与合并隔离工作区'
+  operator -> host '驱动会话'
+  host -> plugin '调用工具与钩子'
+  plugin -> host '派发子代理并读写会话'
+  plugin -> llm '请求裁判结论'
+  plugin -> checkout '在工作区执行检查命令'
 
   // plugin 容器层
-  host -> plugin.runtime '调用工具并触发会话钩子'
-  host -> plugin.evalLib '执行会话写下的编排调用'
-  plugin.evalLib -> host '请求执行编排与证明工具'
-  plugin.runtime -> host '派发子代理、读写会话记录并投递消息'
-  plugin.runtime -> llm '发起派发、完成度与冲突裁判问询'
-  plugin.runtime -> checkout '读取检出树并在工作区执行检查命令'
+  host -> plugin.runtime '调用工具与钩子'
+  host -> plugin.evalLib '执行会话写下的编排代码'
+  plugin.evalLib -> host '请求推进与证明工具'
+  plugin.runtime -> host '派发子代理并读写会话'
+  plugin.runtime -> llm '请求裁判结论'
+  plugin.runtime -> checkout '在工作区执行检查命令'
   plugin.runtime -> plugin.forkRecords '写入并读取分叉记录'
-  plugin.runtime -> plugin.leases '认领、核对与释放路径租约'
+  plugin.runtime -> plugin.leases '登记路径租约'
   plugin.runtime -> plugin.usageCache '读写用量校准缓存'
 
   // runtime 组件层
-  host -> plugin.runtime.kernel '调用编排与证明工具'
+  host -> plugin.runtime.kernel '转交推进与证明调用'
   host -> plugin.runtime.forkTask '调用分叉工具并触发子代理启动钩子'
   host -> plugin.runtime.swarm '调用委派工具并触发会话钩子'
   host -> plugin.runtime.guards '在工具调用与子代理启动前触发守卫钩子'
   host -> plugin.runtime.completionJudge '在子代理交付前触发裁判钩子'
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.usage '调用用量工具'
-  plugin.runtime.kernel -> host '派发工作与裁判子代理并读写会话记录'
-  plugin.runtime.kernel -> checkout '读取检出树并在工作区执行检查命令'
+  plugin.runtime.kernel -> host '派发推进与裁判子代理并读写会话'
+  plugin.runtime.kernel -> checkout '在工作区执行检查命令'
   plugin.runtime.forkTask -> host '派发子代理并读取来源会话请求'
   plugin.runtime.forkTask -> plugin.forkRecords '写入并读取分叉记录'
   plugin.runtime.swarm -> host '启动编排者子代理并向它发送消息'
-  plugin.runtime.swarm -> llm '判定新简报与在跑编排者是否冲突'
-  plugin.runtime.swarm -> plugin.runtime.kernel '查询验证命令是否已证实在现在的工作区通过'
-  plugin.runtime.swarm -> plugin.leases '为简报路径认领与释放租约'
-  plugin.runtime.guards -> llm '问询派发是否混了多个主题或限制了报告长度'
-  plugin.runtime.guards -> plugin.leases '为写入目标认领、核对与释放租约'
-  plugin.runtime.guards -> plugin.forkRecords '读取分叉子代理继承的角色'
+  plugin.runtime.swarm -> llm '请求新任务与在跑任务的冲突结论'
+  plugin.runtime.swarm -> plugin.runtime.kernel '查询验证命令是否已在现在的工作区证实'
+  plugin.runtime.swarm -> plugin.leases '登记任务涉及的路径'
+  plugin.runtime.guards -> llm '请求派发合规结论'
+  plugin.runtime.guards -> plugin.leases '登记放行派发的写入路径'
+  plugin.runtime.guards -> plugin.forkRecords '读取分叉来源'
   plugin.runtime.completionJudge -> host '读取会话记录与待办'
   plugin.runtime.completionJudge -> llm '请求完成度结论'
   plugin.runtime.promptInject -> host '读取根会话提示并注入目标子代理'
