@@ -30,7 +30,7 @@ model {
 
       kernel = component '证明内核' {
         #contract
-        description '为 eval 编排库派发子代理、运行检查与裁判，签发结果满足规约的证明，并记入宿主转交的外部通知'
+        description '为 eval 编排库派发子代理、运行检查与裁判，签发结果满足规约的证明；宿主转交的外部通知也收为一类只靠通知成立的结论'
       }
 
       swarm = component '编排者委派' {
@@ -65,7 +65,7 @@ model {
 
     evalLib = container 'eval 编排库' {
       technology 'omp eval 内核中运行的 Python 与 JavaScript 库'
-      description '在 eval 单元里提供把子代理调用与普通代码组合起来的函数'
+      description '在 eval 内核里提供把子代理调用与普通代码组合起来的函数'
     }
 
     forkRecords = store '分叉记录' {
@@ -86,7 +86,7 @@ model {
 
   host = system 'omp 宿主' {
     #external
-    description '承载会话与会话记录、子代理任务、eval 内核与隔离工作区，并接收远端 CI 等外部系统的通知'
+    description '承载会话与会话记录、子代理任务与 eval 内核，在 Git 检出里为子代理创建隔离工作区，并接收远端 CI 等外部系统的通知'
   }
 
   llm = system '模型提供方' {
@@ -96,15 +96,15 @@ model {
 
   checkout = system 'Git 检出' {
     #external
-    description '保存用户仓库的工作区文件与版本历史'
+    description '保存用户仓库的主工作区、版本历史与宿主为子代理创建的隔离工作区'
   }
 
   // 顶层
   operator -> host '驱动会话'
   host -> plugin '调用本系统的工具、钩子与编排函数，并转交收到的外部通知'
-  plugin -> host '经宿主派发子代理与读写会话'
+  plugin -> host '经宿主派发子代理、调用证明工具与读写会话'
   plugin -> llm '请求裁判结论'
-  plugin -> checkout '在工作区运行项目的检查命令'
+  plugin -> checkout '在主工作区或隔离工作区运行项目的检查命令'
 
   // plugin 容器层
   host -> plugin.runtime '调用工具与钩子并转交外部通知'
@@ -112,7 +112,7 @@ model {
   plugin.evalLib -> host '经宿主调用扩展运行时注册的证明工具'
   plugin.runtime -> host '派发子代理并读写会话'
   plugin.runtime -> llm '请求裁判结论'
-  plugin.runtime -> checkout '在工作区运行项目的检查命令'
+  plugin.runtime -> checkout '在主工作区或隔离工作区运行项目的检查命令'
   plugin.runtime -> plugin.forkRecords '读写分叉记录'
   plugin.runtime -> plugin.leases '读写路径租约'
   plugin.runtime -> plugin.usageCache '读写用量校准缓存'
@@ -126,7 +126,7 @@ model {
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.usage '调用用量工具'
   plugin.runtime.kernel -> host '在隔离工作区启动子代理并读取它的会话记录'
-  plugin.runtime.kernel -> checkout '在工作区运行项目的检查命令'
+  plugin.runtime.kernel -> checkout '在主工作区或隔离工作区运行项目的检查命令'
   plugin.runtime.kernel -> llm '请求子代理结果是否满足规约的裁判'
   plugin.runtime.forkTask -> host '派发接续调用方对话的子代理'
   plugin.runtime.forkTask -> plugin.forkRecords '读写分叉记录'
@@ -134,7 +134,7 @@ model {
   plugin.runtime.swarm -> llm '请求新编排者与在跑编排者的冲突结论'
   plugin.runtime.swarm -> plugin.runtime.kernel '查询交回所需的证明'
   plugin.runtime.swarm -> plugin.leases '为编排者租下任务路径'
-  plugin.runtime.guards -> llm '请求派发项是否多主题、是否限制报告长度的判断'
+  plugin.runtime.guards -> llm '请求派发项是否合乎派发规则的判断'
   plugin.runtime.guards -> plugin.leases '为子代理租下它编辑的文件'
   plugin.runtime.promptInject -> host '读取主会话中用户的原始请求'
   plugin.runtime.guards -> plugin.forkRecords '读取分叉来源'

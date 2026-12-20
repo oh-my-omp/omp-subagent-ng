@@ -255,12 +255,12 @@
     {
       "source": "plugin",
       "target": "checkout",
-      "title": "在工作区运行项目的检查命令"
+      "title": "在主工作区或隔离工作区运行项目的检查命令"
     },
     {
       "source": "plugin",
       "target": "host",
-      "title": "经宿主派发子代理与读写会话"
+      "title": "经宿主派发子代理、调用证明工具与读写会话"
     },
     {
       "source": "plugin",
@@ -275,7 +275,7 @@
     {
       "source": "plugin.runtime",
       "target": "checkout",
-      "title": "在工作区运行项目的检查命令"
+      "title": "在主工作区或隔离工作区运行项目的检查命令"
     },
     {
       "source": "plugin.runtime",
@@ -325,7 +325,7 @@
     {
       "source": "plugin.runtime.guards",
       "target": "llm",
-      "title": "请求派发项是否多主题、是否限制报告长度的判断"
+      "title": "请求派发项是否合乎派发规则的判断"
     },
     {
       "source": "plugin.runtime.guards",
@@ -340,7 +340,7 @@
     {
       "source": "plugin.runtime.kernel",
       "target": "checkout",
-      "title": "在工作区运行项目的检查命令"
+      "title": "在主工作区或隔离工作区运行项目的检查命令"
     },
     {
       "source": "plugin.runtime.kernel",
