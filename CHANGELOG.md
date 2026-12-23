@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `swarm:orchestrator` keeps a todo with one item per stage, and the main agent is notified when an item overruns its estimate, with `swarm_message` as the way to act on it (needs the omp-todo-ng release that tracks the orchestrator)
+- The orchestrator can no longer wait inside `bash` or `eval`: `sleep`, polling loops, `tail -f` and watch commands are refused, since no child result or notice reaches it while they run; it ends its turn instead, or puts an outside wait in a `flow` command box
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

@@ -2,7 +2,10 @@ import { z } from "@oh-my-pi/omptype/zod";
 import { isShellEnvironmentAssignment, lexShellCommand, type ShellToken } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
 import { astMatch } from "@oh-my-pi/pi-natives";
 
-export type CommandVerdict = { readonly kind: "inspect" } | { readonly kind: "refuse"; readonly offender: string };
+export type CommandVerdict =
+	| { readonly kind: "inspect" }
+	| { readonly kind: "refuse"; readonly offender: string }
+	| { readonly kind: "wait"; readonly offender: string };
 
 const INSPECT: CommandVerdict = { kind: "inspect" };
 
@@ -89,7 +92,6 @@ const READERS: Table<true> = {
 	sha512sum: true,
 	shasum: true,
 	shift: true,
-	sleep: true,
 	stat: true,
 	strings: true,
 	sw_vers: true,
@@ -203,7 +205,7 @@ const GIT_GLOBAL_VALUE_FLAGS: Table<true> = { "-C": true, "-c": true, "--git-dir
 const GH_READS: Table<Table<true>> = {
 	pr: { view: true, list: true, diff: true, checks: true, status: true },
 	issue: { view: true, list: true, status: true },
-	run: { view: true, list: true, watch: true },
+	run: { view: true, list: true },
 	repo: { view: true, list: true },
 	release: { view: true, list: true },
 	workflow: { view: true, list: true },
@@ -271,7 +273,15 @@ const CONDITIONAL_READERS: Table<(args: readonly string[]) => boolean> = {
 	command: (args) => args[0] === "-v" || args[0] === "-V",
 };
 
+const WAITERS: Table<(args: readonly string[]) => boolean> = {
+	sleep: () => true,
+	gh: (args) => (args[0] === "run" && args[1] === "watch") || (args[0] === "pr" && args[1] === "checks" && args.includes("--watch")),
+	tail: (args) => args.some((arg) => /^(?:-[a-zA-Z0-9]*[fF]|--follow(?:=.*)?|--retry)$/.test(arg)),
+};
+
 type Segment = { readonly words: readonly string[]; readonly text: string };
+
+type SegmentEffect = "reads" | "waits" | "acts";
 
 const ENDS_SEGMENT = /[\n;&|()]/;
 
@@ -435,7 +445,7 @@ function skipWrapper(program: string, words: readonly string[]): readonly string
 	return program === "timeout" ? words.slice(i + 1) : words.slice(i);
 }
 
-function segmentReads(input: readonly string[]): boolean {
+function segmentEffect(input: readonly string[]): SegmentEffect {
 	let words = input;
 	for (;;) {
 		while (
@@ -445,14 +455,15 @@ function segmentReads(input: readonly string[]): boolean {
 			words = words.slice(1);
 		}
 		const [first, ...args] = words;
-		if (first === undefined || lookup(LIST_ONLY_SEGMENTS, first)) return true;
+		if (first === undefined || lookup(LIST_ONLY_SEGMENTS, first)) return "reads";
 		const program = first.slice(first.lastIndexOf("/") + 1);
 		if (lookup(WRAPPERS, program)) {
 			words = skipWrapper(program, args);
 			continue;
 		}
+		if (lookup(WAITERS, program)?.(args) === true) return "waits";
 		const reads = lookup(CONDITIONAL_READERS, program)?.(args) ?? lookup(READERS, program) === true;
-		if (reads) return true;
+		if (reads) return "reads";
 		if (program === "env") {
 			words = args.slice(args.findIndex((arg) => !arg.startsWith("-") && !isShellEnvironmentAssignment(arg)));
 			continue;
@@ -461,7 +472,7 @@ function segmentReads(input: readonly string[]): boolean {
 			words = args;
 			continue;
 		}
-		return false;
+		return "acts";
 	}
 }
 
@@ -469,8 +480,11 @@ export function classifyShellCommand(command: string): CommandVerdict {
 	const { segments, writes } = segmentsOf(command);
 	const [write] = writes;
 	if (write !== undefined) return { kind: "refuse", offender: `redirection to \`${write}\`` };
-	const offending = segments.find((segment) => !segmentReads(segment.words));
-	return offending === undefined ? INSPECT : { kind: "refuse", offender: `\`${offending.text}\`` };
+	const effects = segments.map((segment) => ({ effect: segmentEffect(segment.words), offender: `\`${segment.text}\`` }));
+	const acting = effects.find(({ effect }) => effect === "acts");
+	if (acting !== undefined) return { kind: "refuse", offender: acting.offender };
+	const waiting = effects.find(({ effect }) => effect === "waits");
+	return waiting === undefined ? INSPECT : { kind: "wait", offender: waiting.offender };
 }
 
 const evalInputSchema = z.object({ language: z.enum(["py", "js"]).optional(), code: z.string() }).passthrough();
@@ -548,6 +562,15 @@ const PY_OS_EFFECTS: Table<true> = {
 	truncate: true,
 };
 
+const EVAL_WAITS: Table<true> = {
+	"time.sleep": true,
+	"asyncio.sleep": true,
+	"Bun.sleep": true,
+	"Bun.sleepSync": true,
+	setTimeout: true,
+	"tool.wait": true,
+};
+
 type Call = { readonly callee: string; readonly args: string; readonly text: string };
 
 const literal = (source: string): string | undefined => {
@@ -620,6 +643,7 @@ function preludeWrite(call: Call): CommandVerdict {
 function jsCall(call: Call): CommandVerdict {
 	if (call.callee === "sh") return shellArgument(call);
 	if (call.callee === "write") return preludeWrite(call);
+	if (lookup(EVAL_WAITS, call.callee)) return { kind: "wait", offender: `\`${call.text.slice(0, 120)}\`` };
 	const parts = call.callee.split(".");
 	const name = parts.at(-1) ?? "";
 	const effect =
@@ -635,6 +659,7 @@ const PY_OPEN_WRITE = /,\s*(?:mode\s*=\s*)?[rRbBuU]?['"][^'"]*[wax+]/;
 function pyCall(call: Call): CommandVerdict {
 	if (call.callee === "sh") return shellArgument(call);
 	if (call.callee === "write") return preludeWrite(call);
+	if (lookup(EVAL_WAITS, call.callee)) return { kind: "wait", offender: `\`${call.text.slice(0, 120)}\`` };
 	const parts = call.callee.split(".");
 	const name = parts.at(-1) ?? "";
 	const effect =
@@ -667,7 +692,7 @@ function pythonMagics(code: string): CommandVerdict | undefined {
 		const shell = PY_SHELL_LINE.exec(line)?.[1];
 		if (shell === undefined) continue;
 		const verdict = classifyShellCommand(shell);
-		if (verdict.kind === "refuse") return verdict;
+		if (verdict.kind !== "inspect") return verdict;
 	}
 	return undefined;
 }
@@ -684,7 +709,7 @@ export async function classifyEvalCell(input: unknown): Promise<CommandVerdict> 
 			.split(/\r?\n/)
 			.map((line) => (PY_SHELL_LINE.test(line) || /^\s*%/.test(line) ? "" : line))
 			.join("\n");
-		return (await callsIn("py", pyCode)).map(pyCall).find((verdict) => verdict.kind === "refuse") ?? INSPECT;
+		return (await callsIn("py", pyCode)).map(pyCall).find((verdict) => verdict.kind !== "inspect") ?? INSPECT;
 	}
 	const magic = code.split(/\r?\n/).find((line) => JS_EFFECT_MAGIC.test(line));
 	if (magic !== undefined) return { kind: "refuse", offender: `\`${magic.trim()}\`` };
@@ -698,7 +723,7 @@ export async function classifyEvalCell(input: unknown): Promise<CommandVerdict> 
 			body === undefined
 				? { kind: "refuse", offender: `\`${tagged.slice(0, 120)}\` (a shell command with interpolated values)` }
 				: classifyShellCommand(body);
-		if (verdict.kind === "refuse") return verdict;
+		if (verdict.kind !== "inspect") return verdict;
 	}
-	return (await callsIn("js", jsCode)).map(jsCall).find((verdict) => verdict.kind === "refuse") ?? INSPECT;
+	return (await callsIn("js", jsCode)).map(jsCall).find((verdict) => verdict.kind !== "inspect") ?? INSPECT;
 }

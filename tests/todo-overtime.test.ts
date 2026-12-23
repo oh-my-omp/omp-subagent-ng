@@ -101,6 +101,12 @@ describe("the notice", () => {
 		expect(text).toContain("write proc://Worker/kill");
 	});
 
+	test("offers swarm_message for an orchestrator, whose agent:// inbox the main agent may not write to", () => {
+		const text = overtimeNotice({ ...notice, agentName: "swarm:orchestrator" }, true);
+		expect(text).toContain("send swarm_message to Worker");
+		expect(text).not.toContain("write agent://Worker");
+	});
+
 	test("points at the transcript when the parent has no session_query, or nothing to index", () => {
 		for (const text of [
 			overtimeNotice(notice, false),

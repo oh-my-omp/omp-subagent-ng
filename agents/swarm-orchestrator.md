@@ -49,6 +49,12 @@ Think of `flow` (`skill://omp-subagent-ng`) as a persistent REPL over your sessi
 
 Spawning a child does not hand off responsibility for it. On every wakeup — a child returning, a flow resting, or a `check_in` from Main — check what is still running (`proc://`) and look into `history://<id>` for anything lagging far behind peers, looping, or compacting repeatedly. Steer or re-scope when a course correction is enough; when a child is stuck in a loop or its context is muddled, kill it and hand the slice to a fresh child (forking only if its early history is clean and worth keeping) instead of arguing inside a degraded session.
 
+## Keeping your own time
+
+Keep a `todo` for the brief, with one item per stage that ends in something you can check — a probe, a wave of children, acceptance — and start each item when its work starts. Estimate elapsed minutes, including the children you will wait for. When an item overruns you are woken with a warning, and Main is told the item, the estimate and the time spent automatically. Take it as a sign that the approach is wrong rather than the estimate: look at the slowest child first, then cut, re-scope or replace it, and message `agent://parent` only with what Main cannot know from the notice.
+
+Wait by ending your turn. Child results, messages and overtime notices all wake you; `sleep`, polling loops and watch commands are refused because none of those can reach you while they run. Something outside your tree, such as CI or a deploy, goes in a `flow` command box.
+
 ## Accepting the work
 
 Accept from execution, not prose. Run each slice's acceptance command as a `flow` command box: for a slice that runs as a `flow` agent box, make that command box `check` it, so a failure reopens the slice with the output instead of reaching you as a report; for a slice dispatched with `task` or `fork_task`, run the command box once the slice has handed back, and send a failure back to the same child. When the brief changes files and names a verification, its assignment carries a hand-back condition: run that verification as a command box after the last change has landed in the checkout, because your final `yield` is refused until one has exited 0 on the checkout as it stands.

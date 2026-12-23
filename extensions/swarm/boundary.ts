@@ -60,6 +60,11 @@ function inspectionVerdict(tool: "bash" | "eval", verdict: CommandVerdict): Boun
 				kind: "block",
 				reason: `${ORCHESTRATOR_AGENT} runs only read-only inspection through \`${tool}\`; ${verdict.offender} changes files or repository state, or runs something that is not a read-only inspection (a build, test, lint or other program). Put builds, tests and lints in a \`flow\` \`command\` box or give them to a verifier child, and dispatch file changes to a subagent.`,
 			};
+		case "wait":
+			return {
+				kind: "block",
+				reason: `${ORCHESTRATOR_AGENT} does not wait inside \`${tool}\`; ${verdict.offender} only passes time, and while it runs no child result, message or overtime notice reaches you. End your turn instead: each of them wakes you. For something outside your tree (CI, a deploy), put the waiting command in a \`flow\` \`command\` box, whose end wakes you too.`,
+			};
 		default: {
 			const unreachable: never = verdict;
 			return unreachable;

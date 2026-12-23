@@ -639,6 +639,38 @@ describe("hard boundaries", () => {
 		expect(verdict.reason).toContain("`flow` `command` box");
 	});
 
+	test.each([
+		["sleep 60", "`sleep 60`"],
+		["while ! rg -q done out.log; do sleep 5; done", "`do sleep 5`"],
+		["timeout 90 tail -f out.log", "`timeout 90 tail -f out.log`"],
+		["gh run watch 12", "`gh run watch 12`"],
+		["gh pr checks 12 --watch", "`gh pr checks 12 --watch`"],
+	])("orchestrator bash does not wait: %s", (command, offender) => {
+		const verdict = checkOrchestratorToolCall("bash", { command }, "Orch", registryWith([]));
+		expect(verdict.kind).toBe("block");
+		if (verdict.kind !== "block") return;
+		expect(verdict.reason).toContain(offender);
+		expect(verdict.reason).toContain("End your turn instead");
+	});
+
+	test("a command that both waits and changes files is refused for the change", () => {
+		const verdict = checkOrchestratorToolCall("bash", { command: "sleep 5 && bun test" }, "Orch", registryWith([]));
+		expect(verdict.kind === "block" ? verdict.reason : "").toContain("`bun test`");
+	});
+
+	test("orchestrator eval cells do not wait either", async () => {
+		for (const input of [
+			{ language: "py", code: "import time\ntime.sleep(30)" },
+			{ language: "py", code: "!sleep 30" },
+			{ language: "js", code: "await Bun.sleep(30000)" },
+			{ language: "js", code: "await new Promise((done) => setTimeout(done, 30000))" },
+			{ language: "js", code: "await sh`sleep 30`" },
+		]) {
+			const verdict = await checkOrchestratorEval(input);
+			expect(verdict.kind === "block" ? verdict.reason : "").toContain("End your turn instead");
+		}
+	});
+
 	test("orchestrator eval cells may compute and inspect but not run builds, tests or writes", async () => {
 		const allowed = [
 			{ language: "js", code: "const out = await sh`git status`;\nprint(JSON.parse(text).a, /x/.exec(s))" },

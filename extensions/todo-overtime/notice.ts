@@ -1,4 +1,5 @@
 import type { TodoOvertime, TodoSpan } from "../../omomp-shared/todo-overtime.ts";
+import { ORCHESTRATOR_AGENT, SWARM_MESSAGE_TOOL } from "../_shared/orchestrator.ts";
 
 export type OvertimeNotice = {
 	readonly overtime: TodoOvertime;
@@ -24,6 +25,13 @@ export function spanQuery(spans: readonly TodoSpan[]): string {
 	].join(" ");
 }
 
+function choices(agentId: string, agentName: string): string {
+	if (agentName === ORCHESTRATOR_AGENT) {
+		return `Then decide: send ${SWARM_MESSAGE_TOOL} to ${agentId} with kind "check_in" (name the slow child or step it should look at), "wrap_up" (hand back what is verified) or "stop"; or do nothing when it is making progress. This notice needs no reply.`;
+	}
+	return `Then decide: correct it with write agent://${agentId}, stop it with write proc://${agentId}/kill, or do nothing when it is making progress. This notice needs no reply.`;
+}
+
 export function overtimeNotice({ overtime, agentName, sessionFile }: OvertimeNotice, canQuery: boolean): string {
 	const { agentId, phase, title, estimatedMinutes, elapsedMs, notice, overrun, spans } = overtime;
 	const spent = Math.max(1, Math.round(elapsedMs / 60_000));
@@ -36,6 +44,6 @@ export function overtimeNotice({ overtime, agentName, sessionFile }: OvertimeNot
 		`Estimated ${estimatedMinutes} min, spent ${spent} min; notice #${notice} for this item, ${overrun} item(s) overrun in a row. It is still running and has been told to find the cause.`,
 		look,
 		`Its plan and progress: read todo://${agentId}`,
-		`Then decide: correct it with write agent://${agentId}, stop it with write proc://${agentId}/kill, or do nothing when it is making progress. This notice needs no reply.`,
+		choices(agentId, agentName),
 	].join("\n");
 }
