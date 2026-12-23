@@ -5,7 +5,9 @@ import type {
 	ExtensionContext,
 	ToolCallEventResult,
 } from "@oh-my-pi/pi-coding-agent";
+import { cfgDisabledExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import { createDeltaStream, type Delta } from "../../omomp-shared/context-delta.ts";
+import { callerSession } from "../_shared/caller-session.ts";
 import { mainMode } from "../_shared/delegation-mode.ts";
 import { errorText } from "../_shared/errors.ts";
 import { DELEGATION_TOOLS, ORCHESTRATOR_AGENT, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "../_shared/orchestrator.ts";
@@ -17,11 +19,16 @@ export const CORE_ENTRYPOINTS = [
 	{ tool: SWARM_MESSAGE_TOOL, entry: "extensions/swarm/index.ts" },
 ] as const;
 
+const FORK_TASK_EXTENSION = "extension-module:fork-task";
+
 const REMEDY =
 	"Upgrade the plugin (`omp plugin upgrade omp-subagent-ng`) and restart omp, or hand delegation back to the main agent with `omp plugin config omp-subagent-ng --set delegation=direct`.";
 
-export function missingEntrypoints(registered: ReadonlySet<string>): readonly string[] {
-	return CORE_ENTRYPOINTS.filter(({ tool }) => !registered.has(tool)).map(({ tool, entry }) => `\`${tool}\` (${entry})`);
+export function missingEntrypoints(registered: ReadonlySet<string>, disabledExtensions: readonly string[]): readonly string[] {
+	const forkTaskDisabled = disabledExtensions.includes(FORK_TASK_EXTENSION);
+	return CORE_ENTRYPOINTS.filter(({ tool }) => !registered.has(tool) && !(tool === "fork_task" && forkTaskDisabled)).map(
+		({ tool, entry }) => `\`${tool}\` (${entry})`,
+	);
 }
 
 export function integrityProblem(missing: readonly string[]): string | undefined {
@@ -39,12 +46,18 @@ function registeredTools(pi: ExtensionAPI): ReadonlySet<string> {
 	return new Set(pi.getAllTools().map((tool) => tool.name));
 }
 
+function currentProblem(pi: ExtensionAPI, ctx: ExtensionContext): string | undefined {
+	const session = callerSession(ctx);
+	const disabled = session === undefined ? [] : cfgDisabledExtensions.get(session.settings);
+	return integrityProblem(missingEntrypoints(registeredTools(pi), disabled));
+}
+
 async function inSwarmMode(ctx: ExtensionContext): Promise<boolean> {
 	return (await mainMode(ctx))?.kind === "swarm";
 }
 
-function delegationRefusal(pi: ExtensionAPI, toolName: string): string {
-	const problem = integrityProblem(missingEntrypoints(registeredTools(pi)));
+function delegationRefusal(pi: ExtensionAPI, ctx: ExtensionContext, toolName: string): string {
+	const problem = currentProblem(pi, ctx);
 	if (problem !== undefined) return problem;
 	return `In swarm mode the main agent does not call \`${toolName}\` itself: hand the work to an orchestrator with \`${SWARM_TOOL}\`, or send a typed update with \`${SWARM_MESSAGE_TOOL}\`.`;
 }
@@ -77,7 +90,7 @@ export default function delegationGuard(pi: ExtensionAPI): void {
 		if (!DELEGATION_TOOLS.some((tool) => tool === event.toolName)) return undefined;
 		if (event.toolName === "task" && launching.has(event.toolCallId)) return undefined;
 		try {
-			return (await inSwarmMode(ctx)) ? { block: true, reason: delegationRefusal(pi, event.toolName) } : undefined;
+			return (await inSwarmMode(ctx)) ? { block: true, reason: delegationRefusal(pi, ctx, event.toolName) } : undefined;
 		} catch (error) {
 			return fail("the delegation tool check", error);
 		}
@@ -91,7 +104,7 @@ export default function delegationGuard(pi: ExtensionAPI): void {
 	pi.on("before_agent_start", async (_event, ctx) => {
 		try {
 			if (!(await inSwarmMode(ctx))) return undefined;
-			const problem = integrityProblem(missingEntrypoints(registeredTools(pi)));
+			const problem = currentProblem(pi, ctx);
 			const delta: Delta = problem === undefined ? { kind: "none" } : { kind: "text", body: problem };
 			const reminder = stream.atPrompt(ctx, delta);
 			if (reminder !== undefined && problem !== undefined) {

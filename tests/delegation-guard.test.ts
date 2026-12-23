@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ExtensionContext, Settings, type ToolInfo } from "@oh-my-pi/pi-coding-agent";
+import { type BeforeAgentStartEvent, type ExtensionContext, Settings, type ToolInfo } from "@oh-my-pi/pi-coding-agent";
 import { createNoOpUIContext } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/noop-ui-context";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -33,7 +33,12 @@ const tool = (name: string): ToolInfo => ({
 
 const ALL = ["read", "task", "fork_task", "flow", "subagent_swarm", "swarm_message"];
 
-async function setup(options: { readonly delegation: "swarm" | "direct"; readonly tools: readonly string[]; readonly maxDepth?: number }) {
+async function setup(options: {
+	readonly delegation: "swarm" | "direct";
+	readonly tools: readonly string[];
+	readonly maxDepth?: number;
+	readonly disabledExtensions?: string[];
+}) {
 	const cwd = project(options.delegation);
 	const logs: LogRecord[] = [];
 	const notes: string[] = [];
@@ -43,7 +48,12 @@ async function setup(options: { readonly delegation: "swarm" | "direct"; readonl
 		{ cwd },
 	);
 	loaded.runtime.getAllTools = () => options.tools.map(tool);
-	const session = sessions.create({ settings: Settings.isolated({ "task.maxRecursionDepth": options.maxDepth ?? 5 }) });
+	const session = sessions.create({
+		settings: Settings.isolated({
+			"task.maxRecursionDepth": options.maxDepth ?? 5,
+			disabledExtensions: options.disabledExtensions ?? [],
+		}),
+	});
 	AgentRegistry.global().register({ id: "Main", displayName: "Main", kind: "main", session });
 	const ui = createNoOpUIContext(() => false);
 	ui.notify = (message, type) => {
@@ -128,6 +138,35 @@ describe("delegation guard", () => {
 		const refused = await call("task");
 		expect(refused?.block).toBe(true);
 		expect(refused?.reason).toContain("stay blocked instead of falling back to direct delegation");
+	});
+
+	test("fork_task turned off through disabledExtensions leaves swarm usable; a fork_task that failed to load, or any other missing entry, is reported", async () => {
+		const prompt: BeforeAgentStartEvent = { type: "before_agent_start", reason: "prompt", prompt: "hi", systemPrompt: [] };
+		const withoutFork = ALL.filter((name) => name !== "fork_task");
+		const disabledExtensions = ["extension-module:fork-task"];
+
+		const light = await setup({ delegation: "swarm", tools: withoutFork, disabledExtensions });
+		const [reminder] = await light.loaded.emit(prompt, light.main);
+		expect(reminder).toBeUndefined();
+		expect(light.notes).toEqual([]);
+		const refused = await light.call("task");
+		expect(refused?.block).toBe(true);
+		expect(refused?.reason).toContain("hand the work to an orchestrator with `subagent_swarm`");
+		AgentRegistry.resetGlobalForTests();
+
+		const failed = await setup({ delegation: "swarm", tools: withoutFork });
+		await failed.loaded.emit(prompt, failed.main);
+		expect(failed.notes[0]).toContain("`fork_task` (extensions/fork-task/index.ts)");
+		AgentRegistry.resetGlobalForTests();
+
+		const flowMissing = await setup({
+			delegation: "swarm",
+			tools: withoutFork.filter((name) => name !== "flow"),
+			disabledExtensions,
+		});
+		await flowMissing.loaded.emit(prompt, flowMissing.main);
+		expect(flowMissing.notes[0]).toContain("`flow` (extensions/flow/index.ts) did not load");
+		expect(flowMissing.notes[0]).not.toContain("extensions/fork-task/index.ts");
 	});
 
 	test("direct mode and a recursion cap without room for the orchestrator leave the main agent's tools alone", async () => {

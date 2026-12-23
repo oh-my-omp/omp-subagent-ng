@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Sessions that turn `fork_task` off through `disabledExtensions`, such as `omp-light`, no longer report swarm delegation as broken: `subagent_swarm` stays usable and the orchestrator dispatches with `task` and `flow`. A `fork_task` that fails to load is still reported
 - `flow.merge` in `flow.js` no longer reports a box or input named after an `Object.prototype` member (`constructor`, `toString`) as defined twice, and keeps a box or input named `__proto__`
 
 ## [0.9.0] - 2026-12-15
