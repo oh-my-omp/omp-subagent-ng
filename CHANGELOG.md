@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Updated the shared copies of `host-stub.ts`, `todo-overtime.ts` to oh-my-omp/shared@7671ad1.
 - Expanded the `swarm:orchestrator` prompt with guidance on `flow` `tell` mid-flight relay, independent read-only verifiers for multi-slice or high-stakes changes (full re-runs after fixes and `/tmp` scratch scripts), workspace isolation selection (`isolated: false` vs `isolated: true`), lean orchestrator context below the 55% fork-shake threshold without unnecessary upfront scouting waves, job-named slice briefs with negative scope and caller-covering acceptance, and clean replacement of looping children
 - Updated the shared copy of `tool-entry.ts` to oh-my-omp/shared@cdfac9e.
 - `help://flow/eval` starts with loading the helper, a Python cell of only `%load skill://omp-subagent-ng/flow.py` or a JavaScript cell of only `%load skill://omp-subagent-ng/flow.js`, and calls the flow through `flow.*` in every example; `tool.flow` is described as what the helper calls. The `flow` tool description's `help://flow/eval` line and `help://flow/incremental` name that `%load` cell
