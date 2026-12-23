@@ -6,7 +6,6 @@ specification {
   element component
 
   tag external
-  tag contract
 }
 
 model {
@@ -15,11 +14,11 @@ model {
   }
 
   plugin = system 'omp-subagent-ng' {
-    description '让 omp 会话像调用函数一样用代码编排子代理，证明子代理交回的结果满足规约，并把守子代理的派发与交付'
+    description '让 omp 会话像调用函数一样用代码编排子代理，并把守子代理的派发与交付'
 
     runtime = container '扩展运行时' {
       technology 'omp 宿主进程内加载的扩展'
-      description '在每个会话里以工具与钩子承担子代理的派发、结果满足规约的证明与把关'
+      description '在每个会话里以工具与钩子承担子代理的派发、检查与把关'
 
       forkTask = component '对话分叉' {
         description '派发一个接着调用方当前对话继续干活的子代理'
@@ -28,13 +27,15 @@ model {
         }
       }
 
-      kernel = component '证明内核' {
-        #contract
-        description '派发 eval 编排库要的子代理，只按推理规则签发子代理结果满足规约的证明，并把宿主转交的外部通知记为另一种证明来源'
+      flow = component '流程编排' {
+        description '按调用方给出的步骤派发子代理、运行检查并交接结果'
+        metadata {
+          group '委派'
+        }
       }
 
       swarm = component '编排者委派' {
-        description '把主会话的一项任务交给一个编排者子代理完成，并凭证明放行它的交回'
+        description '把主会话的一项任务交给一个编排者子代理完成，并凭检查通过记录放行它的交回'
         metadata {
           group '委派'
         }
@@ -72,9 +73,9 @@ model {
       description '在 eval 内核里提供把子代理调用与普通代码组合起来的函数'
     }
 
-    forkRecords = store '分叉记录' {
+    delegationRecords = store '委派记录' {
       technology '会话制品目录中的文件'
-      description '每次对话分叉留下的来源与起点记录'
+      description '对话分叉的来源与起点、编排日志与检查通过记录'
     }
 
     leases = store '路径租约登记' {
@@ -90,7 +91,7 @@ model {
 
   host = system 'omp 宿主' {
     #external
-    description '承载会话与会话记录、子代理任务与 eval 内核，在 Git 检出里为子代理创建隔离工作区，并接收远端 CI 等外部系统的通知'
+    description '承载会话与会话记录、子代理任务与 eval 内核，并在 Git 检出里为子代理创建隔离工作区'
   }
 
   llm = system '模型提供方' {
@@ -105,24 +106,24 @@ model {
 
   // 顶层
   operator -> host '驱动会话'
-  host -> plugin '调用本系统的工具、钩子与编排函数，并转交收到的外部通知'
+  host -> plugin '调用本系统的工具、钩子与编排函数'
   plugin -> host '派发子代理、读取会话并收回隔离工作区'
   plugin -> llm '请求裁判结论'
   plugin -> checkout '在主工作区或隔离工作区运行项目的检查命令'
 
   // plugin 容器层
-  host -> plugin.runtime '调用工具与钩子并转交外部通知'
+  host -> plugin.runtime '调用工具与钩子'
   host -> plugin.evalLib '在 eval 内核中运行编排函数'
-  plugin.evalLib -> host '经宿主调用扩展运行时注册的证明工具'
+  plugin.evalLib -> host '请求执行编排工具'
   plugin.runtime -> host '派发子代理、读取会话并收回隔离工作区'
   plugin.runtime -> llm '请求裁判结论'
   plugin.runtime -> checkout '在主工作区或隔离工作区运行项目的检查命令'
-  plugin.runtime -> plugin.forkRecords '读写分叉记录'
+  plugin.runtime -> plugin.delegationRecords '读写委派记录'
   plugin.runtime -> plugin.leases '读写路径租约'
   plugin.runtime -> plugin.usageCache '读写用量校准缓存'
 
   // runtime 组件层
-  host -> plugin.runtime.kernel '转交证明工具调用与收到的外部通知'
+  host -> plugin.runtime.flow '调用编排工具'
   host -> plugin.runtime.forkTask '调用分叉工具'
   host -> plugin.runtime.swarm '调用委派工具'
   host -> plugin.runtime.guards '在工具调用与子代理启动前触发守卫钩子'
@@ -130,19 +131,19 @@ model {
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
   host -> plugin.runtime.overtimeRelay '转交子代理的待办超时事件'
   host -> plugin.runtime.usage '调用用量工具'
-  plugin.runtime.kernel -> host '在隔离工作区派发子代理并收回工作区'
-  plugin.runtime.kernel -> checkout '在主工作区或隔离工作区运行项目的检查命令'
-  plugin.runtime.kernel -> llm '请求子代理结果是否满足规约的裁判'
+  plugin.runtime.flow -> host '派发子代理并收回隔离工作区'
+  plugin.runtime.flow -> checkout '在主工作区或隔离工作区运行项目的检查命令'
+  plugin.runtime.flow -> plugin.delegationRecords '写编排日志与检查通过记录'
   plugin.runtime.forkTask -> host '派发接续调用方对话的子代理'
-  plugin.runtime.forkTask -> plugin.forkRecords '读写分叉记录'
+  plugin.runtime.forkTask -> plugin.delegationRecords '读写分叉记录'
   plugin.runtime.swarm -> host '启动编排者子代理并向它发送消息'
   plugin.runtime.swarm -> llm '请求新编排者与在跑编排者的冲突结论'
-  plugin.runtime.swarm -> plugin.runtime.kernel '查询交回所需的证明'
+  plugin.runtime.swarm -> plugin.delegationRecords '读取检查通过记录'
   plugin.runtime.swarm -> plugin.leases '为编排者租下任务路径'
   plugin.runtime.guards -> llm '请求派发项是否合乎派发规则的判断'
   plugin.runtime.guards -> plugin.leases '为子代理租下它编辑的文件'
   plugin.runtime.promptInject -> host '读取主会话中用户的原始请求'
-  plugin.runtime.guards -> plugin.forkRecords '读取分叉来源'
+  plugin.runtime.guards -> plugin.delegationRecords '读取分叉来源'
   plugin.runtime.overtimeRelay -> host '在直接父代理的会话里写入超时通知'
   plugin.runtime.completionJudge -> host '读取会话记录与待办'
   plugin.runtime.completionJudge -> llm '请求完成度结论'
