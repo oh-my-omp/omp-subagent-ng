@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-23
+
 ### Changed
 
 - `swarm:orchestrator` keeps a todo with one item per stage, and the main agent is notified when an item overruns its estimate, with `swarm_message` as the way to act on it (needs the omp-todo-ng release that tracks the orchestrator)
