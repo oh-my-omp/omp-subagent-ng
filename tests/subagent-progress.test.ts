@@ -231,11 +231,13 @@ function progressSession(
 		applyAgentModelChange: unexpected,
 		setWorkPoolYieldItems: unexpected,
 		dispose: unexpected,
+		reloadContext: unexpected,
 		activeToolExecutionUpdates: () => [],
 		runEphemeralTurn: async () => {
 			const replyText = reply();
 			return {
 				replyText,
+				messages: [],
 				assistantMessage: {
 					role: "assistant",
 					provider: "anthropic",
