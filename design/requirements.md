@@ -39,3 +39,10 @@
   - 「不强制要求PATH采集，这不应该纳入观察范围」：理论
 - REQ-6 加入 Regressed
   - 全部：理论、契约
+- REQ-7 我需要subagent ng和todo ng有一定程度的联动，核心是子agent的todo 超时主动向上一层通知
+  - "子agent的todo 超时主动向上一层通知": structure, code
+- REQ-8 主动暴露自己直属的subagent的超时事件，不仅子代理自身有所反应，上层也有所反应，并且todo需要记录他所在的context的行数（context视作一条一行，这是比喻），所以想知道某一段todo发生了什么可以知道索引直接搜索对应范围的session记录，程序帮助agent提前知道索引。而这个索引需要能和session sql工具能对上。
+  - "主动暴露自己直属的subagent的超时事件，不仅子代理自身有所反应，上层也有所反应": code
+  - "想知道某一段todo发生了什么可以知道索引直接搜索对应范围的session记录，程序帮助agent提前知道索引": code
+- REQ-9 只上报一层
+  - all: code

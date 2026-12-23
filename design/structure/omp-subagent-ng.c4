@@ -58,6 +58,10 @@ model {
         description '把主会话中用户的原始请求注入目标子代理'
       }
 
+      overtimeRelay = component '超时上报' {
+        description '子代理的待办条目超出预计时间时，以超时监控的名义通知派出它的直接父代理'
+      }
+
       usage = component '用量估算' {
         description '用本机会话记录估算各子代理还能派发多少次'
       }
@@ -124,6 +128,7 @@ model {
   host -> plugin.runtime.guards '在工具调用与子代理启动前触发守卫钩子'
   host -> plugin.runtime.completionJudge '在子代理交付前触发裁判钩子'
   host -> plugin.runtime.promptInject '在子代理请求前触发注入钩子'
+  host -> plugin.runtime.overtimeRelay '转交子代理的待办超时事件'
   host -> plugin.runtime.usage '调用用量工具'
   plugin.runtime.kernel -> host '在隔离工作区派发子代理并收回工作区'
   plugin.runtime.kernel -> checkout '在主工作区或隔离工作区运行项目的检查命令'
@@ -138,6 +143,7 @@ model {
   plugin.runtime.guards -> plugin.leases '为子代理租下它编辑的文件'
   plugin.runtime.promptInject -> host '读取主会话中用户的原始请求'
   plugin.runtime.guards -> plugin.forkRecords '读取分叉来源'
+  plugin.runtime.overtimeRelay -> host '在直接父代理的会话里写入超时通知'
   plugin.runtime.completionJudge -> host '读取会话记录与待办'
   plugin.runtime.completionJudge -> llm '请求完成度结论'
   plugin.runtime.usage -> host '读取本机会话记录'

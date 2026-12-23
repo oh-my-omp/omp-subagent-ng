@@ -102,6 +102,7 @@
         "plugin.runtime.forkTask",
         "plugin.runtime.guards",
         "plugin.runtime.kernel",
+        "plugin.runtime.overtimeRelay",
         "plugin.runtime.promptInject",
         "plugin.runtime.swarm",
         "plugin.runtime.usage"
@@ -154,6 +155,16 @@
       "contract": {
         "module": "plugin_runtime_kernel"
       }
+    },
+    {
+      "fqn": "plugin.runtime.overtimeRelay",
+      "kind": "component",
+      "parent": "plugin.runtime",
+      "children": [],
+      "tags": [],
+      "group": null,
+      "business": false,
+      "contract": null
     },
     {
       "fqn": "plugin.runtime.promptInject",
@@ -231,6 +242,11 @@
       "source": "host",
       "target": "plugin.runtime.kernel",
       "title": "转交证明工具调用与收到的外部通知"
+    },
+    {
+      "source": "host",
+      "target": "plugin.runtime.overtimeRelay",
+      "title": "转交子代理的待办超时事件"
     },
     {
       "source": "host",
@@ -353,6 +369,11 @@
       "title": "请求子代理结果是否满足规约的裁判"
     },
     {
+      "source": "plugin.runtime.overtimeRelay",
+      "target": "host",
+      "title": "在直接父代理的会话里写入超时通知"
+    },
+    {
       "source": "plugin.runtime.promptInject",
       "target": "host",
       "title": "读取主会话中用户的原始请求"
@@ -429,6 +450,7 @@
         "plugin.runtime.forkTask",
         "plugin.runtime.guards",
         "plugin.runtime.kernel",
+        "plugin.runtime.overtimeRelay",
         "plugin.runtime.promptInject",
         "plugin.runtime.swarm",
         "plugin.runtime.usage",
