@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Added
 
 - A subagent whose todo item runs past its estimate notifies its direct parent automatically at 1, 2, 4, 8… times the estimate, with a ready `session_query` over that item's part of the transcript (needs omp-todo-ng)
