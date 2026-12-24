@@ -65,14 +65,15 @@ never "decompose this further", and a worker at depth 5 cannot reach its own
 Observed: a `task:free` child at the cap had no `task` tool in its tool list.
 
 
-5. Every child must deliver through `yield`; with only `yield`, prose is lost
-------------------------------------------------------------------------------
-`task.structured` is `true`, so every task child has the `yield` tool and
-must finish through it: the `yield` payload is the result its parent receives. Every
-definition here except `reviewer.md` declares the same `output` schema,
-`{ report: string }`; `reviewer.md` keeps the bundled verdict schema. Without one a
-structured run accepts any object and each child picks its own shape. Without
-structured mode a child gets no `yield` tool at all, so do not turn the setting off
+5. `output` decides the delivery: with it `yield`, without it the final message
+-------------------------------------------------------------------------------
+A child whose definition declares `output`, or whose dispatch passes a schema, has the
+`yield` tool and must finish through it: the `yield` payload is the result its parent
+receives. A child with neither has no `yield`, and its final message is the result as
+written. `task-readonly.md` declares none: its result is one text report, and wrapping
+long reports in JSON made models resend them over a stray brace. The other definitions
+here declare `{ report: string }`; `reviewer.md` keeps the bundled verdict schema.
+With `task.structured` off the host ignores a definition's `output`, so keep it on
 while these definitions require `yield`.
 
 `mentor-default.md` declares `tools: []`, so `yield` is its only tool. Observed failure

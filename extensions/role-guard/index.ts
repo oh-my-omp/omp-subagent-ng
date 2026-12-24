@@ -38,7 +38,7 @@ export function strictToolRefusal(agentName: string, declared: readonly string[]
 	if (toolName === YIELD_TOOL) return undefined;
 	const allowed = [...declared, YIELD_TOOL].map((tool) => `\`${tool}\``).join(", ");
 	if (!declared.includes(toolName)) {
-		return `\`${agentName}\` may call only ${allowed}; \`${toolName}\` is not one of its tools. Report what needs it in your \`${YIELD_TOOL}\` payload instead.`;
+		return `\`${agentName}\` may call only ${allowed}; \`${toolName}\` is not one of its tools. Report what needs it in your result instead.`;
 	}
 	if (toolName !== "lsp") return undefined;
 	const parsed = lspInputSchema.safeParse(input);

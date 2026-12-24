@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `task:readonly` hands back its report as plain text, its final message, instead of wrapping it in a `yield` payload that was often rejected over malformed JSON; a dispatch that passes its own schema still gets `yield`
+
 ## [0.10.2] - 2026-12-24
 
 ### Changed
