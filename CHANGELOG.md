@@ -18,6 +18,7 @@
 
 ### Changed
 
+- Updated the shared copies of `compact-handoff.ts`, `context-delta.ts` to oh-my-omp/shared@958c8f6.
 - The `flow:` agents yield their result as the type the flow file declares, and yield `error` with the full question or reason when they cannot finish
 - The hand-back condition of a swarm orchestrator is satisfied by a command run with `sh` in a `flow` of its own that exited 0 on the checkout as it stands
 - Where the `flow` tool is active, an `eval` cell refused for `agent()` or `workpool()` is pointed to `help://flow/file`
