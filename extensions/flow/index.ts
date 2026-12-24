@@ -31,7 +31,7 @@ import { type Checkout, checkoutOf, recordPassingCheck } from "../_shared/checko
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
 import { isOrchestratorRef } from "../_shared/orchestrator.ts";
-import { headerCwd, type Inheritance, inheritSourceWorkspace, writeOverlay, writePrepare } from "../_shared/workspace.ts";
+import { writeOverlay, writePrepare } from "../_shared/workspace.ts";
 import {
 	type AgentBox,
 	type CommandBox,
@@ -47,14 +47,14 @@ import {
 } from "./defs.ts";
 import { DESCRIPTION, flowTopics, registerFlowTopics } from "./docs.ts";
 import { registerEvalGuard } from "./eval-guard.ts";
-import { inheritKeptBranch, inheritReleasedPatch, keptTaskBranch } from "./inherit.ts";
+import { type Inheritance, inheritKeptBranch, inheritReleasedPatch, keptTaskBranch } from "./inherit.ts";
 import { appendLog, readLog } from "./journal.ts";
 import { type Firing, lookup } from "./plan.ts";
 import { type FlowDetails, flowLabel, renderFlowCall, renderFlowResult } from "./render.ts";
 import { type Allowed, allowedOf, briefOf, commandOutcome, interpret, yieldSchema } from "./session.ts";
 import { markSplittable, registerSplitTool, type SplitAnswer, type SplitAsk, serveSplits } from "./split.ts";
 import { renderSplitRequest, SPLIT_REQUEST, type SplitDecider, type SplitRequest, type SplitUi, type Verdict } from "./split-request.ts";
-import { definitionKey, type Earlier, type Item, type Letter, modelKey, type Outcome, type Phase, partsOf } from "./state.ts";
+import { definitionKey, type Item, type Letter, modelKey, type Outcome, type Phase, partsOf } from "./state.ts";
 import { type Command, type Step, Store } from "./store.ts";
 
 const OPS = [
@@ -361,19 +361,11 @@ function pruneBoards(flow: Flow): void {
 	}
 }
 
-async function inheritFrom(parent: AgentSession, flow: Flow, earlier: Earlier): Promise<Inheritance | undefined> {
-	if (earlier.yielded && cfgTaskIsolationApply.get(parent.settings)) return undefined;
+async function handedBack(parent: AgentSession, flow: Flow, session: string): Promise<Inheritance | undefined> {
+	if (cfgTaskIsolationApply.get(parent.settings)) return undefined;
 	const callerCwd = parent.sessionManager.getCwd();
-	const kept = await keptTaskBranch(earlier.session, callerCwd);
-	if (kept !== undefined) return inheritKeptBranch(kept, callerCwd);
-	const released = await inheritReleasedPatch(path.join(flow.dir, `${earlier.session}.patch`), callerCwd);
-	if (released) return released;
-	const ref = AgentRegistry.global().get(earlier.session);
-	const file = ref?.sessionFile ?? path.join(flow.dir, `${earlier.session}.jsonl`);
-	const cwd = await headerCwd(file);
-	if (cwd === undefined) return undefined;
-	const open = await inheritSourceWorkspace({ id: earlier.session, file, cwd, running: ref?.status === "running" }, callerCwd);
-	return open.kind === "rejected" && open.code === "source-not-isolated" ? undefined : open;
+	const kept = await keptTaskBranch(session, callerCwd);
+	return kept === undefined ? inheritReleasedPatch(path.join(flow.dir, `${session}.patch`), callerCwd) : inheritKeptBranch(kept, callerCwd);
 }
 
 const failed = (name: string, reason: string): Outcome => ({ kind: "failed", name, reason });
@@ -421,7 +413,7 @@ async function runAgent(
 	if (box.isolated === true && !cfgTaskIsolationEnabled.get(parent.settings)) {
 		return failed("spawn", "the box is `isolated`, and this session does not allow isolated subagents (`task.isolation.enabled`)");
 	}
-	const forkOf = firing.continuation?.kind === "part" ? firing.earlier?.session : undefined;
+	const forkOf = firing.continuation?.kind === "part" ? firing.earlier : undefined;
 	if (firing.continuation?.kind === "part" && forkOf === undefined) {
 		return failed("spawn", "the part has no splitting session to fork");
 	}
@@ -431,13 +423,10 @@ async function runAgent(
 		if (model === undefined) return failed("spawn", `agent \`${box.model}\` has no model setting of its own to use`);
 	}
 	let overlay: string | undefined;
-	if (box.isolated === true && firing.earlier) {
-		const inherited = await inheritFrom(parent, flow, firing.earlier);
+	if (box.isolated === true && firing.earlier !== undefined) {
+		const inherited = await handedBack(parent, flow, firing.earlier);
 		if (inherited?.kind === "rejected") {
-			return failed(
-				"workspace",
-				`the work of the earlier session ${firing.earlier.session} cannot be carried over (${inherited.code}): ${inherited.detail}`,
-			);
+			return failed("workspace", `what session ${firing.earlier} handed back cannot be applied to the new workspace: ${inherited.detail}`);
 		}
 		if (inherited?.patch) overlay = inherited.patch;
 	}
@@ -447,7 +436,7 @@ async function runAgent(
 
 	const name = sessionName(firing);
 	const allowed = allowedOf(flow.store.state, box, firing);
-	const task = briefOf(box, firing, allowed, { board, inherited: overlay !== undefined });
+	const task = briefOf(box, firing, allowed, board);
 	const outputSchema = yieldSchema(box, allowed);
 	let launch: Launch;
 	if (forkOf === undefined) {
@@ -539,7 +528,7 @@ async function spawnAndWait(
 		if (kept !== undefined) {
 			return failed(
 				"workspace",
-				`the session yielded, but OMP kept its changes on branch \`${kept}\` instead of merging them into your checkout, which may be left half-updated (\`git status\`); the item's next session starts from that branch (history://${session})`,
+				`the session yielded, but OMP kept its changes on branch \`${kept}\` instead of merging them into your checkout, which may be left half-updated (\`git status\`); the item's next session starts from your checkout without them (history://${session})`,
 			);
 		}
 	}
@@ -841,7 +830,7 @@ function sessionRow(item: Item, session: string, job: AsyncJob | undefined): Age
 
 export function flowAgents(flow: Flow, jobOf: JobOf): AgentRow[] {
 	return Object.values(flow.store.state.items).flatMap((item) => {
-		const session = item.session ?? item.last?.session;
+		const session = item.session ?? item.last;
 		return session === undefined ? [] : [sessionRow(item, session, jobOf(session))];
 	});
 }

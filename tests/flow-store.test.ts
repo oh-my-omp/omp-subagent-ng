@@ -103,7 +103,7 @@ describe("scheduling", () => {
 });
 
 describe("sessions of one item", () => {
-	test("a new session of an item is told which session of that item ended last, and whether it ended by yielding", () => {
+	test("a new session of an item is told which session of that item last ended by yielding; failed ones hand it nothing", () => {
 		const flow = open();
 		flow.store.submit({
 			kind: "define",
@@ -114,15 +114,35 @@ describe("sessions of one item", () => {
 
 		flow.store.spawned("work", 1, "A");
 		flow.store.settle("work", 1, failed("session"));
-		expect(flow.store.advance().map((firing) => firing.earlier)).toEqual([{ session: "A", yielded: false }]);
+		expect(flow.store.advance().map((firing) => firing.earlier)).toEqual([undefined]);
 
-		flow.store.settle("work", 2, failed("spawn"));
-		expect(flow.store.advance().map((firing) => firing.earlier)).toEqual([{ session: "A", yielded: false }]);
+		flow.store.spawned("work", 2, "B");
+		flow.store.settle("work", 2, { kind: "raise", type: "question", detail: "?", handoff: HANDOFF });
+		flow.store.submit({ kind: "answer", key: "work", value: "yes" });
+		expect(flow.store.advance().map((firing) => firing.earlier)).toEqual(["B"]);
 
 		flow.store.spawned("work", 3, "C");
-		flow.store.settle("work", 3, { kind: "raise", type: "question", detail: "?", handoff: HANDOFF });
-		flow.store.submit({ kind: "answer", key: "work", value: "yes" });
-		expect(flow.store.advance().map((firing) => firing.earlier)).toEqual([{ session: "C", yielded: true }]);
+		flow.store.settle("work", 3, failed("spawn"));
+		expect(flow.store.advance().map((firing) => firing.earlier)).toEqual(["B"]);
+	});
+
+	test("a part that failed is forked again from the splitting session, not from its own failed one", () => {
+		const flow = splitting();
+		flow.store.spawned("work#0", 1, "S");
+		flow.store.settle("work#0", 1, split("a1", "a2"));
+		expect(flow.store.advance().map((firing) => [firing.key, firing.earlier])).toEqual([
+			["work#0.0", "S"],
+			["work#0.1", "S"],
+		]);
+		flow.store.spawned("work#0.0", 1, "P");
+		flow.store.settle("work#0.0", 1, failed("session"));
+		flow.store.submit({ kind: "retry", keys: ["work#0.0"] });
+		flow.store.submit({ kind: "run" });
+		expect(flow.store.advance().find((firing) => firing.key === "work#0.0")).toMatchObject({
+			attempt: 2,
+			earlier: "S",
+			continuation: { kind: "part", part: 0, of: 2 },
+		});
 	});
 
 	test("an item produced again after a retract starts from nothing", () => {

@@ -1,7 +1,9 @@
 import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { errorText } from "../_shared/errors.ts";
 import { readOptional } from "../_shared/session-files.ts";
-import { gitApply, type Inheritance } from "../_shared/workspace.ts";
+import { gitApply } from "../_shared/workspace.ts";
+
+export type Inheritance = { readonly kind: "inherit"; readonly patch: string } | { readonly kind: "rejected"; readonly detail: string };
 
 export async function inheritReleasedPatch(patchFile: string, callerCwd: string): Promise<Inheritance | undefined> {
 	const patch = await readOptional(patchFile);
@@ -11,14 +13,13 @@ export async function inheritReleasedPatch(patchFile: string, callerCwd: string)
 	try {
 		callerRoot = await getRepoRoot(callerCwd);
 	} catch (error) {
-		return { kind: "rejected", code: "overlay-conflict", detail: `your workspace is not a git checkout: ${errorText(error)}` };
+		return { kind: "rejected", detail: `your workspace is not a git checkout: ${errorText(error)}` };
 	}
 	const check = await gitApply(callerRoot, patch, true);
 	return check.kind === "ok"
 		? { kind: "inherit", patch }
 		: {
 				kind: "rejected",
-				code: "overlay-conflict",
 				detail: `the changes kept in \`${patchFile}\` do not apply to your checkout: ${check.message}`,
 			};
 }
@@ -35,7 +36,7 @@ export async function keptTaskBranch(agentId: string, callerCwd: string): Promis
 }
 
 export async function inheritKeptBranch(branch: string, callerCwd: string): Promise<Inheritance> {
-	const rejected = (detail: string): Inheritance => ({ kind: "rejected", code: "overlay-conflict", detail });
+	const rejected = (detail: string): Inheritance => ({ kind: "rejected", detail });
 	const base = (await gitText(callerCwd, ["merge-base", "HEAD", branch]))?.trim();
 	if (!base) return rejected(`branch \`${branch}\` shares no history with your checkout`);
 	const patch = await gitText(callerCwd, ["diff", "--binary", base, branch]);

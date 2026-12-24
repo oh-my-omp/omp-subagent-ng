@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyOverlay, inheritSourceWorkspace, overlayFilePath, writeOverlay } from "../extensions/_shared/workspace.ts";
+import { applyOverlay, overlayFilePath, writeOverlay } from "../extensions/_shared/workspace.ts";
 import { inheritKeptBranch, keptTaskBranch } from "../extensions/flow/inherit.ts";
 
 let dir: string;
@@ -30,22 +30,7 @@ async function repo(): Promise<string> {
 
 const PATCH = ["diff --git a/a.txt b/a.txt", "--- a/a.txt", "+++ b/a.txt", "@@ -1 +1 @@", "-one", "+two", ""].join("\n");
 
-describe("inheritSourceWorkspace rejections", () => {
-	const source = { id: "Worker", file: "/nowhere/parent/Worker.jsonl", cwd: "/nowhere", running: false };
-
-	test("a running source is refused first", async () => {
-		expect(await inheritSourceWorkspace({ ...source, running: true }, dir)).toMatchObject({
-			kind: "rejected",
-			code: "source-running",
-		});
-	});
-
-	test("a source without a persisted parent transcript has no isolated workspace", async () => {
-		expect(await inheritSourceWorkspace(source, dir)).toMatchObject({ kind: "rejected", code: "source-not-isolated" });
-	});
-});
-
-describe("a task branch OMP kept because it could not merge it", () => {
+describe("a task branch OMP kept instead of merging it", () => {
 	const commit = (root: string, message: string): Promise<void> =>
 		git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", message);
 
@@ -91,7 +76,7 @@ describe("a task branch OMP kept because it could not merge it", () => {
 		const root = await withKeptBranch();
 		await fs.writeFile(path.join(root, "a.txt"), "changed here\n");
 		await commit(root, "conflicting");
-		expect(await inheritKeptBranch("omp/task/Worker", root)).toMatchObject({ kind: "rejected", code: "overlay-conflict" });
+		expect(await inheritKeptBranch("omp/task/Worker", root)).toMatchObject({ kind: "rejected" });
 	});
 });
 

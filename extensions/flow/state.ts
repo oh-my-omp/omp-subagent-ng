@@ -8,8 +8,6 @@ export type Outcome =
 	| { readonly kind: "failed"; readonly name: string; readonly reason: string }
 	| { readonly kind: "cancelled" };
 
-export type Earlier = { readonly session: string; readonly yielded: boolean };
-
 export type Letter = { readonly id: number; readonly note: string; readonly value: Json };
 
 export type Continuation =
@@ -77,7 +75,8 @@ export type Item = {
 	readonly continuation: Continuation | null;
 	readonly answer: Json | undefined;
 	readonly session: string | undefined;
-	readonly last: Earlier | undefined;
+	readonly last: string | undefined;
+	readonly yielded: string | undefined;
 };
 
 export type StopCause =
@@ -231,7 +230,8 @@ const without = <T>(record: Readonly<Record<string, T>>, keys: Iterable<string>)
 
 function settle(state: State, ended: Item, outcome: Outcome): State {
 	const yielded = outcome.kind === "done" || outcome.kind === "raise" || outcome.kind === "split";
-	const item: Item = ended.session === undefined ? ended : { ...ended, last: { session: ended.session, yielded } };
+	const item: Item =
+		ended.session === undefined ? ended : { ...ended, last: ended.session, yielded: yielded ? ended.session : ended.yielded };
 	const put = (phase: Phase, extra: Partial<Item> = {}): State => ({
 		...state,
 		items: { ...state.items, [item.key]: { ...item, ...extra, phase } },
@@ -375,11 +375,12 @@ export function reduce(state: State, action: Action): State {
 			const earlier = state.items[action.key];
 			const parentAt = parentKey(action.key);
 			const parent = parentAt === undefined ? undefined : state.items[parentAt];
+			const splitParent = parent?.phase.kind === "split" ? parent : undefined;
 			const item: Item = {
 				key: action.key,
 				box: action.box,
 				attempt: action.attempt,
-				depth: earlier?.depth ?? (parent?.phase.kind === "split" ? parent.depth + 1 : 0),
+				depth: earlier?.depth ?? (splitParent === undefined ? 0 : splitParent.depth + 1),
 				chain: nextChain(earlier),
 				fingerprint: markOf(state, box),
 				phase: { kind: "running" },
@@ -389,6 +390,7 @@ export function reduce(state: State, action: Action): State {
 				answer: undefined,
 				session: undefined,
 				last: earlier?.last,
+				yielded: earlier === undefined ? splitParent?.yielded : earlier.yielded,
 			};
 			return { ...state, items: { ...state.items, [action.key]: item } };
 		}

@@ -35,14 +35,13 @@ describe("what a session is told and hands back", () => {
 			...first,
 			attempt: 2,
 			continuation: { kind: "answer", answer: "the second", previous: HANDOFF },
-			earlier: { session: "S1", yielded: true },
+			earlier: "S1",
 			chain: 2,
 		};
-		const brief = briefOf(box, firing, allowedOf(store.state, box, firing), { board: "/notes/work.md", inherited: false });
+		const brief = briefOf(box, firing, allowedOf(store.state, box, firing), "/notes/work.md");
 		expect(brief).toStartWith("Do a\n\n## Notes file\n`/notes/work.md`");
 		expect(brief).toContain(JSON.stringify(HANDOFF, null, 1));
 		expect(brief).toContain("the second");
-		expect(brief).not.toContain("## Earlier work");
 	});
 
 	test("a session reopened by a check is given the earlier handoff, the check's output and what the check was given", () => {
@@ -51,10 +50,10 @@ describe("what a session is told and hands back", () => {
 				...first,
 				attempt: 2,
 				continuation: { kind: "check", check: "gate", output: "expected 3, got 2", snapshot, previous: HANDOFF },
-				earlier: { session: "S1", yielded: true },
+				earlier: "S1",
 				chain: 2,
 			};
-			return briefOf(box, firing, allowedOf(store.state, box, firing), { board: "/notes/work.md", inherited: false });
+			return briefOf(box, firing, allowedOf(store.state, box, firing), "/notes/work.md");
 		};
 		const brief = reopened({ a: { n: 1 }, b: "partner result" });
 		expect(brief).toContain("the check `gate`");
@@ -96,7 +95,7 @@ describe("what a session is told and hands back", () => {
 		expect(last.raises).toEqual([]);
 		expect(yieldSchema(box, last).properties).toMatchObject({ status: { enum: ["done"] } });
 		expect(yieldSchema(box, last).properties).not.toHaveProperty("raise");
-		expect(briefOf(box, first, last, { board: "/notes/work.md", inherited: false })).not.toContain('"status": "raise"');
+		expect(briefOf(box, first, last, "/notes/work.md")).not.toContain('"status": "raise"');
 		expect(interpret(box, last, { status: "raise", raise: "question", detail: "?", handoff: HANDOFF }, undefined)).toMatchObject({
 			kind: "failed",
 			name: "protocol",
@@ -136,7 +135,7 @@ describe("what a session is told and hands back", () => {
 		const firing: Firing = { ...first, key: "review#0", box: "review", inputs: { w: 1 } };
 		const offered = allowedOf(flow.store.state, gate, firing);
 		expect(yieldSchema(gate, offered).properties).toMatchObject({ status: { enum: ["done", "reject"] }, feedback: { type: "string" } });
-		expect(briefOf(gate, firing, offered, { board: "/notes/r.md", inherited: false })).toContain('{"status": "reject", "feedback": "…"');
+		expect(briefOf(gate, firing, offered, "/notes/r.md")).toContain('{"status": "reject", "feedback": "…"');
 		expect(interpret(gate, offered, { status: "reject", feedback: "the sum is off", handoff: HANDOFF }, undefined)).toEqual({
 			kind: "rejected",
 			output: "the sum is off",
@@ -173,19 +172,18 @@ describe("what a split session is offered and told", () => {
 		expect(interpret(box, at(0), { status: "done", value: { n: 1 }, handoff: HANDOFF }, ["x", "y"])).toEqual(done({ n: 1 }));
 	});
 
-	test("a part is the fork of the splitting session told which part it does, not told to resume unfinished work", () => {
+	test("a part is the fork of the splitting session told which part it does", () => {
 		const flow = splitting();
 		const box = flow.store.state.boxes.work;
 		if (box?.kind !== "agent") throw new Error("work is an agent box");
 		flow.store.settle("work#0", 1, split("a1", "a2"));
 		const [part] = flow.store.advance();
 		if (!part) throw new Error("a part fires");
-		const brief = briefOf(box, part, allowedOf(flow.store.state, box, part), { board: "/notes/work#0.0.md", inherited: true });
+		const brief = briefOf(box, part, allowedOf(flow.store.state, box, part), "/notes/work#0.0.md");
 		expect(brief).toStartWith("## Your part");
 		expect(brief).toContain("one of 2 forks of that session");
 		expect(brief).toContain("This fork is given part 1");
 		expect(brief).toContain("\n\nDo a1 for #1\n\n");
-		expect(brief).not.toContain("## Earlier work");
 		expect(brief).toContain("`flow_split`");
 	});
 });

@@ -26,7 +26,7 @@ import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { type IsolationCandidate, isolationAvailable, refuseSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
-import { applyOverlay, type ForkWorkspace, recordStart, resolveForkWorkspace, runPrepare, workingDirectory } from "../_shared/workspace.ts";
+import { applyOverlay, type ForkWorkspace, resolveForkWorkspace, runPrepare, workingDirectory } from "../_shared/workspace.ts";
 import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, type ContextLoad, captureReplica, observeRequests } from "./replica.ts";
@@ -147,7 +147,6 @@ async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEve
 	if (ctx.agent.kind === "sub" && file && !rt.started.has(file)) {
 		rt.started.add(file);
 		const cwd = ctx.sessionManager.getCwd();
-		await recordStart(file, cwd, ctx.agent.id).catch((error: unknown) => rt.warn("fork_task: recording the workspace start failed", error));
 		const failure = await applyOverlay(file, cwd).then(
 			(overlay) => (overlay.kind === "failed" ? overlay.message : undefined),
 			(error: unknown) => errorText(error),

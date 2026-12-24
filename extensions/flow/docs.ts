@@ -75,7 +75,7 @@ A command box runs one shell command per item, in POSIX syntax. Its result is th
 | \`splits\` | agent | How many levels deep one element may be split (see Splitting): \`1\` lets an item split, its parts not. Needs exactly one \`[]\` input and \`isolated: true\`: a part takes the place of one element, not of a pair. Absent: no session may split. |
 | \`checks\` | both | Name of an agent box, or a non-empty array of box names, whose results this box checks (see Checks). Repeats collapse. |
 | \`rejects\` | command | With \`checks\`: the exit codes that reject a checked result, \`[1]\` when absent. Name every code the check uses for a rejection, for example \`[1, 2]\` for \`tsc\`. An agent box has no \`rejects\`: it rejects through its yield. |
-| \`isolated\` | agent | \`true\`: each session runs in its own worktree, and a later session of the same item starts from the changes an earlier one left without handing them back. \`false\` or absent: the sessions share your workspace, which only a read-only agent may do; a box whose agent can write fails to spawn without \`true\` wherever isolation is available. |
+| \`isolated\` | agent | \`true\`: each session runs in its own worktree, made from your checkout. \`false\` or absent: the sessions share your workspace, which only a read-only agent may do; a box whose agent can write fails to spawn without \`true\` wherever isolation is available. |
 | \`prepare\` | agent | A command run in the session's workspace before its first turn, for what the session needs and no model should spend a turn on (\`bun install\`). \`{{name}}\` is replaced by the input's text as one quoted shell word. When it fails, the session does not start. |
 
 ## References
@@ -141,7 +141,9 @@ Every session but a part's first is new: it continues no earlier one. A session 
 
 - the handoff the earlier session yielded, when it raised and the raise was answered, or when a check reopened the item, with the check's output and the values the check was given in that round;
 - the item's notes file, which every session of the item is told to read and append to and no other item is told about; it is removed when the item is retracted;
-- for an \`isolated\` box, the changes the earlier session left in its worktree. A session that yields hands its changes to your checkout, where the next worktree starts from them; when \`task.isolation.apply\` is off they stay a patch, which the next session of the item receives. A session that failed or was cancelled hands nothing back, and the next session of the item starts with its uncommitted changes applied, whatever model it runs on. The same holds for a session that yielded and whose changes could not be merged: the item fails with \`workspace\`, and its next session starts from those changes.
+- for an \`isolated\` box, the changes the earlier session handed back. A session that yields hands its changes to your checkout, where the next worktree starts from them; when \`task.isolation.apply\` is off OMP keeps them aside, and the next session of the item starts with them applied.
+
+A session that failed, was cancelled or was cut off when OMP ended hands nothing back: the item's next session does the work again from your checkout. The same holds for a session that yielded and whose changes OMP could not merge: the item fails with \`workspace\`, and OMP's reason says where the changes were kept.
 
 A worktree holds no ignored files of your checkout (installed dependencies, build output): give the box a \`prepare\` command for what its sessions need. Everything a session or its \`prepare\` command leaves in the worktree that git does not ignore is handed back as the session's change.
 
@@ -150,7 +152,7 @@ A worktree holds no ignored files of your checkout (installed dependencies, buil
 | Name | Raised when |
 |---|---|
 | \`spawn\` | The session could not be started. |
-| \`workspace\` | The changes an earlier session of the item left cannot be carried into the new session, or a session yielded and OMP reported that its changes did not reach your checkout (the reason quotes OMP). |
+| \`workspace\` | With \`task.isolation.apply\` off, the changes an earlier session of the item handed back no longer apply to your checkout; or a session yielded and OMP reported that its changes did not reach your checkout (the reason quotes OMP). |
 | \`session\` | The session failed, aborted itself, or ended without yielding; or its \`prepare\` command failed. |
 | \`schema\` | The yielded result, or a command box's parsed output, does not match \`out\`. |
 | \`parse\` | A command box with \`parse: "json"\` exited 0 with output that is not JSON. |

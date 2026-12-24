@@ -61,11 +61,6 @@ export function yieldSchema(box: AgentBox, allowed: Allowed): JsonObject {
 	};
 }
 
-export type Surroundings = {
-	readonly board: string;
-	readonly inherited: boolean;
-};
-
 function continuationText(continuation: Exclude<Continuation, { kind: "part" }>): string {
 	switch (continuation.kind) {
 		case "answer":
@@ -102,7 +97,7 @@ function continuationText(continuation: Exclude<Continuation, { kind: "part" }>)
 	}
 }
 
-export function briefOf(box: AgentBox, firing: Firing, allowed: Allowed, around: Surroundings): string {
+export function briefOf(box: AgentBox, firing: Firing, allowed: Allowed, board: string): string {
 	const brief = fill(box.brief, firing.inputs).trim();
 	const continuation = firing.continuation;
 	const parts =
@@ -116,18 +111,10 @@ export function briefOf(box: AgentBox, firing: Firing, allowed: Allowed, around:
 					"Do this part only: every other part is the assignment of another fork.",
 				]
 			: [brief];
-	if (around.inherited && continuation?.kind !== "part") {
-		parts.push(
-			[
-				"## Earlier work",
-				"An earlier session of this same assignment ended before it could hand its work back. Its uncommitted changes are already in your workspace. Inspect them first (`git status`, `git diff`), keep what is right, and continue from there instead of starting over.",
-			].join("\n"),
-		);
-	}
 	parts.push(
 		[
 			"## Notes file",
-			`\`${around.board}\` belongs to this assignment alone. Read it before you start: earlier sessions of this assignment may have left notes. Append short notes a later session would need (what you tried, what you found). It is scratch: your result and handoff go through \`yield\`, and nothing reads the notes for you.`,
+			`\`${board}\` belongs to this assignment alone. Read it before you start: earlier sessions of this assignment may have left notes. Append short notes a later session would need (what you tried, what you found). It is scratch: your result and handoff go through \`yield\`, and nothing reads the notes for you.`,
 		].join("\n"),
 	);
 	if (continuation !== null && continuation.kind !== "part") parts.push(continuationText(continuation));

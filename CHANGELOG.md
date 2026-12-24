@@ -5,6 +5,15 @@
 ### Breaking Changes
 
 - `fork_task` no longer accepts `workspace: "isolated_from_source"`, since OMP does not allow isolated runs to be resumed; `shared` and `isolated_from_caller` work as before
+- `flow` no longer hands an item's next session the changes of a session that failed, was cancelled or whose changes OMP could not merge: that session does the work again from the checkout. What a session handed back still reaches the next one, also with `task.isolation.apply` off
+
+### Changed
+
+- Updated the shared copies of `internal-url.ts`, `tool-entry.ts` to oh-my-omp/shared@3eae36e.
+
+### Fixed
+
+- A part of a split `flow` item that fires again is forked from the session that split, not from its own failed session
 
 ## [0.10.3] - 2026-12-24
 

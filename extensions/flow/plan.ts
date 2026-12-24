@@ -1,16 +1,5 @@
 import { type Box, isArray, isObject, type Json, type Ref } from "./defs.ts";
-import {
-	answerKey,
-	type Continuation,
-	childKey,
-	type Earlier,
-	type Item,
-	isFanned,
-	itemKey,
-	markOf,
-	nextChain,
-	type State,
-} from "./state.ts";
+import { answerKey, type Continuation, childKey, type Item, isFanned, itemKey, markOf, nextChain, type State } from "./state.ts";
 
 export type Firing = {
 	readonly key: string;
@@ -18,7 +7,7 @@ export type Firing = {
 	readonly attempt: number;
 	readonly inputs: Readonly<Record<string, Json>>;
 	readonly continuation: Continuation | null;
-	readonly earlier: Earlier | undefined;
+	readonly earlier: string | undefined;
 	readonly depth: number;
 	readonly chain: number;
 };
@@ -41,7 +30,7 @@ export type Survey = {
 };
 
 type Path = readonly number[];
-type Start = { readonly continuation: Continuation; readonly earlier: Earlier | undefined; readonly depth: number };
+type Start = { readonly continuation: Continuation; readonly earlier: string | undefined; readonly depth: number };
 type Expected = {
 	readonly key: string;
 	readonly path: readonly number[];
@@ -403,7 +392,7 @@ export function survey(state: State): Survey {
 			inputs: { ...expected.inputs, [input]: part },
 			start: {
 				continuation: { kind: "part", part: index, of: parts.length },
-				earlier: item.last,
+				earlier: item.yielded,
 				depth: item.depth + 1,
 			},
 		}));
@@ -447,7 +436,7 @@ export function survey(state: State): Survey {
 					box: name,
 					attempt: item.attempt + 1,
 					inputs: expected.inputs,
-					earlier: item.last,
+					earlier: item.yielded,
 					depth: item.depth,
 					chain: nextChain(item),
 				};
