@@ -20,13 +20,13 @@ const py = (code: string, load: Load = none) => inspectEval("eval", { language: 
 const js = (code: string, load: Load = none) => inspectEval("eval", { language: "js", code }, load, "flow");
 
 describe("eval guard: calls in the cell", () => {
-	test("the reported Python dispatch cell is refused, naming agent() and help://flow/eval", async () => {
+	test("the reported Python dispatch cell is refused, naming agent() and help://flow/file", async () => {
 		const reason = await py(
 			'handles = {}\nfor key in packets:\n    handles[key] = agent(brief.format(path=f"local://compact-eval/{key}.md", key=key), agent="task:free1", label=f"Judge-{key}", schema=schema)',
 		);
 		expect(reason).toContain("`agent()`");
 		expect(reason).not.toContain("`workpool()`");
-		expect(reason?.split("\n").at(-1)).toBe("help://flow/eval");
+		expect(reason?.split("\n").at(-1)).toBe("help://flow/file");
 	});
 
 	test("a cell calling both names both, in either language", async () => {
@@ -81,7 +81,6 @@ describe("eval guard: calls in the cell", () => {
 
 	test("JS flow, task, fork_task, wait, judge, judgeBatch and completion cells run", async () => {
 		expect(await js('const r = await tool.flow({ op: "status" });')).toBeNull();
-		expect(await js("await flow.run();\nconst v = await flow.value('scout');")).toBeNull();
 		expect(
 			await js("await judge(s, q);\nconst b = await judgeBatch(a, q);\nconst h = await completion('x');\nawait wait([h]);"),
 		).toBeNull();
@@ -127,15 +126,15 @@ describe("eval guard: scripts included with %load", () => {
 		const f = files({
 			"dispatch.py": DISPATCH_PY,
 			"pool.js": 'await workpool("task:low");',
-			"flow.js": "await tool.flow({ op: 'status' });",
+			"status.js": "await tool.flow({ op: 'status' });",
 		});
 		expect(await py('%load "dispatch.py"', f.load)).toContain("`agent()`");
 		expect(await js("%load pool.js", f.load)).toContain("`workpool()`");
-		expect(await js("%load flow.js", f.load)).toBeNull();
+		expect(await js("%load status.js", f.load)).toBeNull();
 		expect(f.asked).toEqual([
 			{ kind: "cell", file: "dispatch.py" },
 			{ kind: "cell", file: "pool.js" },
-			{ kind: "cell", file: "flow.js" },
+			{ kind: "cell", file: "status.js" },
 		]);
 	});
 
@@ -192,7 +191,7 @@ describe("eval guard: the refusal follows the session's delegation tools", () =>
 			expect(verdict?.reason).toContain("`subagent_swarm` tool");
 			expect(verdict?.reason.split("\n").at(-1)).toBe("help://subagent_swarm/brief");
 			expect(verdict?.reason).not.toContain("through the flow tool");
-			expect(verdict?.reason).not.toContain("help://flow/eval");
+			expect(verdict?.reason).not.toContain("help://flow/");
 		}
 	});
 
@@ -207,7 +206,7 @@ describe("eval guard: the refusal follows the session's delegation tools", () =>
 	test("in direct mode both languages send subagent calls to the flow tool with the same reason, word for word", async () => {
 		const run = guardedSession(DIRECT_MAIN);
 		const expected =
-			"This eval cell was not run: it calls `agent()` and `workpool()` from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted; start them through the flow tool instead:\nhelp://flow/eval";
+			"This eval cell was not run: it calls `agent()` and `workpool()` from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted; start them through the flow tool instead:\nhelp://flow/file";
 		expect((await run("js", 'const h = await agent("x");\nconst p = await workpool("task:low");'))?.reason).toBe(expected);
 		expect((await run("py", 'h = agent("x")\np = workpool("task:low")'))?.reason).toBe(expected);
 	});

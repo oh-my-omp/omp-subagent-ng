@@ -8,11 +8,11 @@ import { readOptional, sessionArtifactsDir } from "./session-files.ts";
 
 export type Checkout = { readonly kind: "git"; readonly tree: string } | { readonly kind: "untracked" };
 
-export type PassingCheck = { readonly box: string; readonly command: string; readonly checkout: Checkout };
+export type PassingCheck = { readonly command: string; readonly checkout: Checkout };
 
 const checkoutSchema = z.union([z.object({ kind: z.literal("git"), tree: z.string().min(1) }), z.object({ kind: z.literal("untracked") })]);
 
-const passingCheckSchema = z.object({ box: z.string(), command: z.string(), checkout: checkoutSchema });
+const passingCheckSchema = z.object({ command: z.string(), checkout: checkoutSchema });
 
 async function git(root: string, args: readonly string[], env?: Readonly<Record<string, string>>): Promise<string> {
 	const child = Bun.spawn(["git", "-C", root, ...args], {

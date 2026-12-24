@@ -30,7 +30,7 @@ const sessions = hostSessions();
 afterEach(() => sessions.disposeAll());
 afterAll(() => sessions.close());
 
-const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "swarm_message", "flow_split"]);
+const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "swarm_message"]);
 
 describe("main tool set", () => {
 	test("swarm hides task, fork_task and flow and activates subagent_swarm and swarm_message", () => {
@@ -636,7 +636,7 @@ describe("hard boundaries", () => {
 		expect(verdict.kind).toBe("block");
 		if (verdict.kind !== "block") return;
 		expect(verdict.reason).toContain(offender);
-		expect(verdict.reason).toContain("`flow` `command` box");
+		expect(verdict.reason).toContain("with `sh` in a `flow`");
 	});
 
 	test.each([
@@ -675,7 +675,9 @@ describe("hard boundaries", () => {
 		const allowed = [
 			{ language: "js", code: "const out = await sh`git status`;\nprint(JSON.parse(text).a, /x/.exec(s))" },
 			{ language: "js", code: "await write('local://plan.md', plan)" },
-			{ language: "js", code: "await tool.flow({ op: 'define', boxes: { gate: { command: 'bun test' } } })" },
+			{ language: "js", code: "await tool.flow({ op: 'start', code: 'function flow() { return sh(\"bun test\"); }' })" },
+			{ language: "js", code: "await tool.flow({ op: 'continue', path: 'local://flow.ts' })" },
+			{ language: "py", code: "await tool.flow({'op': 'start', 'code': 'function flow() { return sh(\"bun test\"); }'})" },
 			{ language: "py", code: "out = !git log -3\nprint(open('README.md').read()[:200])" },
 		];
 		for (const input of allowed) expect((await checkOrchestratorEval(input)).kind).toBe("allow");
@@ -751,19 +753,16 @@ describe("hard boundaries", () => {
 		expect(explicit.kind).toBe("allow");
 	});
 
-	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as observed-result probing into REPL flow", () => {
+	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as observed-result probing into a flow", () => {
 		const prompt = readFileSync(join(import.meta.dir, "..", "agents", "swarm-orchestrator.md"), "utf8");
 		expect(prompt).not.toContain("subagent_usage");
 		expect(prompt).not.toContain("estimate cost");
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
-		expect(prompt).not.toContain("flow.presets.swarm");
 		for (const expected of [
 			'from: "self"',
 			"check_in",
-			"REPL",
 			"observed results",
 			"skill://omp-subagent-ng",
-			"`flow` `tell`",
 			"isolated: false",
 			"isolated: true",
 			"must not touch",

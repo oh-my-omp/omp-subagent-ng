@@ -1,137 +1,139 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import { appendLog, readLog } from "../extensions/flow/journal.ts";
-import type { Action, Continuation, Outcome } from "../extensions/flow/state.ts";
-import { Store } from "../extensions/flow/store.ts";
-import {
-	agent,
-	done,
-	expectOpenedStoresFold,
-	failed,
-	HANDOFF,
-	type OpenFlow,
-	OUT,
-	open,
-	rejected,
-	split,
-	splitting,
-} from "./flow-harness.ts";
+import { afterAll, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Journal, passOf, resultsOf } from "../extensions/flow/journal.ts";
+import { type Json, type Known, loadCode, PASS_TOOL, type Pass } from "../extensions/flow/kernel.ts";
+import { compileFlow } from "../extensions/flow/types.ts";
 
-afterEach(expectOpenedStoresFold);
+const scratch = mkdtempSync(join(tmpdir(), "flow-journal-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-log-"));
-afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+const newJournal = (source = "", goal: Json = null): Journal => Journal.begin(mkdtempSync(join(scratch, "flow-")), source, goal);
 
-const ACTION_KINDS = {
-	answered: true,
-	defined: true,
-	delivered: true,
-	fired: true,
-	halted: true,
-	idled: true,
-	kept: true,
-	observed: true,
-	resumed: true,
-	retracted: true,
-	retried: true,
-	settled: true,
-	spawned: true,
-	started: true,
-	supplied: true,
-	told: true,
-} satisfies Record<Action["kind"], true>;
+const value = (result: Json): Known => ({ kind: "value", value: result });
+const failure = (error: string): Known => ({ kind: "error", error });
 
-const OUTCOME_KINDS = {
-	cancelled: true,
-	done: true,
-	failed: true,
-	raise: true,
-	rejected: true,
-	split: true,
-} satisfies Record<Outcome["kind"], true>;
-
-const CONTINUATION_KINDS = { answer: true, check: true, part: true } satisfies Record<Continuation["kind"], true>;
-
-const kinds = (list: readonly string[]): string[] => [...new Set(list)].sort();
-
-function eventful(): OpenFlow {
-	const flow = open();
-	const { store } = flow;
-	store.submit({
-		kind: "define",
-		boxes: {
-			work: { agent: "task:low", brief: "Do {{slice}}", in: { slice: "input.slices[]" }, out: OUT, raises: ["question"] },
-			gate: { command: "true", handle: { exit: 1 } },
-			solo: { command: "true" },
-		},
-	});
-	store.submit({ kind: "supply", name: "slices", value: ["a", "b", "c"] });
-	store.submit({ kind: "run" });
-	store.advance();
-	store.settle("solo", 1, done("out"));
-	store.spawned("work#0", 1, "FlowWork0");
-	store.submit({ kind: "tell", keys: ["work"], note: "failing tests on CI", value: { failing: ["a.test.ts"] } });
-	store.delivered("work#0", "FlowWork0", [1]);
-	store.settle("work#0", 1, done({ n: 0 }));
-	store.settle("work#1", 1, { kind: "raise", type: "question", detail: "which?", handoff: HANDOFF });
-	store.submit({ kind: "answer", key: "work#1", value: "this" });
-	store.advance();
-	store.settle("gate", 1, failed("exit"));
-	store.settle("work#2", 1, failed("session"));
-	store.settle("work#1", 2, { kind: "cancelled" });
-	store.submit({ kind: "retry", keys: ["work#2"] });
-	store.submit({ kind: "retract", keys: ["work#0"] });
-	store.submit({ kind: "run" });
-	store.advance();
-	store.submit({ kind: "stop", reason: "enough" });
-	store.observe(agent("task:low", "low-2", "cheap"));
-	store.submit({ kind: "define", boxes: { work: null, gate: null, solo: { command: "false" } }, noEscape: true });
-	store.submit({ kind: "retract", keys: Object.keys(store.state.items).filter((key) => key !== "solo") });
-	store.submit({ kind: "keep", keys: ["solo"] });
-	store.submit({ kind: "run" });
-	store.advance();
-	return flow;
+function settle(journal: Journal, key: string, command: string, known: Known): void {
+	const n = journal.state.calls + 1;
+	journal.add({ kind: "called", n, key, call: { kind: "sh", command } });
+	journal.add({ kind: "settled", n, known });
 }
 
-function reshaped(): OpenFlow {
-	const flow = splitting();
-	flow.store.settle("work#0", 1, split("a1", { nested: ["a2"] }));
-	flow.fire();
-	for (const key of ["work#0.0", "work#0.1", "work#1"]) flow.store.settle(key, 1, done(key));
-	flow.fire();
-	flow.store.settle("check#1", 1, rejected("expected 3, got 2"));
-	flow.fire();
-	return flow;
+type PassTool = (args: { goal: Json; results: Record<string, Known> }) => unknown;
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+
+async function passOnce(journal: Journal): Promise<Pass> {
+	const compiled = compileFlow(journal.source);
+	if (!compiled.ok) throw new Error(compiled.problems.join("\n"));
+	const tools = new Map<string, PassTool>();
+	await new AsyncFunction("tool", loadCode(compiled.code))((run: PassTool, { name }: { name: string }) => tools.set(name, run));
+	const run = tools.get(PASS_TOOL);
+	if (run === undefined) throw new Error("the flow registered no pass tool");
+	return passOf(run({ goal: journal.state.goal, results: resultsOf(journal.state) }));
+}
+
+async function finish(journal: Journal): Promise<{ readonly ran: string[]; readonly end: Pass }> {
+	const ran: string[] = [];
+	for (;;) {
+		const pass = await passOnce(journal);
+		if (pass.kind !== "waiting") return { ran, end: pass };
+		for (const { key, call } of pass.wanted) {
+			if (call.kind !== "sh") throw new Error("this flow calls only sh");
+			if (ran.includes(call.command)) throw new Error(`\`${call.command}\` ran twice`);
+			ran.push(call.command);
+			settle(journal, key, call.command, value(call.command.toUpperCase()));
+		}
+	}
 }
 
 describe("the log on disk", () => {
-	test("every action, outcome and continuation a flow writes reads back as written, and a store opened on the file holds the same state", () => {
-		const flows = [eventful(), reshaped()];
-		for (const [index, flow] of flows.entries()) {
-			const file = path.join(dir, `written-${index}`, "nested", "flow.jsonl");
-			for (const action of flow.log) appendLog(file, action);
-			expect(readLog(file)).toEqual(flow.log);
-			expect(new Store(readLog(file), () => {}).state).toEqual(flow.store.state);
-		}
-		const actions = flows.flatMap((flow) => flow.log);
-		expect(kinds(actions.map((action) => action.kind))).toEqual(Object.keys(ACTION_KINDS).sort());
-		expect(kinds(actions.flatMap((action) => (action.kind === "settled" ? [action.outcome.kind] : [])))).toEqual(
-			Object.keys(OUTCOME_KINDS).sort(),
-		);
-		expect(
-			kinds(actions.flatMap((action) => (action.kind === "fired" && action.continuation !== null ? [action.continuation.kind] : []))),
-		).toEqual(Object.keys(CONTINUATION_KINDS).sort());
+	test("a torn last line is dropped, and the log can be appended and opened again", () => {
+		const journal = newJournal("", "the goal");
+		settle(journal, "a", "a", value("A"));
+		journal.add({ kind: "called", n: 2, key: "b", call: { kind: "sh", command: "b" } });
+		const whole = journal.state;
+		appendFileSync(journal.logFile, '{"kind":"settled","n":2,"known":{"kind":"val');
+
+		const reopened = Journal.open(journal.dir);
+		expect(reopened.state).toEqual(whole);
+		expect(resultsOf(reopened.state)).toEqual({ a: value("A") });
+
+		reopened.add({ kind: "settled", n: 2, known: value("B") });
+		const again = Journal.open(journal.dir);
+		expect(again.state).toEqual(reopened.state);
+		expect(again.state.goal).toBe("the goal");
+		expect(resultsOf(again.state)).toEqual({ a: value("A"), b: value("B") });
+	});
+});
+
+describe("continuing", () => {
+	const withFailures = (): Journal => {
+		const journal = newJournal();
+		settle(journal, "done", "done", value("kept"));
+		settle(journal, "caught", "caught", failure("the flow went on"));
+		settle(journal, "first", "first", failure("broke"));
+		settle(journal, "second", "second", failure("broke too"));
+		return journal;
+	};
+	const keptKeys = (journal: Journal): string[] => {
+		const kept = Object.keys(resultsOf(journal.state));
+		expect(Object.keys(resultsOf(Journal.open(journal.dir).state))).toEqual(kept);
+		return kept;
+	};
+
+	test("after an error, exactly the failed calls behind it run again", () => {
+		const journal = withFailures();
+		journal.add({ kind: "threw", error: "broke", keys: ["first", "second"] });
+		expect(keptKeys(journal)).toEqual(["done", "caught", "first", "second"]);
+		journal.add({ kind: "continued" });
+		expect(keptKeys(journal)).toEqual(["done", "caught"]);
+		expect(resultsOf(journal.state)).toEqual({ done: value("kept"), caught: failure("the flow went on") });
+		expect(journal.state.phase).toEqual({ kind: "running" });
 	});
 
-	test("a last line cut short is dropped; any other line that is not an action fails the read", () => {
-		const torn = path.join(dir, "torn.jsonl");
-		fs.writeFileSync(torn, `${JSON.stringify({ kind: "started" })}\n{"kind":"sup`);
-		expect(readLog(torn)).toEqual([{ kind: "started" }]);
+	test("after an error that names no call, every failed call runs again", () => {
+		const journal = withFailures();
+		journal.add({ kind: "threw", error: "undefined is not an object", keys: [] });
+		journal.add({ kind: "continued" });
+		expect(keptKeys(journal)).toEqual(["done"]);
+	});
 
-		const foreign = path.join(dir, "foreign.jsonl");
-		fs.writeFileSync(foreign, `${JSON.stringify({ kind: "settled", key: "a", attempt: 1 })}\n${JSON.stringify({ kind: "started" })}\n`);
-		expect(() => readLog(foreign)).toThrow("line 1 is not a flow action");
+	test("a finished call named behind the error keeps its result", () => {
+		const journal = withFailures();
+		journal.add({ kind: "threw", error: "broke", keys: ["done", "first"] });
+		journal.add({ kind: "continued" });
+		expect(keptKeys(journal)).toEqual(["done", "caught", "second"]);
+	});
+
+	test("after a stop, failures stay as they are", () => {
+		const journal = withFailures();
+		journal.add({ kind: "stopped", reason: "stopped on request" });
+		journal.add({ kind: "continued" });
+		expect(keptKeys(journal)).toEqual(["done", "caught", "first", "second"]);
+	});
+
+	test("an edited flow file runs only its new and changed calls", async () => {
+		const journal = newJournal(
+			`function flow(goal) {
+	const parts = goal.map((name) => sh("build " + name));
+	return parts.concat(sh("check"));
+}`,
+			["a", "b"],
+		);
+		const first = await finish(journal);
+		expect(first.ran).toEqual(["build a", "build b", "check"]);
+		expect(first.end).toEqual({ kind: "done", value: ["BUILD A", "BUILD B", "CHECK"] });
+		journal.add({ kind: "done", value: null });
+
+		journal.replaceSource(`const both = (name) => sh("build " + name) + " + " + sh("review " + name);
+function flow(goal) {
+	const parts = goal.map((name) => both(name));
+	return parts.concat(sh("check --all"), sh("check"));
+}`);
+		journal.add({ kind: "continued" });
+		const second = await finish(Journal.open(journal.dir));
+		expect(second.ran).toEqual(["review a", "review b", "check --all"]);
+		expect(second.end).toEqual({ kind: "done", value: ["BUILD A + REVIEW A", "BUILD B + REVIEW B", "CHECK --ALL", "CHECK"] });
 	});
 });

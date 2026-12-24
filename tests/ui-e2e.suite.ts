@@ -73,20 +73,9 @@ async function texts(screen: TernScreen, selector: string): Promise<string[]> {
 	return (await screen.tree(selector)).map((node) => node.text);
 }
 
-/** Waits until Tern shows `count` or more visible nodes whose text is `text`; `plugins expect` does not see dialogs. */
-async function waitForNodes(screen: TernScreen, text: string, count: number): Promise<void> {
-	const deadline = Date.now() + 10_000;
-	for (;;) {
-		const found = (await screen.tree()).filter((node) => node.text === text && node.rect[2] > 0 && node.rect[3] > 0);
-		if (found.length >= count) return;
-		if (Date.now() > deadline) assert.fail(`Tern shows ${found.length} visible ${JSON.stringify(text)}, expected ${count} or more`);
-		await Bun.sleep(200);
-	}
-}
-
 const FLOW_DONE = "FLOW_CHECKED";
 const NO_SESSIONS = "No sessions yet";
-const REFUSAL = "input.brief: no value is stored under this key";
+const REFUSAL = "no flow is running in this session";
 
 const FORK_CONTEXT = "Probe the fork card";
 const FORK_TASK = "Report back";
@@ -97,35 +86,10 @@ const FORK_GHOST = "no agent `ghost` is registered";
 // How a fork child's request names its cause, as it appears in the request's raw JSON body.
 const FORK_CHILD = 'cause=\\"fork_task\\"';
 
-const SPLIT_FILE = "split.jsonl";
-const SPLIT_KEY = "work#1";
-const SPLIT_SESSION = "Work-1";
-const SPLIT_DETAILS = "The assignment covers two unrelated modules.";
-const SPLIT_PARTS = [{ module: "parser" }, { module: "renderer" }].map((part) => JSON.stringify(part));
-const SPLIT_STALE = `The split request of ${SPLIT_KEY} is no longer waiting for an answer`;
-const SPLIT_REASON_PROMPT = `Why refuse splitting ${SPLIT_KEY}?`;
-
 const USAGE_TRANSCRIPTS = ["a.jsonl", "b.jsonl"];
 const USAGE_DISABLED = "subagent-usage: disabled; no calibration on this machine";
 const USAGE_CALIBRATED = `subagent-usage: calibrated from ${USAGE_TRANSCRIPTS.length} transcripts (${USAGE_TRANSCRIPTS.length} read this time)`;
 const USAGE_ENABLED = "subagent-usage: enabled; per-dispatch averages";
-
-function splitSession(cwd: string): string {
-	const entries = [
-		{ type: "session", version: 3, id: "01a26a27-0000-7000-8000-00000000f100", timestamp: "2026-12-12T00:00:00.000Z", cwd },
-		{
-			type: "custom_message",
-			id: "f1000001",
-			parentId: null,
-			timestamp: "2026-12-12T00:00:01.000Z",
-			customType: "flow-split",
-			content: `Flow item \`${SPLIT_KEY}\` (session \`${SPLIT_SESSION}\`) asks to split its assignment into ${SPLIT_PARTS.length} parts.`,
-			display: true,
-			details: { flow: "flow-e2e", key: SPLIT_KEY, session: SPLIT_SESSION, details: SPLIT_DETAILS, parts: SPLIT_PARTS },
-		},
-	];
-	return `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
-}
 
 export default defineUiE2eSuite({
 	scenarios: [
@@ -143,7 +107,7 @@ export default defineUiE2eSuite({
 					return {
 						calls: [
 							{ name: "flow", arguments: { op: "status" } },
-							{ name: "flow", arguments: { op: "value", keys: ["input.brief"] } },
+							{ name: "flow", arguments: { op: "stop" } },
 						],
 					};
 				},
@@ -168,7 +132,7 @@ export default defineUiE2eSuite({
 			assertTui({ screen }) {
 				const status = only(screen, "Flow status");
 				const empty = only(screen, NO_SESSIONS);
-				const refusedHead = only(screen, "Flow value input.brief");
+				const refusedHead = only(screen, "Flow stop");
 				const refused = only(screen, "Refused");
 				const reason = only(screen, REFUSAL);
 				const label = styleAt(status, 0);
@@ -190,7 +154,7 @@ export default defineUiE2eSuite({
 			},
 			async assertTern({ screen }) {
 				assert.deepEqual(await texts(screen, ".sf-work-text"), ["Flow", "Flow"]);
-				assert.deepEqual(await texts(screen, ".sf-work-cmd"), ['op="status"', 'op="value", keys=[1 items]']);
+				assert.deepEqual(await texts(screen, ".sf-work-cmd"), ['op="status"', 'op="stop"']);
 				const cards = await screen.tree(".sf-tool");
 				assert.equal(cards.length, 2, `expected two opened flow cards: ${JSON.stringify(cards)}`);
 				const empty = await screen.findByText(".sf-tool .sf-tool-body span", NO_SESSIONS);
@@ -309,79 +273,6 @@ export default defineUiE2eSuite({
 					ternStylesDiffer(name.computed, badge.computed),
 					`agent name (${ternStyleKey(name.computed)}) and badge (${ternStyleKey(badge.computed)}) look the same`,
 				);
-			},
-		},
-		{
-			id: "flow-split-message",
-			covers: [{ kind: "message-renderer", file: "extensions/flow/index.ts", name: "flow-split" }],
-			extensions: PLUGIN_ROOT,
-			pluginSettings: DIRECT,
-			// The split request a live flow sends, replayed from a session file.
-			session: { kind: "resume", file: SPLIT_FILE },
-			async fixture(context) {
-				await writeFile(path.join(context.cwd, SPLIT_FILE), splitSession(context.cwd));
-				return undefined;
-			},
-			provider: { kind: "dynamic", reply: () => ({ text: "ok" }) },
-			steps: [
-				{ kind: "expect-text", text: "Split request" },
-				{ kind: "expect-text", text: SPLIT_DETAILS },
-			],
-			activationMarkers: ["Split request", SPLIT_DETAILS, "Agree", "Disagree"],
-			assertTui({ screen }) {
-				const head = only(screen, `Split request · ${SPLIT_KEY}`);
-				assert.ok(styleAt(head, 0).bold, `the request title is not bold\n${screen.dumpAnnotated()}`);
-				assertDistinct(styleAt(head, 0), styleAt(head, "Split request · ".length), "request title vs its item key", screen);
-				const rows = [`Item     ${SPLIT_KEY}`, `Session  ${SPLIT_SESSION}`, `Parts    ${SPLIT_PARTS.length}`].map((text) =>
-					only(screen, text),
-				);
-				for (const [index, row] of rows.entries()) {
-					assert.equal(row.row, head.row + 1 + index, `kv row ${index} is out of place\n${screen.dumpAnnotated()}`);
-					assert.ok(row.col > head.col, `kv row ${index} is not inset under the title\n${screen.dumpAnnotated()}`);
-					assertDistinct(styleAt(row, 0), styleAt(row, row.cells.length - 1), `kv key vs value on row ${index}`, screen);
-				}
-				const details = only(screen, SPLIT_DETAILS);
-				const parts = SPLIT_PARTS.map((part, index) => {
-					const item = only(screen, `• ${part}  ${index + 1}`);
-					assert.ok(item.row > details.row, `part ${index + 1} is not listed below the details`);
-					return item;
-				});
-				const buttons = only(screen, "[ Agree ] [ Disagree ]");
-				assert.ok(buttons.row > (parts.at(-1)?.row ?? 0), `the buttons are not below the parts\n${screen.dumpAnnotated()}`);
-				assertDistinct(styleAt(buttons, 2), styleAt(buttons, "[ Agree ] [ ".length), "primary Agree vs plain Disagree", screen);
-			},
-			async assertTern({ screen }) {
-				const title = await screen.findByText(".sf-section-head span", "Split request");
-				const key = await screen.findByText(".sf-section-head span", `· ${SPLIT_KEY}`);
-				visible(title?.tree, "the request title");
-				visible(key?.tree, "the request's item key");
-				assert.ok(title && key);
-				assert.ok(title.tree.className.includes("sf-t-strong"), `title class ${title.tree.className}`);
-				assert.ok(ternStylesDiffer(title.computed, key.computed), "the request title and its item key look the same");
-				assert.deepEqual(await texts(screen, ".sf-section .sf-kv-k"), ["Item", "Session", "Parts"]);
-				assert.deepEqual(await texts(screen, ".sf-section .sf-kv-v"), [SPLIT_KEY, SPLIT_SESSION, String(SPLIT_PARTS.length)]);
-				assert.deepEqual(await texts(screen, ".sf-section .sf-item-label"), SPLIT_PARTS);
-				assert.deepEqual(await texts(screen, ".sf-section .sf-buttons .sf-btn-label"), ["Agree", "Disagree"]);
-				for (const button of await screen.tree(".sf-section .sf-buttons button")) visible(button, "a split answer button");
-				// Read before any click puts the pointer on a button. The buttons sit side by side, so ternStylesDiffer
-				// (which counts x) would always differ; the primary variant is the fill.
-				const agree = await screen.findByText(".sf-section .sf-buttons button", "Agree");
-				const disagree = await screen.findByText(".sf-section .sf-buttons button", "Disagree");
-				assert.ok(agree && disagree);
-				assert.notEqual(
-					agree.computed.backgroundColor,
-					disagree.computed.backgroundColor,
-					`primary Agree (${ternStyleKey(agree.computed)}) and plain Disagree (${ternStyleKey(disagree.computed)}) share one fill`,
-				);
-				// The replayed request belongs to no running flow: Agree reports it stale at once; Disagree first asks
-				// for the reason, then reports it stale too.
-				await screen.click(".sf-section .sf-buttons button");
-				await waitForNodes(screen, SPLIT_STALE, 1);
-				await screen.click(".sf-section .sf-buttons button:last-child");
-				await waitForNodes(screen, SPLIT_REASON_PROMPT, 1);
-				await screen.type("Both modules share one parser");
-				await screen.key("Enter");
-				await waitForNodes(screen, SPLIT_STALE, 2);
 			},
 		},
 		{

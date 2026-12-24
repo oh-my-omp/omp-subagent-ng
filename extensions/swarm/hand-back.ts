@@ -5,7 +5,7 @@ import type { BoundaryVerdict } from "./boundary.ts";
 import { assignmentGated } from "./brief.ts";
 
 const RUN_IT =
-	"Run the brief's Verification as a `flow` command box now, keep the checkout unchanged until it has exited 0, then yield again. When it cannot run here at all, end with `yield` `error` naming the blocker and the command that failed.";
+	"Run the brief's Verification with `sh` in a `flow` now, keep the checkout unchanged until it has exited 0, then yield again. When it cannot run here at all, end with `yield` `error` naming the blocker and the command that failed.";
 
 const describe = (checkout: Checkout): string => (checkout.kind === "git" ? `git tree \`${checkout.tree}\`` : "a checkout outside git");
 
@@ -17,7 +17,7 @@ export async function handBackVerdict(ctx: Pick<ExtensionContext, "sessionManage
 		reason: `Cannot submit final yield: this brief changes files and names a verification (# Hand-back condition), and ${why} ${RUN_IT}`,
 	});
 	const sessionFile = ctx.sessionManager.getSessionFile();
-	if (sessionFile === undefined) return block("this session has no transcript file to hold its passing command boxes.");
+	if (sessionFile === undefined) return block("this session has no transcript file to hold its passing commands.");
 	let current: Checkout;
 	try {
 		current = await checkoutOf(ctx.sessionManager.getCwd());
@@ -28,7 +28,7 @@ export async function handBackVerdict(ctx: Pick<ExtensionContext, "sessionManage
 	if (checks.some((check) => covers(check, current))) return { kind: "allow" };
 	return block(
 		checks.length === 0
-			? `no \`flow\` command box has exited 0 in this session; the checkout is ${describe(current)}.`
-			: `the checkout changed after the last passing \`flow\` command box (\`${checks.at(-1)?.box}\`: \`${checks.at(-1)?.command}\`); it is now ${describe(current)}.`,
+			? `no command run by a \`flow\` has exited 0 in this session; the checkout is ${describe(current)}.`
+			: `the checkout changed after the last command that passed in a \`flow\` (\`${checks.at(-1)?.command}\`); it is now ${describe(current)}.`,
 	);
 }

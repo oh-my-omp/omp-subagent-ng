@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyOverlay, overlayFilePath, writeOverlay } from "../extensions/_shared/workspace.ts";
-import { inheritKeptBranch, keptTaskBranch } from "../extensions/flow/inherit.ts";
+import { escapeHarnessTags } from "@oh-my-pi/pi-coding-agent/session/harness-tags";
+import { runPrepare, writePrepare } from "../extensions/_shared/workspace.ts";
+import { handBackFailure, keptTaskBranch } from "../extensions/flow/dispatch.ts";
 
 let dir: string;
 beforeEach(async () => {
@@ -28,88 +29,45 @@ async function repo(): Promise<string> {
 	return root;
 }
 
-const PATCH = ["diff --git a/a.txt b/a.txt", "--- a/a.txt", "+++ b/a.txt", "@@ -1 +1 @@", "-one", "+two", ""].join("\n");
+test("a task branch OMP kept instead of merging it is found by the session's id", async () => {
+	const root = await repo();
+	await git(root, "branch", "omp/task/Worker");
+	expect(await keptTaskBranch("Worker", root)).toBe("omp/task/Worker");
+	expect(await keptTaskBranch("Other", root)).toBeUndefined();
+});
 
-describe("a task branch OMP kept instead of merging it", () => {
-	const commit = (root: string, message: string): Promise<void> =>
-		git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", message);
+describe("OMP's report on handing changes back", () => {
+	const reportWith = (summary: string): string =>
+		`<task-result>\n<output>done</output>\n<merge-summary>\n${escapeHarnessTags(summary)}\n</merge-summary>\n</task-result>`;
 
-	async function withKeptBranch(): Promise<string> {
-		const root = await repo();
-		await git(root, "checkout", "-q", "-b", "omp/task/Worker");
-		await fs.writeFile(path.join(root, "a.txt"), "two\n");
-		await fs.writeFile(path.join(root, "b.txt"), "new\n");
-		await git(root, "add", "b.txt");
-		await commit(root, "task");
-		await git(root, "checkout", "-q", "-");
-		return root;
-	}
-
-	test("is found by the session's id, and only while it exists", async () => {
-		const root = await withKeptBranch();
-		expect(await keptTaskBranch("Worker", root)).toBe("omp/task/Worker");
-		expect(await keptTaskBranch("Other", root)).toBeUndefined();
+	test("a warning in the merge summary is the reason the changes did not arrive", () => {
+		const text = reportWith("\n\n<system-notification>Patch did not apply: a.txt</system-notification>");
+		expect(handBackFailure(text)).toBe("Patch did not apply: a.txt");
 	});
 
-	test("hands its changes on as a patch that applies to the checkout", async () => {
-		const root = await withKeptBranch();
-		const inherited = await inheritKeptBranch("omp/task/Worker", root);
-		expect(inherited.kind).toBe("inherit");
-		const child = path.join(dir, `child-${crypto.randomUUID()}.jsonl`);
-		await writeOverlay(child, inherited.kind === "inherit" ? inherited.patch : "");
-		expect(await applyOverlay(child, root)).toEqual({ kind: "applied" });
-		expect(await fs.readFile(path.join(root, "a.txt"), "utf8")).toBe("two\n");
-		expect(await fs.readFile(path.join(root, "b.txt"), "utf8")).toBe("new\n");
-	});
-
-	test("carries only what the branch added when the checkout has moved on since", async () => {
-		const root = await withKeptBranch();
-		await fs.writeFile(path.join(root, "c.txt"), "later\n");
-		await git(root, "add", "c.txt");
-		await commit(root, "later");
-		const inherited = await inheritKeptBranch("omp/task/Worker", root);
-		expect(inherited.kind === "inherit" ? inherited.patch : "").not.toContain("c.txt");
-		expect(inherited.kind === "inherit" ? inherited.patch : "").toContain("b.txt");
-	});
-
-	test("is refused when its changes no longer apply to the checkout", async () => {
-		const root = await withKeptBranch();
-		await fs.writeFile(path.join(root, "a.txt"), "changed here\n");
-		await commit(root, "conflicting");
-		expect(await inheritKeptBranch("omp/task/Worker", root)).toMatchObject({ kind: "rejected" });
+	test("a clean merge summary, or none, reports no failure", () => {
+		expect(handBackFailure(reportWith("Merged branches: omp/task/Worker"))).toBeUndefined();
+		expect(handBackFailure("<system-notification>unrelated</system-notification>")).toBeUndefined();
 	});
 });
 
-describe("overlay files", () => {
-	test("no overlay for a child is `none`", async () => {
-		expect(await applyOverlay(path.join(dir, "child-none.jsonl"), dir)).toEqual({ kind: "none" });
+describe("prepare command", () => {
+	test("runs once in the child's workspace", async () => {
+		const child = path.join(dir, "child.jsonl");
+		const cwd = path.join(dir, "work");
+		await fs.mkdir(cwd);
+		await writePrepare(child, "echo ready >> prepared.txt");
+		expect(await runPrepare(child, cwd)).toEqual({ kind: "ran" });
+		expect(await runPrepare(child, cwd)).toEqual({ kind: "none" });
+		expect(await fs.readFile(path.join(cwd, "prepared.txt"), "utf8")).toBe("ready\n");
 	});
 
-	test("an overlay applies once to the child's checkout and is consumed", async () => {
-		const root = await repo();
-		const child = path.join(dir, `child-${crypto.randomUUID()}.jsonl`);
-		await writeOverlay(child, PATCH);
-		expect(await applyOverlay(child, root)).toEqual({ kind: "applied" });
-		expect(await fs.readFile(path.join(root, "a.txt"), "utf8")).toBe("two\n");
-		expect(await fs.exists(overlayFilePath(child))).toBe(false);
-		expect(await applyOverlay(child, root)).toEqual({ kind: "none" });
-	});
-
-	test("an overlay that does not apply fails with git's message, leaves the checkout and is still consumed", async () => {
-		const root = await repo();
-		await fs.writeFile(path.join(root, "a.txt"), "changed\n");
-		const child = path.join(dir, `child-${crypto.randomUUID()}.jsonl`);
-		await writeOverlay(child, PATCH);
-		const result = await applyOverlay(child, root);
-		expect(result.kind).toBe("failed");
-		expect(result.kind === "failed" ? result.message : "").toContain("a.txt");
-		expect(await fs.readFile(path.join(root, "a.txt"), "utf8")).toBe("changed\n");
-		expect(await fs.exists(overlayFilePath(child))).toBe(false);
-	});
-
-	test("an overlay for a directory outside git fails without touching it", async () => {
-		const child = path.join(dir, `child-${crypto.randomUUID()}.jsonl`);
-		await writeOverlay(child, PATCH);
-		expect((await applyOverlay(child, dir)).kind).toBe("failed");
+	test("a failing command reports its exit code and output", async () => {
+		const child = path.join(dir, "child.jsonl");
+		await writePrepare(child, "echo no lockfile; exit 3");
+		const result = await runPrepare(child, dir);
+		if (result.kind !== "failed") throw new Error(`the command did not fail: ${result.kind}`);
+		expect(result.message).toContain("exited with 3");
+		expect(result.message).toContain("no lockfile");
 	});
 });

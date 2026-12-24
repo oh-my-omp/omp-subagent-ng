@@ -38,7 +38,7 @@ const FIX: Readonly<Record<DispatchSurface, string>> = {
 		'Re-dispatch them with `workspace: "isolated_from_caller"`. For work that only reads, use `task` with a read-only agent such as `task:readonly`.',
 };
 
-async function isReadOnlyRole(definition: AgentDefinition | undefined): Promise<boolean> {
+export async function isReadOnlyRole(definition: AgentDefinition | undefined): Promise<boolean> {
 	if (definition === undefined) return false;
 	const tools = definition.tools;
 	if (tools?.every((tool) => READ_ONLY_TOOL_NAMES.has(tool)) === true) return true;

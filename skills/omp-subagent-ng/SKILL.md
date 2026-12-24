@@ -1,155 +1,165 @@
 ---
 name: omp-subagent-ng
-description: Use for eval orchestration, from Python or JavaScript cells, of many small subagent sessions as a flow, whose deterministic hand-offs, checks and fan-out run without the main agent relaying between them.
+description: Use for orchestrating many small subagent sessions with the `flow` tool — a TypeScript function that calls subagents and shell commands like ordinary functions — for fan-out over a list, checks with rework, and chains of subagents that run without the main agent relaying between them.
 ---
 
-# Flows of small subagent sessions in eval
+# Flows of small subagent sessions
 
-A flow is a set of **boxes** wired to each other by name. An agent box starts one fresh subagent session per item and takes its structured `yield`; a command box runs one shell command per item. The flow decides what fires next from one append-only store, so the main agent neither dispatches each session nor relays results between them: it defines boxes, supplies outside values, runs the flow and is woken once, when the flow comes to rest or stops. What the flow cannot settle (an unanswered raise, a runtime exception) comes back to the main agent, which handles it the ordinary way and resumes.
+A flow is a TypeScript file that defines `function flow(goal)`. Inside it, `agent(role, task, options)` gives you a function whose every call runs one fresh subagent and returns its result, and `sh(command)` runs a shell command and returns its output. Loops, conditions and functions of your own connect them. The flow runs in the background, and you get one report when it ends.
 
-## Load
+## When to write one
 
-A Python cell that is only this line:
+Write a flow when code can decide what happens next:
 
-```python
-%load skill://omp-subagent-ng/flow.py
+- the same work is done for every element of a list;
+- the result of one subagent is the input of the next;
+- a command decides whether work is accepted or done again.
+
+Use `task` directly for one or a few subagents, for work you want to talk about with the subagent, and as long as you have to read each result yourself to know the next step. Such a probe often shows what the flow should do.
+
+Read `help://flow/file` before you write a flow file. It holds the rules the function must respect.
+
+## Fan-out with a check and limited rework
+
+One subagent splits the request. Each slice is built and tested on its own, at most three times. The whole checkout is checked once, after the `map`.
+
+```ts
+type Slice = { goal: string; files: string[]; test: string };
+type Built = { files: string[]; left: string };
+
+const scout = agent<(request: string) => Slice[]>("flow:scout", "Split this request into slices that can be built independently. `files` are the files a slice changes, `test` is the test file that checks it.", { model: "task:mid" });
+const build = agent<(slice: Slice, failure?: string) => Built>("flow:worker", "Implement this slice. `failure`, when present, is the output of the test that the work done so far does not pass. Return the files you changed and, in `left`, work you found that the slice does not name.", { model: "task:low", prepare: "bun install" });
+
+function checked(slice: Slice, tries: number, failure?: string) {
+  const built = build(slice, failure);
+  if ("error" in built) return built;
+  try {
+    sh(`bun test ${slice.test}`);
+    return built;
+  } catch (error) {
+    if (tries === 1) return { error: error.message };
+    return checked(slice, tries - 1, error.message);
+  }
+}
+
+function flow(request: string) {
+  const slices = scout(request);
+  if ("error" in slices) throw new Error(slices.error);
+  const built = slices.map((slice) => checked(slice, 3));
+  const failed = built.filter((result) => "error" in result);
+  if (failed.length > 0) throw new Error(failed.map((result) => result.error).join("\n\n"));
+  sh("bun run check && bun test");
+  return built;
+}
 ```
 
-or a JavaScript cell that is only this line:
+Start it with the request as the goal:
 
-```js
-%load skill://omp-subagent-ng/flow.js
+```json
+{ "op": "start", "path": "/tmp/slices.flow.ts", "goal": "Add a --json option to every list command." }
 ```
 
-Either defines `flow` for the kernel's life, with the same functions in both languages: you `await` the calls to the flow, and `flow.presets` and `flow.merge` return specs without calling anything. In Python the options are keyword arguments (`no_escape=`, `inputs=`), and boxes, specs and preset options are dicts with the same keys as in JavaScript (`noEscape`, `in`, `as`). The flow's state lives with the session, not in the kernel: after a kernel reset, load the helper again and the flow is unchanged.
+An agent call that fails returns `{ error }`, so the flow looks at each result before it uses it. A command that exits non-zero throws, so `try` and `catch` stand only around `sh`. The last command stands outside any `try`: when it fails, the flow ends with its output, and you decide what to do.
 
-## Define, supply, run
+## A question settled by an adjudicator
 
-```python
-import json
-issue = json.loads(sh("gh issue view 12 --json title,body"))
-await flow.define({
-    "scout": {"agent": "flow:scout", "model": "task:mid", "brief": "Split this request.\n\n{{issue}}", "in": {"issue": "input.issue"}, "isolated": False,
-        "out": {"type": "object", "required": ["slices"], "properties": {"slices": {"type": "array"}}}},
-    "work": {"agent": "flow:worker", "model": "task:low", "brief": "Implement this slice of the request.\n\n{{slice}}\n\n{{issue}}",
-        "in": {"slice": "scout.slices[]", "issue": "input.issue"}, "raises": ["question"], "isolated": True, "splits": 1, "limit": 1, "prepare": "bun install",
-        "out": {"type": "object", "required": ["files"], "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
-    "answer": {"agent": "flow:adjudicator", "model": "task:high", "brief": "Rule on what the worker raised.\n\n{{raise}}\n\n{{issue}}",
-        "in": {"raise": "work!question", "issue": "input.issue"}, "isolated": False, "out": {"type": "object"}},
-    "gate": {"command": "bun test", "in": {"work": "work[]"}, "checks": "work"},
-})
-await flow.supply("issue", issue)
-await flow.run()
+A worker does not guess what its assignment leaves open. It gives up, and `error` holds its question. The flow passes the question to an adjudicator and starts a new worker with the ruling, at most twice for each slice.
+
+```ts
+type Slice = { goal: string; files: string[] };
+type Goal = { request: string; slices: Slice[] };
+type Built = { files: string[] };
+
+const build = agent<(request: string, slice: Slice, rulings: string[]) => Built>("flow:worker", "Implement this slice of the request. `rulings` decide what the request leaves open. Return the files you changed.", { model: "task:low", prepare: "bun install" });
+const rule = agent<(request: string, slice: Slice, question: string) => string>("flow:adjudicator", "Decide the question a worker asked about this slice of the request. Return one complete instruction for the worker.", { model: "task:mid" });
+
+function settled(request: string, slice: Slice, rulings: string[], left: number) {
+  const built = build(request, slice, rulings);
+  if (!("error" in built) || left === 0) return built;
+  const ruling = rule(request, slice, built.error);
+  if (typeof ruling !== "string") return ruling;
+  return settled(request, slice, [...rulings, ruling], left - 1);
+}
+
+function flow(goal: Goal) {
+  const built = goal.slices.map((slice) => settled(goal.request, slice, [], 2));
+  if (built.some((result) => "error" in result)) return built;
+  sh("bun run check && bun test");
+  return built;
+}
 ```
 
-```js
-const issue = JSON.parse(await sh`gh issue view 12 --json title,body`);
-await flow.define({
-  scout: { agent: "flow:scout", model: "task:mid", brief: "Split this request.\n\n{{issue}}", in: { issue: "input.issue" }, isolated: false,
-    out: { type: "object", required: ["slices"], properties: { slices: { type: "array" } } } },
-  work: { agent: "flow:worker", model: "task:low", brief: "Implement this slice of the request.\n\n{{slice}}\n\n{{issue}}",
-    in: { slice: "scout.slices[]", issue: "input.issue" }, raises: ["question"], isolated: true, splits: 1, limit: 1, prepare: "bun install",
-    out: { type: "object", required: ["files"], properties: { files: { type: "array", items: { type: "string" } } } } },
-  answer: { agent: "flow:adjudicator", model: "task:high", brief: "Rule on what the worker raised.\n\n{{raise}}\n\n{{issue}}",
-    in: { raise: "work!question", issue: "input.issue" }, isolated: false, out: { type: "object" } },
-  gate: { command: "bun test", in: { work: "work[]" }, checks: "work" },
-});
-await flow.supply("issue", issue);
-await flow.run();
+The goal is an object here, so the file declares its type:
+
+```json
+{ "op": "start", "path": "/tmp/settled.flow.ts", "goal": { "request": "…", "slices": [{ "goal": "…", "files": ["src/list.ts"] }] } }
 ```
 
-`flow.execute({"boxes": boxes, "inputs": {"issue": issue}})` in Python, `flow.execute({ boxes, inputs: { issue } })` in JavaScript, does the same three steps in one call: every step is judged first, and when one is refused nothing is applied and the reason names the step.
+`error` also holds other failures, such as a `prepare` command that failed. The adjudicator then returns an `error` of its own, and so it does when only you or the user can answer the question. The flow returns that `error` in the slice's place and does not run the last command.
 
-Every call prints the store's verdict: the headline, what holds the flow back, the `next:` operations open now, and what changed; `noEscape: on` follows the headline while that mode is on. `run` returns at once; end the turn instead of waiting, and the flow's verdict arrives when it comes to rest or stops.
+Give the answer to that one slice in the file, for example with `goal.slices.map((slice, index) => settled(goal.request, slice, index === 1 ? ["…"] : [], 2))`, and `continue`. Only the calls of that slice changed, so only they run, and then the last command.
 
-- `scout.slices[]` fans out: one `work` item per slice. When `scout` itself has many items, every item's slices fan out under its path (`work#2.0` from `scout#2`), and `scout.slices` is the array of every item's slices. A box may take several `[]` inputs; they pair by leaf path, an element at a shorter path pairing with every longer path that continues it (an unsplit slice with each part of a split item), and a path that only some of them reach is reported `unpaired` and keeps the flow from completing.
-- `work!question` wires a raise: `answer` rules on it, and the raising item continues in a new session given the answer and its own handoff. A ruling box may instead send the worker back to probe with `done`; a product or scope question it cannot decide leaves the flow as an outward raise (such as `ask_user`) only when its schema offers one, and you answer it with `flow.answer`. An item's last allowed session is offered no raise at all.
-- `gate` checks `work`. A command check reopens the item when its exit code is in `rejects` (`[1]` by default); an agent check yields `{"status": "reject", "feedback": "…"}`. Every checked item at that path reopens at once, in new sessions given their handoffs, the check's output or `feedback`, and the values the check was given that round. Any other non-zero exit, or a rejection from an item in its last allowed session, fails the item (`exit`, `bound_exceeded`); `bound_exceeded` stops the flow. Reopenings count towards each checked box's `bound`.
-- `splits: 1` on `work` (which is `isolated`) lets a session that finds its slice too large ask you for a split: the request arrives as a message listing the parts, and the session stays blocked until you call `flow.agree("work#0")` or `flow.disagree("work#0", reason)`. After an agree each part becomes a `work` item of its own (`work#0.0`, `work#0.1`) whose first session is a fork of the splitting session, `gate` checks each leaf, and a box taking `work` gets every leaf's result. Nothing joins the parts.
-- `noEscape` keeps everything inside the flow. `await flow.define(boxes, no_escape=True)` in Python, `await flow.define(boxes, { noEscape: true })` in JavaScript, refuses `run` until every input a box takes is supplied, offers only raise types some box answers, approves a valid split request without asking you, and fires `session`, `timeout`, `protocol` and `schema` failures once more when the box's `handle` does not name them. `false` (`False` in Python) lifts it; leaving it out keeps it as it is.
-- Boxes are plain data: `define` one box again to change it, `null` (`None` in Python) drops it. Results produced under an earlier definition, agent prompt or model setting are reported stale until kept or retracted.
-- `flow.tell(keys, note, closure)` passes what ordinary code returns to sessions as a message, before or during their run. Wrap the code in a closure (a function or `lambda` in Python, sync or async) and say in `note` what it returns and why the session gets it; the closure runs in the cell. A key is an item or a box (every item of it with a session running or still to run): a running session gets the message at once, an item without one when its next session starts. It is a one-time message, not an input: nothing is recomputed, and later sessions of the item do not get it again.
+This works because the flow returned. A flow that returns keeps its failed calls as they are. A flow that ends with `throw new Error(…)` has all its failed calls run again with `continue`, also those it had already dealt with. Throw when the same calls should be tried again, as in the first example; return when the file has to change first.
 
-  ```python
-  await flow.tell("work", "Tests failing on CI for this branch; fix the ones in your slice.", lambda:
-      [line for line in sh("gh run view 42 --log-failed").splitlines() if "FAIL" in line])
-  ```
+## Growing a flow with `continue`
 
-  ```js
-  await flow.tell("work", "Tests failing on CI for this branch; fix the ones in your slice.", async () =>
-    (await sh`gh run view 42 --log-failed`).split("\n").filter((line) => line.includes("FAIL")));
-  ```
+You need not know the whole flow at the start. Write the first step, start it, and read what it returned:
 
-The fields, references, checks, sessions and exceptions are in `help://flow/boxes`; stopping, resuming, stale values, raises, messages and split requests in `help://flow/lifecycle`; the eval helper in `help://flow/eval`.
+```ts
+type Use = { file: string; change: string };
 
-## Presets and your own templates
+const inspect = agent<(name: string, file: string) => Use[]>("task:readonly", "Find the uses of the function `name` in `file`. Return one entry for each, with the change it needs when the function takes an options object.", { model: "task:low" });
 
-`flow.use(spec, opts)` defines a spec and supplies its inputs; `flow.execute(spec, opts)` also runs it, in one call. In Python they are `flow.use(spec, no_escape=None, inputs=None)` and `flow.execute(spec, no_escape=None, inputs=None)`. A spec is `{ boxes, inputs?, noEscape? }` or a plain boxes map; `no_escape` (`opts.noEscape`) overrides the spec's, and the spec's inputs are supplied first, then `inputs` (`opts.inputs`). Presets return such specs and call nothing:
-
-```python
-await flow.use(flow.presets.swarm(
-    {"model": "task:low", "request": "input.issue", "inputs": {"issue": issue}, "gate": {"command": "bun test"}},
-    {"name": "api", "brief": "Build the API for {{issue}}", "in": {"issue": "input.issue"}},
-    {"name": "docs", "brief": "Document {{issue}}", "in": {"issue": "input.issue"}},
-))
+function flow(name: string) {
+  const files = sh(`git grep -l ${name} -- src`).split("\n");
+  return files.map((file) => ({ file, uses: inspect(name, file) }));
+}
 ```
 
-```js
-await flow.use(flow.presets.swarm(
-  { model: "task:low", request: "input.issue", inputs: { issue }, gate: { command: "bun test" } },
-  { name: "api", brief: "Build the API for {{issue}}", in: { issue: "input.issue" } },
-  { name: "docs", brief: "Document {{issue}}", in: { issue: "input.issue" } },
-));
+```json
+{ "op": "start", "path": "/tmp/migrate.flow.ts", "goal": "listItems" }
 ```
 
-`swarm` gives each named worker a `flow:worker` box, a `<name>_ruling` `flow:adjudicator` box wired to its `question`, an optional `gate` checking every worker, and an optional `reduce` taking every worker whole.
+Then extend the file. The first step stays as it is, and the new steps come after it:
 
-```python
-await flow.use(flow.presets.loop(
-    {"over": "input.items[]", "model": "task:low", "rounds": 2, "inputs": {"items": items},
-        "check": {"agent": "flow:guardian", "model": "task:low", "brief": "Judge {{red}} against {{blue}}", "out": {"type": "object"}}},
-    {"name": "red", "brief": "Attack {{item}}"},
-    {"name": "blue", "brief": "Defend {{item}}"},
-))
+```ts
+type Use = { file: string; change: string };
+type Changed = { summary: string };
+
+const inspect = agent<(name: string, file: string) => Use[]>("task:readonly", "Find the uses of the function `name` in `file`. Return one entry for each, with the change it needs when the function takes an options object.", { model: "task:low" });
+const migrate = agent<(file: string, uses: Use[]) => Changed>("flow:worker", "Make these changes in `file` and nowhere else. Return one sentence on what you changed.", { model: "task:low", prepare: "bun install" });
+
+function flow(name: string) {
+  const files = sh(`git grep -l ${name} -- src`).split("\n");
+  const found = files.map((file) => ({ file, uses: inspect(name, file) }));
+  const changed = found.map(({ file, uses }) => {
+    if ("error" in uses) return uses;
+    return uses.length === 0 ? { summary: `${file} needs no change` } : migrate(file, uses);
+  });
+  const failed = changed.filter((result) => "error" in result);
+  if (failed.length > 0) throw new Error(failed.map((result) => result.error).join("\n\n"));
+  sh("bun run check && bun test");
+  return changed;
+}
 ```
 
-```js
-await flow.use(flow.presets.loop(
-  { over: "input.items[]", model: "task:low", rounds: 2, inputs: { items },
-    check: { agent: "flow:guardian", model: "task:low", brief: "Judge {{red}} against {{blue}}", out: { type: "object" } } },
-  { name: "red", brief: "Attack {{item}}" },
-  { name: "blue", brief: "Defend {{item}}" },
-));
+```json
+{ "op": "continue", "path": "/tmp/migrate.flow.ts" }
 ```
 
-`loop` fans every named agent over `over` (the input is `as`, `"item"` by default), pairs them by path in `check`, checks all of them at once, and reopens them together for up to `rounds` sessions.
+No file is inspected a second time: the calls of the first step did not change, so their results are still there. The list of files is stored too, although the workers have changed the files since.
 
-A template of your own is a function that returns the same plain JSON spec. In Python, define it in a cell or in a script you `%load`; in JavaScript, export it from a module and `await import()` it, or put it on `globalThis` in a script without `export` and `%load` that script. Then combine it with any other spec with `flow.merge`:
+## What to put into a call
 
-```python
-def review():
-    return {"review": {"agent": "flow:guardian", "brief": "Review {{red}}", "in": {"red": "red"}, "out": {"type": "object"}}}
+- A subagent knows only its task and its inputs. Give it the request behind a slice, the rules of the project and the output of a failed check.
+- Ask for the data the next step needs, and declare its `type`. An object read with `JSON.parse(sh("gh issue view 12 --json title,body"))` also needs a type before you pass it to an agent.
+- What a subagent says about its own work proves nothing. Let `sh` run the check that decides.
+- A command that passed does not run again with `continue`. To check a checkout that has changed since, start a new flow.
 
-red = flow.presets.loop({"over": "input.items[]", "check": {"command": "test -n {{red}}"}}, {"name": "red", "brief": "Attack {{item}}"})
-await flow.use(flow.merge(red, review()))
-```
+## Where to read more
 
-```js
-const { review } = await import("./review.js");
-const red = flow.presets.loop({ over: "input.items[]", check: { command: "test -n {{red}}" } }, { name: "red", brief: "Attack {{item}}" });
-await flow.use(flow.merge(red, review()));
-```
-
-`flow.merge(...specs)` (`flow.merge(*specs)` in Python) takes specs or plain boxes maps and returns one spec with all their boxes, inputs and `noEscape`. It throws (`ValueError` in Python) when two specs define a box of the same name (two presets' default `gate`, for example: give one of them another `name`), give one input different values, or set `noEscape` both ways.
-
-## Roles
-
-| Agent | Role |
+| Topic | Read it |
 |---|---|
-| `flow:scout` | Read-only split of one request into slices, open points and check gaps. |
-| `flow:worker` | Implements one slice; raises what the assignment leaves open. |
-| `flow:adjudicator` | Read-only rulings on raised or open points; never implements. |
-| `flow:guardian` | Read-only judgment, once at the end, of whether the result is what was asked. |
-| `flow:verifier` | Carries out one acceptance step as written; never repairs. |
-
-None of them has a model of its own: `model` names the tier whose model setting the sessions use. Rules of the project go into the `brief`.
+| `help://flow/file` | before you write or change a flow file: types, parallel work, rules of the function |
+| `help://flow/agents` | before you choose a role, a model or a `prepare` command, or when a call failed |
+| `help://flow/running` | before `continue` or `stop`, or after a flow threw, was stopped or was cut off |

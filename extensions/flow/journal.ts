@@ -1,215 +1,198 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isArray, isObject, type Json, type JsonObject, parseJson } from "./defs.ts";
-import type { Action, Continuation, Outcome } from "./state.ts";
+import { z } from "@oh-my-pi/omptype/zod";
+import type { Call, Json, Known, Pass } from "./kernel.ts";
 
-class Fields {
-	failed = false;
-	constructor(readonly data: JsonObject) {}
+export const jsonSchema = z.unknown().transform((value): Json => JSON.parse(JSON.stringify(value ?? null)));
 
-	#miss<T>(fallback: T): T {
-		this.failed = true;
-		return fallback;
-	}
-	text(key: string): string {
-		const value = this.data[key];
-		return typeof value === "string" ? value : this.#miss("");
-	}
-	count(key: string): number {
-		const value = this.data[key];
-		return typeof value === "number" ? value : this.#miss(0);
-	}
-	json(key: string): Json {
-		const value = this.data[key];
-		return value === undefined ? this.#miss(null) : value;
-	}
-	counts(key: string): number[] {
-		const value = this.data[key];
-		if (value === undefined || !isArray(value)) return this.#miss([]);
-		return value.map((entry) => (typeof entry === "number" ? entry : this.#miss(0)));
-	}
-	texts(key: string): string[] {
-		const value = this.data[key];
-		if (value === undefined || !isArray(value)) return this.#miss([]);
-		return value.map((entry) => (typeof entry === "string" ? entry : this.#miss("")));
-	}
-	object(key: string): JsonObject {
-		const value = this.data[key];
-		return value !== undefined && isObject(value) ? value : this.#miss({});
-	}
-	objectOr(key: string, fallback: JsonObject): JsonObject {
-		return this.data[key] === undefined ? fallback : this.object(key);
-	}
-	flag(key: string): boolean | undefined {
-		const value = this.data[key];
-		if (value === undefined || typeof value === "boolean") return value;
-		return this.#miss(undefined);
-	}
+const typesSchema = z.object({
+	inputs: z.array(z.object({ name: z.string(), optional: z.boolean(), schema: z.record(z.string(), jsonSchema) })),
+	result: z.record(z.string(), jsonSchema),
+});
+
+const callSchema = z.union([
+	z.object({
+		kind: z.literal("agent"),
+		role: z.string(),
+		task: z.string(),
+		model: z.string().nullable(),
+		prepare: z.string().nullable(),
+		inputs: z.array(jsonSchema),
+		types: typesSchema.nullable(),
+	}),
+	z.object({ kind: z.literal("sh"), command: z.string() }),
+]);
+
+const knownSchema = z.union([
+	z.object({ kind: z.literal("value"), value: jsonSchema }),
+	z.object({ kind: z.literal("error"), error: z.string() }),
+]);
+
+const passSchema = z.union([
+	z.object({ kind: z.literal("waiting"), wanted: z.array(z.object({ key: z.string(), call: callSchema })) }),
+	z.object({ kind: z.literal("done"), value: jsonSchema }),
+	z.object({ kind: z.literal("threw"), error: z.string(), keys: z.array(z.string()) }),
+]);
+
+export const passOf = (value: unknown): Pass => passSchema.parse(value);
+
+const entrySchema = z.union([
+	z.object({ kind: z.literal("begun"), goal: jsonSchema }),
+	z.object({ kind: z.literal("called"), n: z.number(), key: z.string(), call: callSchema }),
+	z.object({ kind: z.literal("spawned"), n: z.number(), session: z.string() }),
+	z.object({ kind: z.literal("settled"), n: z.number(), known: knownSchema }),
+	z.object({ kind: z.literal("stopped"), reason: z.string() }),
+	z.object({ kind: z.literal("continued") }),
+	z.object({ kind: z.literal("threw"), error: z.string(), keys: z.array(z.string()) }),
+	z.object({ kind: z.literal("done"), value: jsonSchema }),
+]);
+
+export type Entry =
+	| { readonly kind: "begun"; readonly goal: Json }
+	| { readonly kind: "called"; readonly n: number; readonly key: string; readonly call: Call }
+	| { readonly kind: "spawned"; readonly n: number; readonly session: string }
+	| { readonly kind: "settled"; readonly n: number; readonly known: Known }
+	| { readonly kind: "stopped"; readonly reason: string }
+	| { readonly kind: "continued" }
+	| { readonly kind: "threw"; readonly error: string; readonly keys: readonly string[] }
+	| { readonly kind: "done"; readonly value: Json };
+
+export type Row = {
+	readonly n: number;
+	readonly key: string;
+	readonly call: Call;
+	readonly session: string | undefined;
+	readonly known: Known | undefined;
+};
+
+export type Phase =
+	| { readonly kind: "running" }
+	| { readonly kind: "stopped"; readonly reason: string }
+	| { readonly kind: "threw"; readonly error: string; readonly keys: readonly string[] }
+	| { readonly kind: "done"; readonly value: Json };
+
+export type State = {
+	readonly goal: Json;
+	readonly rows: ReadonlyMap<string, Row>;
+	readonly calls: number;
+	readonly phase: Phase;
+};
+
+const EMPTY: State = { goal: null, rows: new Map(), calls: 0, phase: { kind: "running" } };
+
+const rowAt = (state: State, n: number): Row | undefined => [...state.rows.values()].find((row) => row.n === n);
+
+function withRow(state: State, row: Row): State {
+	return { ...state, rows: new Map(state.rows).set(row.key, row) };
 }
 
-function outcomeOf(data: JsonObject): Outcome | undefined {
-	const fields = new Fields(data);
-	let outcome: Outcome;
-	switch (data.kind) {
-		case "done":
-			outcome = { kind: "done", value: fields.json("value"), handoff: fields.json("handoff") };
-			break;
-		case "raise":
-			outcome = { kind: "raise", type: fields.text("type"), detail: fields.text("detail"), handoff: fields.json("handoff") };
-			break;
-		case "split": {
-			const parts = fields.json("parts");
-			if (!isArray(parts)) return undefined;
-			outcome = { kind: "split", parts, handoff: fields.json("handoff") };
-			break;
-		}
-		case "rejected":
-			outcome = { kind: "rejected", output: fields.text("output") };
-			break;
-		case "failed":
-			outcome = { kind: "failed", name: fields.text("name"), reason: fields.text("reason") };
-			break;
-		case "cancelled":
-			outcome = { kind: "cancelled" };
-			break;
-		default:
-			return undefined;
-	}
-	return fields.failed ? undefined : outcome;
+function retried(state: State): State {
+	if (state.phase.kind !== "threw") return state;
+	const { keys } = state.phase;
+	const again = (row: Row): boolean => row.known?.kind === "error" && (keys.length === 0 || keys.includes(row.key));
+	return { ...state, rows: new Map([...state.rows].filter(([, row]) => !again(row))) };
 }
 
-function continuationOf(data: JsonObject): Continuation | undefined {
-	const fields = new Fields(data);
-	let continuation: Continuation;
-	switch (data.kind) {
-		case "answer":
-			continuation = { kind: "answer", answer: fields.json("answer"), previous: fields.json("previous") };
-			break;
-		case "check":
-			continuation = {
-				kind: "check",
-				check: fields.text("check"),
-				output: fields.text("output"),
-				snapshot: fields.objectOr("snapshot", {}),
-				previous: fields.json("previous"),
+export function reduce(state: State, entry: Entry): State {
+	switch (entry.kind) {
+		case "begun":
+			return { ...EMPTY, goal: entry.goal };
+		case "called":
+			return {
+				...withRow(state, { n: entry.n, key: entry.key, call: entry.call, session: undefined, known: undefined }),
+				calls: Math.max(state.calls, entry.n),
 			};
-			break;
-		case "part":
-			continuation = { kind: "part", part: fields.count("part"), of: fields.count("of") };
-			break;
-		default:
-			return undefined;
-	}
-	return fields.failed ? undefined : continuation;
-}
-
-export function actionOf(data: Json): Action | undefined {
-	if (!isObject(data)) return undefined;
-	const fields = new Fields(data);
-	let action: Action;
-	switch (data.kind) {
-		case "defined":
-			action = { kind: "defined", boxes: fields.object("boxes"), noEscape: fields.flag("noEscape") };
-			break;
-		case "supplied":
-			action = { kind: "supplied", name: fields.text("name"), value: fields.json("value") };
-			break;
-		case "observed": {
-			const agents: Record<string, string | null> = {};
-			for (const [name, mark] of Object.entries(fields.object("agents"))) {
-				if (mark !== null && typeof mark !== "string") return undefined;
-				agents[name] = mark;
-			}
-			action = { kind: "observed", agents };
-			break;
+		case "spawned": {
+			const row = rowAt(state, entry.n);
+			return row === undefined ? state : withRow(state, { ...row, session: entry.session });
 		}
-		case "retracted":
-			action = { kind: "retracted", keys: fields.texts("keys") };
-			break;
-		case "kept":
-			action = { kind: "kept", keys: fields.texts("keys") };
-			break;
-		case "retried":
-			action = { kind: "retried", keys: fields.texts("keys") };
-			break;
-		case "answered":
-			action = { kind: "answered", key: fields.text("key"), value: fields.json("value") };
-			break;
-		case "started":
-			action = { kind: "started" };
-			break;
-		case "resumed":
-			action = { kind: "resumed" };
-			break;
-		case "halted":
-			action = { kind: "halted", reason: fields.text("reason") };
-			break;
-		case "idled":
-			action = { kind: "idled" };
-			break;
-		case "fired": {
-			const raw = fields.json("continuation");
-			const continuation = raw === null ? null : isObject(raw) ? continuationOf(raw) : undefined;
-			if (continuation === undefined) return undefined;
-			action = {
-				kind: "fired",
-				key: fields.text("key"),
-				box: fields.text("box"),
-				attempt: fields.count("attempt"),
-				continuation,
-				inputs: fields.objectOr("inputs", {}),
-			};
-			break;
-		}
-		case "spawned":
-			action = { kind: "spawned", key: fields.text("key"), attempt: fields.count("attempt"), session: fields.text("session") };
-			break;
 		case "settled": {
-			const outcome = outcomeOf(fields.object("outcome"));
-			if (!outcome) return undefined;
-			action = { kind: "settled", key: fields.text("key"), attempt: fields.count("attempt"), outcome };
-			break;
+			const row = rowAt(state, entry.n);
+			return row === undefined ? state : withRow(state, { ...row, known: entry.known });
 		}
-		case "told": {
-			const letter = new Fields(fields.object("letter"));
-			action = {
-				kind: "told",
-				keys: fields.texts("keys"),
-				letter: { id: letter.count("id"), note: letter.text("note"), value: letter.json("value") },
-			};
-			if (letter.failed) return undefined;
-			break;
+		case "stopped":
+			return { ...state, phase: { kind: "stopped", reason: entry.reason } };
+		case "continued":
+			return { ...retried(state), phase: { kind: "running" } };
+		case "threw":
+			return { ...state, phase: { kind: "threw", error: entry.error, keys: entry.keys } };
+		case "done":
+			return { ...state, phase: { kind: "done", value: entry.value } };
+		default: {
+			const unreachable: never = entry;
+			return unreachable;
 		}
-		case "delivered":
-			action = { kind: "delivered", key: fields.text("key"), session: fields.text("session"), ids: fields.counts("ids") };
-			break;
-		default:
-			return undefined;
 	}
-	return fields.failed ? undefined : action;
 }
 
-export function readLog(file: string): Action[] {
-	if (!fs.existsSync(file)) return [];
-	const lines = fs
-		.readFileSync(file, "utf8")
-		.split("\n")
-		.filter((line) => line.length > 0);
-	const actions: Action[] = [];
-	for (const [index, line] of lines.entries()) {
-		const data = parseJson(line);
-		if (!data.ok) {
-			if (index === lines.length - 1) break;
-			throw new Error(`${file}: line ${index + 1} is not JSON`);
-		}
-		const action = actionOf(data.value);
-		if (!action) throw new Error(`${file}: line ${index + 1} is not a flow action`);
-		actions.push(action);
+export const resultsOf = (state: State): Record<string, Known> =>
+	Object.fromEntries([...state.rows.values()].flatMap((row) => (row.known === undefined ? [] : [[row.key, row.known]])));
+
+export class Journal {
+	#state: State;
+	readonly dir: string;
+
+	private constructor(dir: string, state: State) {
+		this.dir = dir;
+		this.#state = state;
 	}
-	return actions;
+
+	static begin(dir: string, source: string, goal: Json): Journal {
+		fs.mkdirSync(dir, { recursive: true });
+		const journal = new Journal(dir, EMPTY);
+		journal.replaceSource(source);
+		journal.add({ kind: "begun", goal });
+		return journal;
+	}
+
+	static open(dir: string): Journal {
+		const file = path.join(dir, "log.jsonl");
+		const lines = fs.readFileSync(file, "utf8").split("\n");
+		const cut = lines.pop();
+		if (cut !== "") fs.writeFileSync(file, lines.map((line) => `${line}\n`).join(""));
+		let state = EMPTY;
+		for (const line of lines) state = reduce(state, entrySchema.parse(JSON.parse(line)));
+		return new Journal(dir, state);
+	}
+
+	get state(): State {
+		return this.#state;
+	}
+
+	get logFile(): string {
+		return path.join(this.dir, "log.jsonl");
+	}
+
+	get source(): string {
+		return fs.readFileSync(path.join(this.dir, "flow.ts"), "utf8");
+	}
+
+	replaceSource(source: string): void {
+		fs.writeFileSync(path.join(this.dir, "flow.ts"), source);
+	}
+
+	add(entry: Entry): void {
+		fs.appendFileSync(this.logFile, `${JSON.stringify(entry)}\n`);
+		this.#state = reduce(this.#state, entry);
+	}
 }
 
-export function appendLog(file: string, entry: Action): void {
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+const RUN_DIR = /^flow-(\d+)$/;
+
+const runsIn = (artifactsDir: string): number[] =>
+	fs.existsSync(artifactsDir)
+		? fs
+				.readdirSync(artifactsDir)
+				.flatMap((name) => {
+					const n = RUN_DIR.exec(name)?.[1];
+					return n !== undefined && fs.existsSync(path.join(artifactsDir, name, "log.jsonl")) ? [Number(n)] : [];
+				})
+				.sort((a, b) => a - b)
+		: [];
+
+export function latestRun(artifactsDir: string): string | undefined {
+	const last = runsIn(artifactsDir).at(-1);
+	return last === undefined ? undefined : path.join(artifactsDir, `flow-${last}`);
 }
+
+export const newRun = (artifactsDir: string): string => path.join(artifactsDir, `flow-${(runsIn(artifactsDir).at(-1) ?? 0) + 1}`);

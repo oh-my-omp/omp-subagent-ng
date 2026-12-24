@@ -1,15 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
-import type { AgentProgress, AgentToolResult, ExtensionAPI, SingleResult, TaskToolDetails } from "@oh-my-pi/pi-coding-agent";
+import type { AgentProgress, AgentToolResult, SingleResult, TaskToolDetails } from "@oh-my-pi/pi-coding-agent";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { resolveChildren, setNativeRenderingForTest, type UiKind, type UiNode } from "@oh-my-pi/pi-tui";
-import type { Json } from "../extensions/flow/defs.ts";
-import { claimSplit, decide, type Flow, flowAgents, type Live } from "../extensions/flow/index.ts";
+import { flowAgents } from "../extensions/flow/index.ts";
+import { Journal } from "../extensions/flow/journal.ts";
+import type { Call } from "../extensions/flow/kernel.ts";
 import { flowLabel, renderFlowCall, renderFlowResult } from "../extensions/flow/render.ts";
-import type { SplitAnswer } from "../extensions/flow/split.ts";
-import { renderSplitRequest, type SplitDecider, type SplitUi, splitRequestSchema } from "../extensions/flow/split-request.ts";
-import { definitionKey, modelKey } from "../extensions/flow/state.ts";
-import { Store } from "../extensions/flow/store.ts";
 import { forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "../extensions/fork-task/render.ts";
 import { LANGUAGE_ENV } from "../omomp-shared/i18n.ts";
 
@@ -188,36 +188,28 @@ describe("fork_task card", () => {
 	});
 });
 
-const OUT: Json = { type: "object" };
+const scratch = mkdtempSync(join(tmpdir(), "flow-card-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-function openFlow(): { readonly flow: Flow; readonly fire: () => string[] } {
-	const store = new Store([], () => {});
-	store.observe({ [definitionKey("task:low")]: "low-1", [modelKey("task:low")]: "cheap" });
-	store.submit({
-		kind: "define",
-		boxes: { work: { agent: "task:low", brief: "Do {{slice}}", in: { slice: "input.slices[]" }, out: OUT, splits: 1, isolated: true } },
-	});
-	store.submit({ kind: "supply", name: "slices", value: ["a", "b"] });
-	store.submit({ kind: "run" });
-	const flow: Flow = {
-		id: "/sessions/main.jsonl",
-		store,
-		dir: "/sessions/main",
-		running: new Map(),
-		live: new Map(),
-		kick: () => {},
-		driving: false,
-	};
-	return { flow, fire: () => store.advance().map((firing) => `${firing.key}@${firing.attempt}`) };
+const worker: Call = { kind: "agent", role: "flow:worker", task: "Build it.", model: "task:low", prepare: null, inputs: [], types: null };
+
+function openFlow(name: string): Journal {
+	const journal = Journal.begin(join(scratch, name), "", null);
+	journal.add({ kind: "called", n: 1, key: "a", call: worker });
+	journal.add({ kind: "spawned", n: 1, session: "Flow1_worker" });
+	journal.add({ kind: "called", n: 2, key: "b", call: worker });
+	journal.add({ kind: "spawned", n: 2, session: "Flow2_worker" });
+	journal.add({ kind: "settled", n: 2, known: { kind: "value", value: "built" } });
+	journal.add({ kind: "called", n: 3, key: "c", call: worker });
+	journal.add({ kind: "spawned", n: 3, session: "Flow3_worker" });
+	journal.add({ kind: "settled", n: 3, known: { kind: "error", error: "which parser?" } });
+	journal.add({ kind: "called", n: 4, key: "d", call: { kind: "sh", command: "bun test" } });
+	return journal;
 }
 
 describe("flow card", () => {
-	test("its details list the flow's sessions, live from their task jobs or settled from the item, and the body draws them as agents", async () => {
-		const { flow, fire } = openFlow();
-		expect(fire()).toEqual(["work#0@1", "work#1@1"]);
-		flow.store.spawned("work#0", 1, "Flowwork_0_s1");
-		flow.store.spawned("work#1", 1, "Flowwork_1_s1");
-		flow.store.settle("work#1", 1, { kind: "done", value: { n: 1 }, handoff: { did: "b" } });
+	test("its details list the subagents of a flow, live from their task jobs or settled from the log, and the body draws them", async () => {
+		const journal = openFlow("running");
 		const manager = new AsyncJobManager({});
 		const release = Promise.withResolvers<void>();
 		const reported = Promise.withResolvers<void>();
@@ -225,7 +217,7 @@ describe("flow card", () => {
 			projectAgentsDir: null,
 			results: [],
 			totalDurationMs: 0,
-			progress: [progress({ id: "Flowwork_0_s1", status: "running", resolvedModel: "pool/worker" })],
+			progress: [progress({ id: "Flow1_worker", status: "running", resolvedModel: "pool/worker" })],
 		};
 		manager.register(
 			"task",
@@ -236,171 +228,56 @@ describe("flow card", () => {
 				await release.promise;
 				return "done";
 			},
-			{ id: "Flowwork_0_s1", agentId: "Flowwork_0_s1" },
+			{ id: "Flow1_worker", agentId: "Flow1_worker" },
 		);
 		await reported.promise;
-		const agents = flowAgents(flow, (session) => manager.getJob(session));
+		const agents = flowAgents(journal, (session) => manager.getJob(session));
 		release.resolve();
 		expect(agents).toMatchObject([
-			{ id: "Flowwork_0_s1", task: "work#0", status: "running", model: "pool/worker", tools: 4 },
-			{ id: "Flowwork_1_s1", task: "work#1", status: "done" },
+			{ id: "Flow1_worker", task: "#1 flow:worker", status: "running", model: "pool/worker", tools: 4 },
+			{ id: "Flow2_worker", task: "#2 flow:worker", status: "done" },
+			{ id: "Flow3_worker", task: "#3 flow:worker", status: "failed" },
 		]);
+		expect(agents).toHaveLength(3);
 		expect(agents[0]?.assignment).toBeUndefined();
 
 		setNativeRenderingForTest(true);
 		const body = renderFlowResult(result({ accepted: true, mode: "running", agents }), { expanded: false, isPartial: false });
 		expect(ofKind(body, "agent").map((node) => [node.props().name, node.props().task, node.props().status])).toEqual([
-			["Flowwork_0_s1", "work#0", "running"],
-			["Flowwork_1_s1", "work#1", "done"],
+			["Flow1_worker", "#1 flow:worker", "running"],
+			["Flow2_worker", "#2 flow:worker", "done"],
+			["Flow3_worker", "#3 flow:worker", "failed"],
+		]);
+	});
+
+	test("after a stop, a subagent whose call has no result is shown as aborted", () => {
+		const journal = openFlow("stopped");
+		journal.add({ kind: "stopped", reason: "stopped on request" });
+		expect(flowAgents(journal, () => undefined).map(({ id, status }) => [id, status])).toEqual([
+			["Flow1_worker", "aborted"],
+			["Flow2_worker", "done"],
+			["Flow3_worker", "failed"],
 		]);
 	});
 
 	test("a running session counts on only while the result is partial; the final result draws no timer", () => {
-		const agents = [{ id: "Flowwork_0_s1", status: "running", durationMs: 3000 }];
+		const agents = [{ id: "Flow1_worker", status: "running", durationMs: 3000 }];
 		const final = renderFlowResult(result({ accepted: true, mode: "running", agents }), { expanded: false, isPartial: false });
 		expect(ofKind(final, "agent")[0]?.props().stats).not.toHaveProperty("age");
 		const partial = renderFlowResult(result({ accepted: true, mode: "running", agents }), { expanded: false, isPartial: true });
 		expect(ofKind(partial, "agent")[0]?.props().stats).toMatchObject({ age: 3000 });
 	});
-	test("a refused call lists the refusals; the terminal head row leads with the op", () => {
-		const body = renderFlowResult(result({ accepted: false, refusals: ["no split request of `w` is waiting"] }, true), {
+
+	test("a refused call lists the refusals; the terminal head row leads with the op and the file", () => {
+		const body = renderFlowResult(result({ accepted: false, refusals: ["no flow is running in this session"] }, true), {
 			expanded: false,
 			isPartial: false,
 		});
 		expect(ofKind(body, "text").map((node) => node.props().spans?.[0]?.s)).toEqual(["error strong", "error"]);
-		const head = renderFlowCall({ op: "agree", keys: ["work#0"] });
+		const head = renderFlowCall({ op: "start", path: "flows/build.ts", goal: "build it" });
 		expect(ofKind(head, "text").map((node) => node.props().spans)).toEqual([
 			[{ t: flowLabel(), s: "accent strong" }],
-			[{ t: "agree work#0", s: "muted" }],
+			[{ t: "start flows/build.ts", s: "muted" }],
 		]);
-	});
-});
-
-type Sent = Parameters<ExtensionAPI["sendMessage"]>;
-type Payload = Exclude<Sent[0], string>;
-
-function payloadOf(sent: readonly Sent[]): Payload {
-	const message = sent[0]?.[0];
-	if (message === undefined || typeof message === "string") throw new Error("no structured message sent");
-	return message;
-}
-
-function asking(flow: Flow, session: string, key: string): { readonly answers: SplitAnswer[]; readonly sent: Sent[] } {
-	const box = flow.store.state.boxes.work;
-	if (box?.kind !== "agent") throw new Error("work is an agent box");
-	const live: Live = { key, attempt: 1, box, allowed: { raises: [], reject: false, split: true }, split: { kind: "none" } };
-	flow.live.set(session, live);
-	const answers: SplitAnswer[] = [];
-	const sent: Sent[] = [];
-	const claimed = claimSplit(
-		(...message) => sent.push(message),
-		flow,
-		{ id: "ask-1", session, parts: ['{"slice": "a1"}', '"a2"'], details: "two\tfiles" },
-		(answer) => answers.push(answer),
-	);
-	expect(claimed).toBe(true);
-	return { answers, sent };
-}
-
-function deciderFor(flow: Flow, ui: SplitUi): SplitDecider {
-	return {
-		decide: (request, verdict) => request.flow === flow.id && decide(flow, request.key, verdict).ok,
-		ui: () => ui,
-		warn: (error) => {
-			throw error;
-		},
-	};
-}
-
-function recordingUi(reply: string | undefined): { readonly ui: SplitUi; readonly notes: string[]; readonly asked: string[] } {
-	const notes: string[] = [];
-	const asked: string[] = [];
-	return {
-		notes,
-		asked,
-		ui: {
-			input: async (title) => {
-				asked.push(title);
-				return reply;
-			},
-			notify: (message, type) => {
-				notes.push(`${type ?? "info"}: ${message}`);
-			},
-		},
-	};
-}
-
-async function click(message: Payload, decider: SplitDecider, act: "agree" | "disagree"): Promise<void> {
-	const [buttons] = ofKind(renderSplitRequest(message, decider), "buttons");
-	if (!buttons?.handlers.onAction) throw new Error("the split request has no answer buttons");
-	await buttons.handlers.onAction(act, { type: "action", key: "answer", act, mods: [] });
-}
-
-describe("flow-split request", () => {
-	test("it is delivered as an aside that triggers a turn, with details naming the flow, item, session and parts", () => {
-		const { flow } = openFlow();
-		const { sent, answers } = asking(flow, "Flowwork_0_s1", "work#0");
-		expect(answers).toEqual([{ kind: "waiting" }]);
-		const message = payloadOf(sent);
-		expect(sent[0]?.[1]).toEqual({ deliverAs: "aside", triggerTurn: true });
-		expect(message.display).toBe(true);
-		expect(message.customType).toBe("flow-split");
-		expect(splitRequestSchema.parse(message.details)).toEqual({
-			flow: "/sessions/main.jsonl",
-			key: "work#0",
-			session: "Flowwork_0_s1",
-			details: "two\tfiles",
-			parts: ['{"slice":"a1"}', '"a2"'],
-		});
-	});
-
-	test("the renderer lists the parts and offers agree and disagree buttons", () => {
-		const { flow } = openFlow();
-		const { sent } = asking(flow, "Flowwork_0_s1", "work#0");
-		const tree = renderSplitRequest(payloadOf(sent), deciderFor(flow, recordingUi(undefined).ui));
-		expect(ofKind(tree, "section")).toHaveLength(1);
-		expect(ofKind(tree, "item").map((node) => node.props().label)).toEqual(['{"slice":"a1"}', '"a2"']);
-		expect(ofKind(tree, "button").map((node) => [node.props().text, node.props().actions?.click])).toEqual([
-			["Agree", "agree"],
-			["Disagree", "disagree"],
-		]);
-		const texts = ofKind(tree, "text").map((node) => node.props().text ?? "");
-		expect(texts).toHaveLength(1);
-		expect(texts[0]).not.toContain("\t");
-		expect(texts[0]?.split(/\s+/)).toEqual(["two", "files"]);
-	});
-
-	test("agree approves the split through decide; a second answer is refused and shown as a notify", async () => {
-		const { flow } = openFlow();
-		const { sent, answers } = asking(flow, "Flowwork_0_s1", "work#0");
-		const message = payloadOf(sent);
-		const { ui, notes } = recordingUi(undefined);
-		const decider = deciderFor(flow, ui);
-		await click(message, decider, "agree");
-		expect(answers).toEqual([{ kind: "waiting" }, { kind: "agreed" }]);
-		expect(flow.live.get("Flowwork_0_s1")?.split.kind).toBe("approved");
-		expect(notes).toEqual([]);
-		await click(message, decider, "agree");
-		expect(answers).toHaveLength(2);
-		expect(notes).toHaveLength(1);
-		expect(notes[0]?.startsWith("warning: ")).toBe(true);
-		expect(notes[0]).toContain("work#0");
-		expect(decide(flow, "work#0", { kind: "agree" }).ok).toBe(false);
-	});
-
-	test("disagree asks for a reason and continues the session with it; cancelling the input answers nothing", async () => {
-		const { flow } = openFlow();
-		const { sent, answers } = asking(flow, "Flowwork_0_s1", "work#0");
-		const message = payloadOf(sent);
-		const cancelled = recordingUi(undefined);
-		await click(message, deciderFor(flow, cancelled.ui), "disagree");
-		expect(cancelled.asked).toHaveLength(1);
-		expect(answers).toEqual([{ kind: "waiting" }]);
-		expect(flow.live.get("Flowwork_0_s1")?.split.kind).toBe("asked");
-		const reasoned = recordingUi("  one piece per file  ");
-		await click(message, deciderFor(flow, reasoned.ui), "disagree");
-		expect(answers).toEqual([{ kind: "waiting" }, { kind: "disagreed", reason: "one piece per file" }]);
-		expect(flow.live.get("Flowwork_0_s1")?.split.kind).toBe("none");
-		expect(reasoned.notes).toEqual([]);
 	});
 });

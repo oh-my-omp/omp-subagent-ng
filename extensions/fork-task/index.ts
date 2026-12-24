@@ -26,7 +26,7 @@ import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { type IsolationCandidate, isolationAvailable, refuseSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
-import { applyOverlay, type ForkWorkspace, resolveForkWorkspace, runPrepare, workingDirectory } from "../_shared/workspace.ts";
+import { type ForkWorkspace, resolveForkWorkspace, workingDirectory } from "../_shared/workspace.ts";
 import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, type ContextLoad, captureReplica, observeRequests } from "./replica.ts";
@@ -61,7 +61,6 @@ type ForkTaskRuntime = {
 	readonly cloned: WeakMap<AgentSession, Clone>;
 	readonly deltas: DeltaStream;
 	readonly diffs: DeltaStream;
-	readonly started: Set<string>;
 	readonly dispatchJudge: DispatchJudge;
 };
 
@@ -144,29 +143,6 @@ async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEve
 	const clone = rt.cloned.get(session);
 	if (clone) return rt.deltas.atPrompt(ctx, yieldDelta(clone.ownYield));
 	const file = ctx.sessionManager.getSessionFile();
-	if (ctx.agent.kind === "sub" && file && !rt.started.has(file)) {
-		rt.started.add(file);
-		const cwd = ctx.sessionManager.getCwd();
-		const failure = await applyOverlay(file, cwd).then(
-			(overlay) => (overlay.kind === "failed" ? overlay.message : undefined),
-			(error: unknown) => errorText(error),
-		);
-		if (failure !== undefined) {
-			const reason = `the changes of the earlier session did not apply to this workspace: ${failure}`;
-			rt.pi.logger.warn(`fork_task: ${reason}`);
-			refuseModelCalls(session, reason);
-			return;
-		}
-		const prepared = await runPrepare(file, cwd).catch((error: unknown): { readonly kind: "failed"; readonly message: string } => ({
-			kind: "failed",
-			message: errorText(error),
-		}));
-		if (prepared.kind === "failed") {
-			rt.pi.logger.warn(`fork_task: ${prepared.message}`);
-			refuseModelCalls(session, prepared.message);
-			return;
-		}
-	}
 	try {
 		observeRequests(session, rt.warn);
 		const replica = file ? await readReplicaFile(replicaFilePath(file)) : undefined;
@@ -209,7 +185,6 @@ async function discardAll(rt: ForkTaskRuntime, entries: readonly PendingFork[]):
 async function sessionShutdown(rt: ForkTaskRuntime, _event: SessionShutdownEvent, ctx: ExtensionContext): Promise<void> {
 	const parentFile = ctx.sessionManager.getSessionFile();
 	if (!parentFile) return;
-	rt.started.delete(parentFile);
 	const artifactsDir = sessionArtifactsDir(parentFile);
 	await discardAll(
 		rt,
@@ -508,7 +483,6 @@ export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): v
 		cloned: new WeakMap(),
 		deltas: createDeltaStream("omp-subagent-ng/fork-task"),
 		diffs: createDeltaStream("omp-subagent-ng/fork-diff"),
-		started: new Set(),
 		dispatchJudge: createDispatchJudge({
 			log: extensionLogger(pi),
 			logPrefix: "omp-subagent-ng fork_task",
