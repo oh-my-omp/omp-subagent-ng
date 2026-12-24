@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-24
+
 ### Changed
 
 - `task:readonly` can use `bash` to look things up (`git log`, `gh pr view`, `jq`, …) and still shares the checkout; its prompt keeps it from editing files, triggering builds and waiting, the way omp's own `reviewer` works
