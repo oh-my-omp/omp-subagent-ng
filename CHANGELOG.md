@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
 ### Breaking Changes
 
 - `flow` runs a flow file instead of box definitions: TypeScript that defines `function flow(goal)`, where `agent(role, task, options)` runs a subagent, `sh(command)` runs a command and `map` runs its elements at the same time. Its ops are `start` (with `path` or `code`, and an optional `goal`), `continue`, `stop` and `status`; every other op is gone. Rewrite existing box definitions as a flow file; a flow started with an earlier version cannot be continued
