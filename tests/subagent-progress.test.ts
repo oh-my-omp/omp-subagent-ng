@@ -232,6 +232,7 @@ function progressSession(
 		setWorkPoolYieldItems: unexpected,
 		dispose: unexpected,
 		reloadContext: unexpected,
+		renderTranscript: unexpected,
 		activeToolExecutionUpdates: () => [],
 		runEphemeralTurn: async () => {
 			const replyText = reply();

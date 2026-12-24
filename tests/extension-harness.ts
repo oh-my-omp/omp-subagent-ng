@@ -168,6 +168,9 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 		get reloadContext() {
 			return take("reloadContext");
 		},
+		get renderTranscript() {
+			return take("renderTranscript");
+		},
 		get setWorkPoolYieldItems() {
 			return take("setWorkPoolYieldItems");
 		},
