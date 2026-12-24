@@ -73,10 +73,8 @@ function each<T>(values: readonly unknown[], guard: (value: unknown) => value is
 const requestSchema = z.object({
 	model: z.object({ provider: z.string(), id: z.string() }),
 	context: z.object({
-		systemPrompt: z.array(z.string()).optional(),
 		messages: z.array(z.unknown()),
 		tools: z.array(z.unknown()).optional(),
-		inactiveTools: z.array(z.unknown()).optional(),
 	}),
 	options: z.object({
 		reasoning: z.string().optional(),
@@ -95,10 +93,8 @@ function parseRequest(value: unknown): RequestSnapshot {
 	return {
 		model,
 		context: {
-			systemPrompt: context.systemPrompt,
 			messages: each(context.messages, isMessage, "messages"),
 			tools: context.tools && each(context.tools, isTool, "tools"),
-			...(context.inactiveTools !== undefined ? { inactiveTools: each(context.inactiveTools, isTool, "inactiveTools") } : {}),
 		},
 		options: {
 			...options,
@@ -118,12 +114,8 @@ const replaySchema = z.union([
 	z.object({ kind: z.literal("own") }),
 ]);
 
-const contextFilesSchema = z.array(z.object({ path: z.string(), text: z.string() }));
-
 const portableSchema = z.object({
 	request: z.unknown(),
-	systemPrompt: z.array(z.string()),
-	contextFiles: contextFilesSchema,
 	cwd: z.string(),
 	sourceModel: z.string(),
 	sourceAgent: z.string().optional(),
@@ -145,8 +137,6 @@ const loadSchema = z.union([
 const portableSourceSchema = z.object({
 	request: z.unknown(),
 	response: z.number().optional(),
-	systemPrompt: z.array(z.string()),
-	contextFiles: contextFilesSchema,
 	thinkingLevel: z.string().optional(),
 	load: loadSchema,
 	cwd: z.string(),

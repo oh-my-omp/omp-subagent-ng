@@ -126,7 +126,7 @@ export type HostSessionOptions = {
 };
 
 const PROVIDER = "fork-trace";
-const MODEL_ID = "fork-trace-model";
+const MODEL_ID = "claude-haiku-5-5";
 
 function sseEvent(event: string | undefined, data: unknown): string {
 	return `${event === undefined ? "" : `event: ${event}\n`}data: ${JSON.stringify(data)}\n\n`;
@@ -629,7 +629,6 @@ export async function forkHost(
 			transformContext,
 			...(transformProviderContext ? { transformProviderContext } : {}),
 			onPayload: (payload, payloadModel, signal) => runner.emitBeforeProviderRequest(payload, payloadModel, signal),
-			onResponse: (response, responseModel, signal) => runner.emitAfterProviderResponse(response, responseModel, signal),
 			streamFn: sideStreamFn,
 		});
 		agent.replaceMessages(sessionManager.buildSessionContext({ model }).messages);
@@ -640,6 +639,7 @@ export async function forkHost(
 			modelRegistry,
 			asyncJobManager: new AsyncJobManager({}),
 			extensionRunner: runner,
+			onResponse: (response, responseModel, signal) => runner.emitAfterProviderResponse(response, responseModel, signal),
 			toolRegistry: registry,
 			transformContext,
 			...(transformProviderContext ? { transformProviderContext } : {}),

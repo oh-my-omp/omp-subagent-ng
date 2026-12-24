@@ -1,5 +1,6 @@
 import * as os from "node:os";
 import type { AgentDefinition, AgentSession } from "@oh-my-pi/pi-coding-agent";
+import { resolveAgentModelPatterns, resolveModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { cfgTaskAgentModelOverrides, cfgTaskDisabledAgents } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
@@ -10,11 +11,22 @@ type RoleResolution =
 			readonly kind: "role";
 			readonly block: string;
 			readonly model: string | string[] | undefined;
+			readonly modelId: string | undefined;
 			readonly output: AgentDefinition["output"];
 	  }
 	| { readonly kind: "error"; readonly message: string };
 
 export type RoleResolver = (agent: string | undefined) => Promise<RoleResolution>;
+
+function resolvedModelId(parent: AgentSession, model: string | string[] | undefined): string | undefined {
+	const active = parent.model;
+	const patterns = resolveAgentModelPatterns({
+		agentModel: model,
+		settings: parent.settings,
+		activeModelPattern: active && `${active.provider}/${active.id}`,
+	});
+	return resolveModelOverride(patterns, parent.modelRegistry, parent.settings).model?.id;
+}
 
 export function roleResolver(parent: AgentSession): RoleResolver {
 	let definitions: Promise<AgentDefinition[]> | undefined;
@@ -31,11 +43,12 @@ export function roleResolver(parent: AgentSession): RoleResolver {
 		]);
 		const definition = getAgent(await definitions, agent);
 		if (!definition) return { kind: "error", message: `no agent definition named \`${agent}\`.` };
-		const override = cfgTaskAgentModelOverrides.get(parent.settings)[agent];
+		const model = cfgTaskAgentModelOverrides.get(parent.settings)[agent] ?? definition.model;
 		return {
 			kind: "role",
 			block: `<role agent="${agent}">\n${definition.systemPrompt.trim()}\n</role>`,
-			model: override ?? definition.model,
+			model,
+			modelId: resolvedModelId(parent, model),
 			output: definition.output,
 		};
 	};

@@ -20,12 +20,15 @@
 
 - The `flow:` agents yield their result as the type the flow file declares, and yield `error` with the full question or reason when they cannot finish
 - The hand-back condition of a swarm orchestrator is satisfied by a command run with `sh` in a `flow` of its own that exited 0 on the checkout as it stands
+- `fork_task` refuses an item whose child could not hand in its result: the source's tool list does not declare `yield` and the child's model is not known to call undeclared tools. Such work goes to `task`
 - Where the `flow` tool is active, an `eval` cell refused for `agent()` or `workpool()` is pointed to `help://flow/file`
 - `skill://omp-subagent-ng` shows complete flow files
 
 ### Fixed
 
 - The `prepare` command of a flow's subagent also runs when the `fork_task` extension is disabled
+- A `fork_task` child keeps the system prompt and tool list its source was sent with when omp-config is installed too, after a compaction and after a resume, and one short reminder says how its own session differs. Before, the reminder could retell the child a whole system prompt
+- State a plugin restores after a compaction now also arrives when the compaction comes in the middle of a turn, and after a prompt that was interrupted before it was sent
 
 ### Removed
 

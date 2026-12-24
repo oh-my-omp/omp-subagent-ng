@@ -98,11 +98,9 @@ describe("role-guard extension", () => {
 		const baseReplica = (sourceAgent: string): Replica => ({
 			request: {
 				model: { provider: "p", id: "m" },
-				context: { systemPrompt: ["sys"], messages: [] },
+				context: { messages: [] },
 				options: {},
 			},
-			systemPrompt: ["sys"],
-			contextFiles: [],
 			cwd: root,
 			sourceModel: "p/m",
 			sourceAgent,

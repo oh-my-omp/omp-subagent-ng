@@ -47,6 +47,7 @@ export const forkNotice = (source: ForkSource, parentCwd: string, workspace: For
 			? "- The parent keeps working concurrently."
 			: `- The parent and \`${source.id}\` may keep working concurrently.`,
 		...workspaceNotice(source, parentCwd, workspace),
+		'- Deliver your result with the `yield` tool, which is registered in this session even when the tool list does not declare it. Emit it as a function call of its own, exactly like a call to `read` or `bash`: name `yield`, arguments `{"data": <your result>}`, or `{"error": "<why>"}` when you cannot finish. Only that call ends your run; through `eval` (`tool.yield`) it is rejected.',
 		"</system-notice>",
 	].join("\n");
 };

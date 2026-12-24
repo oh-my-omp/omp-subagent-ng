@@ -2,13 +2,6 @@
 	"covers": [
 		{
 			"file": "extensions/fork-task/replica.ts",
-			"rule": "system-prompt",
-			"reason": "restores the source request's frozen system prompt before every model call, so the fork child shares the source's cached prefix",
-			"sharedSuite": "test/harness-exempt-e2e.test.ts",
-			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
-		},
-		{
-			"file": "extensions/fork-task/replica.ts",
 			"rule": "wire-request",
 			"reason": "observes the session's live wire request bytes without mutating them so fork_task can replicate the parent's cached prefix",
 			"sharedSuite": "test/harness-exempt-e2e.test.ts",
@@ -24,7 +17,7 @@
 		{
 			"file": "extensions/fork-task/replica.ts",
 			"rule": "wire-request",
-			"reason": "replays the source request's frozen wire prefix, tool declarations, and cache options so the fork child hits the parent's prompt cache",
+			"reason": "replays the source request's messages and cache options so the fork child hits the parent's prompt cache",
 			"sharedSuite": "test/harness-exempt-e2e.test.ts",
 			"case": "omp-subagent-more fork-task: the fork child keeps the parent's system prompt byte for byte across its turns"
 		},

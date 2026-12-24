@@ -17,20 +17,14 @@ afterEach(async () => {
 const REQUEST: Replica["request"] = {
 	model: { provider: "p", id: "m" },
 	context: {
-		systemPrompt: ["sys"],
 		messages: [{ role: "user", content: "hi", timestamp: 1 }],
 		tools: [{ name: "read", description: "Read a file", parameters: { type: "object" } }],
-		inactiveTools: [{ name: "goal", description: "Goal mode", parameters: { type: "object" } }],
 	},
 	options: { disableReasoning: false, serviceTier: "priority", cacheRetention: "long" },
 };
 
-const CONTEXT_FILES = [{ path: "/w/AGENTS.md", text: "<file>rules</file>" }];
-
 const replica = (replay: Replica["replay"]): Replica => ({
 	request: REQUEST,
-	systemPrompt: ["sys"],
-	contextFiles: CONTEXT_FILES,
 	cwd: "/w",
 	sourceModel: "p/m:high",
 	replay,
@@ -44,8 +38,6 @@ describe("replica copies", () => {
 		const copy = await readReplicaFile(file);
 		expect(copy).toEqual({
 			request: REQUEST,
-			systemPrompt: ["sys"],
-			contextFiles: CONTEXT_FILES,
 			cwd: "/w",
 			sourceModel: "p/m:high",
 			replay: { kind: "prefix", response: undefined, notice: { entryId: "n1", timestamp: 7 } },
@@ -80,8 +72,6 @@ describe("replica copies", () => {
 		await expect(readReplicaFile(file)).rejects.toThrow("messages is malformed");
 		await write({ ...REQUEST, context: { ...REQUEST.context, tools: [{ name: "read" }] } });
 		await expect(readReplicaFile(file)).rejects.toThrow("tools is malformed");
-		await write({ ...REQUEST, context: { ...REQUEST.context, inactiveTools: [{ name: "goal" }] } });
-		await expect(readReplicaFile(file)).rejects.toThrow("inactiveTools is malformed");
 		await write({ ...REQUEST, options: { serviceTier: "turbo" } });
 		await expect(readReplicaFile(file)).rejects.toThrow("serviceTier is malformed");
 		await write({ ...REQUEST, options: { reasoning: "turbo" } });
@@ -100,8 +90,6 @@ describe("parsePortableSource", () => {
 	const source = {
 		request: REQUEST,
 		response: 5,
-		systemPrompt: ["sys"],
-		contextFiles: CONTEXT_FILES,
 		load: { kind: "measured", tokens: 120, compactAt: 200 },
 		cwd: "/w",
 	};

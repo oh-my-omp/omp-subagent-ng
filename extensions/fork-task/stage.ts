@@ -5,6 +5,7 @@ import { type AgentSession, createAgentSession, type ExtensionContext } from "@o
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { USER_TODO_EDIT_CUSTOM_TYPE } from "@oh-my-pi/pi-coding-agent/tools/todo";
+import { holdsSentHead } from "../../omomp-shared/request-head.ts";
 import { hasErrorCode } from "../_shared/errors.ts";
 import type { ForkWorkspace } from "../_shared/workspace.ts";
 import { forkNotice } from "./notice.ts";
@@ -75,6 +76,14 @@ function assertParkedResponse(source: ForkSource, manager: SessionManager): void
 	}
 }
 
+function assertSentHead(source: ForkSource, manager: SessionManager): void {
+	if (holdsSentHead(manager)) return;
+	const owner = source.kind === "caller" ? "this session" : `agent \`${source.id}\``;
+	throw new Error(
+		`${owner}'s transcript holds no record of the system prompt and tools its requests were sent with; retry the fork after its next model response.`,
+	);
+}
+
 async function removeStagingDir(stagingDir: string): Promise<void> {
 	await fs.rm(stagingDir, { recursive: true, force: true });
 	await fs.rmdir(path.dirname(stagingDir)).catch((error: unknown) => {
@@ -100,6 +109,7 @@ export async function prepareForkBaseline(parent: AgentSession, artifactsDir: st
 		let rawLeafId: string | null;
 		try {
 			assertParkedResponse(source, manager);
+			assertSentHead(source, manager);
 			usedIds = new Set(manager.getEntries().map((entry) => entry.id));
 			rawLeafId = manager.getLeafId();
 		} finally {
@@ -170,6 +180,7 @@ export async function stageFork(
 		let notice: ForkNotice;
 		try {
 			assertParkedResponse(source, manager);
+			assertSentHead(source, manager);
 			manager.appendCustomEntry(USER_TODO_EDIT_CUSTOM_TYPE, { phases: [] });
 			const timestamp = Date.now();
 			const entryId = manager.appendMessage({
