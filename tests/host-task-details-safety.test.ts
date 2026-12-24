@@ -172,15 +172,17 @@ describe("shipped agent roster contracts", () => {
 	});
 
 	test("mentor, discuss partners and task:readonly enforce their read-only tool lists", () => {
-		const readOnly: readonly string[] = ["read", "grep", "glob", "find", "ast_grep", "lsp", "web_search"];
+		const readOnly: readonly string[] = ["read", "grep", "glob", "find", "ast_grep", "bash", "lsp", "web_search"];
 		for (const file of ["mentor-default.md", "discuss-steady.md", "discuss-divergent.md", "task-readonly.md"]) {
 			const fm = readFrontmatter(file);
 			expect(fm.strictTools).toBe(true);
 			const tools = Array.isArray(fm.tools) ? fm.tools : String(fm.tools ?? "").split(",");
 			for (const tool of tools) expect(readOnly.includes(String(tool).trim())).toBe(true);
+			if (file !== "task-readonly.md") expect(tools.map((tool) => String(tool).trim())).not.toContain("bash");
 			expect(fm.spawns).toBeUndefined();
 		}
-		expect(readFrontmatter("task-readonly.md").tools).toBe("read, grep, glob, find, ast_grep, lsp, web_search");
+		expect(readFrontmatter("task-readonly.md").tools).toBe("read, grep, glob, find, ast_grep, bash, lsp, web_search");
+		expect(readFrontmatter("task-readonly.md").readOnly).toBe(true);
 	});
 
 	test("task:low and task:mid retain mentor spawns, completionJudge, and splitCheck", () => {

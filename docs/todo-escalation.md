@@ -229,17 +229,15 @@ todo 仍是直接调用的工具。需要把读列表、查记录和更新条目
 
 **现状**：`task:readonly` 187 个会话，时长中位数 12.1 分钟，P90 27.7 分钟。没有调用过 `wait`，也没有用过 `sleep`，行为符合定位。
 
-**问题（5 个）**
+**问题（3 个）**
 
-1. **bash 看得见却用不了。** 工具列表里有 bash，147 次调用全部失败。
-2. **交付常出错。** 275 次 `yield` 失败 80 次。抽查最常见的几种，都是结果不符合 schema，多数把对象写成了 JSON 字符串。
-3. **“只读”有两套标准。** `task:readonly`、`mentor:default`、`discuss:*` 由程序拦截；`reviewer`、`flow:scout`、`flow:guardian`、`flow:adjudicator` 只有标记和提示词，bash 仍可写入。
-4. **搜索过久没有上报。** 单个会话最多调用 202 次工具，父代理无从得知。
-5. **工具范围没有排除等待。** `reviewer` 能拿到 `wait`。
+1. **交付常出错。** 275 次 `yield` 失败 80 次。抽查最常见的几种，都是结果不符合 schema，多数把对象写成了 JSON 字符串。
+2. **搜索过久没有上报。** 单个会话最多调用 202 次工具，父代理无从得知。
+3. **工具范围没有排除等待。** `reviewer` 能拿到 `wait`。
 
 **同类角色**：`mentor:default`、`discuss:*` 和 `ssot:reviewer` 一并设计。其中 `ssot:reviewer` 有 70 个会话，花费至少 315 美元，是这一类里花费最高的。
 
-**方向**：允许 bash，但只放行读取类命令，拦截 `sleep`、监视循环和后台任务。
+**设计**：和 omp 自带的 `reviewer` 一致，只读由工具范围和提示词保证，不分析 bash 命令。`task:readonly` 有 bash，用来查看；`strictTools` 让它拿不到编辑、等待和派发工具；`readOnly: true` 让它可以共用工作区。
 
 ### 8.2 orchestrator
 

@@ -4,6 +4,7 @@
 
 ### Changed
 
+- `task:readonly` can use `bash` to look things up (`git log`, `gh pr view`, `jq`, …) and still shares the checkout; its prompt keeps it from editing files, triggering builds and waiting, the way omp's own `reviewer` works
 - An agent that can write files is always dispatched into its own worktree: `task`, `fork_task` and flow boxes refuse it in the shared checkout, also when it is the only writer, when `isolated: false` or `workspace: "shared"` is given, and when the call is repeated. Read-only agents still share the checkout, and so do writers where isolation is not available (`task.isolation.enabled` off, plan mode, outside a git repository)
 - `fork_task` without `workspace` runs in its own worktree wherever isolation is available, with or without `agent`
 - `flow.presets.loop` agents are `isolated` by default, and `flow:verifier` declares `readOnly: true`, so it keeps running in the shared checkout

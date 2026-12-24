@@ -166,7 +166,7 @@ frontmatter 键，所以加这个键是安全的。与第 14 条相同，只有 
 `capabilities` 之外的）。与第 14 条相同，只有 YAML 布尔 `true` 算数。仓库自带的
 `task-readonly`、`mentor-default`、`discuss-steady`、`discuss-divergent` 声明了它。
 隔离闸门拒绝把读者以外的 agent 派到共享工作区。以下角色算作读者：工具全是只读工具的、
-声明 `readOnly: true` 的（`reviewer.md`，以及 `flow-worker` 以外的 `flow-*` 角色，它们
+声明 `readOnly: true` 的（`reviewer.md`、`task-readonly.md`，以及 `flow-worker` 以外的 `flow-*` 角色，它们
 保留 `bash`），以及声明 `strictTools: true` 且只有只读工具与 `lsp` 的。`fork_task` 会在
 副本上记录来源 agent 名称（`sourceAgent`），因此 `fork:self` 子代继承来源 agent 的
 `strictTools: true` 约束，闸门也按来源 agent 的角色判定分叉。

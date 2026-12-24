@@ -41,14 +41,14 @@ describe("strict tool allowlist", () => {
 	});
 
 	test("a read-only role keeps its declared tools and yield, and lsp only for read actions", () => {
-		const declared = ["read", "grep", "glob", "find", "ast_grep", "lsp", "web_search"];
+		const declared = ["read", "grep", "glob", "find", "ast_grep", "bash", "lsp", "web_search"];
 		for (const tool of [...declared.filter((name) => name !== "lsp"), "yield"]) {
 			expect(strictToolRefusal("task:readonly", declared, tool, {})).toBeUndefined();
 		}
 		expect(strictToolRefusal("task:readonly", declared, "lsp", { action: "references", file: "a.ts" })).toBeUndefined();
 		expect(strictToolRefusal("task:readonly", declared, "lsp", { action: "rename", new_name: "b" })).toContain("only to read");
 		expect(strictToolRefusal("task:readonly", declared, "lsp", { action: "code_actions", apply: true })).toContain("only to read");
-		for (const tool of ["bash", "eval", "edit", "write", "delete", "task"]) {
+		for (const tool of ["eval", "edit", "write", "delete", "task", "wait"]) {
 			expect(strictToolRefusal("task:readonly", declared, tool, {})).toContain("may call only");
 		}
 	});
