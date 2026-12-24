@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `flow` runs a flow file instead of box definitions: TypeScript that defines `function flow(goal)`, where `agent(role, task, options)` runs a subagent, `sh(command)` runs a command and `map` runs its elements at the same time. Its ops are `start` (with `path` or `code`, and an optional `goal`), `continue`, `stop` and `status`; every other op is gone. Rewrite existing box definitions as a flow file; a flow started with an earlier version cannot be continued
+- An object passed to a flow or its subagents, or returned by one, needs a `type` statement in the flow file, which becomes its JSON Schema; this takes the place of `out`. A result type that may be `null`, or has a field `error` or is a `Record` at its top, is refused
+- An agent call in a flow returns its result or `{ error }`, and `sh` throws when the command exits non-zero. Retries, limits and rulings on open questions are written as ordinary code in the flow file
+- `flow` needs the session's `eval` tool, whose JavaScript kernel runs the flow file
+- With `task.isolation.apply` off, a flow no longer runs an agent that needs its own worktree: the call returns `{ error }`
+
+### Added
+
+- `continue` accepts an edited flow file: finished calls that stay the same keep their results, and only new and changed calls run
+- `omp --restore` lets a flow that was running go on at once; after `omp --resume` it is stopped and names the calls that were cut off
+- `help://flow/file`, `help://flow/agents` and `help://flow/running` help topics
+
+### Changed
+
+- The `flow:` agents yield their result as the type the flow file declares, and yield `error` with the full question or reason when they cannot finish
+- The hand-back condition of a swarm orchestrator is satisfied by a command run with `sh` in a `flow` of its own that exited 0 on the checkout as it stands
+- Where the `flow` tool is active, an `eval` cell refused for `agent()` or `workpool()` is pointed to `help://flow/file`
+- `skill://omp-subagent-ng` shows complete flow files
+
+### Fixed
+
+- The `prepare` command of a flow's subagent also runs when the `fork_task` extension is disabled
+
+### Removed
+
+- Box definitions of `flow` and everything that belonged to them: `checks`, `raises`, `handle`, `bound`, `splits` with the `flow_split` tool, notes files, `noEscape`, and the ops `define`, `supply`, `run`, `execute`, `value`, `retract`, `keep`, `retry`, `answer`, `tell`, `agree` and `disagree`
+- The eval helpers `flow.js` and `flow.py` with `flow.presets.swarm`, `flow.presets.loop` and `flow.merge`
+- The `help://flow/incremental`, `help://flow/boxes`, `help://flow/lifecycle`, `help://flow/eval` and `help://flow_split/outcome` help topics
+
 ## [0.11.0] - 2026-12-24
 
 ### Breaking Changes

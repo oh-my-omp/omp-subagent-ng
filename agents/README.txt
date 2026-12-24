@@ -68,12 +68,13 @@ Observed: a `task:free` child at the cap had no `task` tool in its tool list.
 5. Every child must deliver through `yield`; with only `yield`, prose is lost
 ------------------------------------------------------------------------------
 `task.structured` is `true`, so every task child has the `yield` tool and
-must finish through it: the `yield` payload is the result its parent receives. Every
-definition here except `reviewer.md` declares the same `output` schema,
-`{ report: string }`; `reviewer.md` keeps the bundled verdict schema. Without one a
-structured run accepts any object and each child picks its own shape. Without
-structured mode a child gets no `yield` tool at all, so do not turn the setting off
-while these definitions require `yield`.
+must finish through it: the `yield` payload is the result its parent receives. The
+definitions here declare the `output` schema `{ report: string }`, with three exceptions:
+`reviewer.md` keeps the bundled verdict schema, `swarm-orchestrator.md` declares `result`,
+`evidence` and `open`, and the `flow-*` definitions declare none, since each call in a flow
+file passes the schema of its own result. Without a schema a structured run accepts any
+object and each child picks its own shape. Without structured mode a child gets no `yield`
+tool at all, so do not turn the setting off while these definitions require `yield`.
 
 `mentor-default.md` declares `tools: []`, so `yield` is its only tool. Observed failure
 chain when it answered in prose instead:

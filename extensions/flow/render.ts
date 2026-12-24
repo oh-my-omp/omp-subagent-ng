@@ -4,7 +4,7 @@ import { type JSXNode, nativeRendering } from "@oh-my-pi/pi-tui";
 import { tr } from "../../omomp-shared/i18n.ts";
 import { type AgentRow, agentNode, agentRowSchema, column, headRow, node, oneLine } from "../_shared/agent-nodes.ts";
 
-const modeSchema = z.enum(["idle", "running", "stopped"]);
+const modeSchema = z.enum(["idle", "running", "stopped", "threw", "done"]);
 
 export const flowDetailsSchema = z.union([
 	z.object({ accepted: z.literal(true), mode: modeSchema.optional(), agents: z.array(agentRowSchema).optional() }),
@@ -15,9 +15,7 @@ export type FlowDetails = z.infer<typeof flowDetailsSchema>;
 
 const argsSchema = z.object({
 	op: z.string().optional(),
-	keys: z.array(z.string()).optional(),
-	name: z.string().optional(),
-	reason: z.string().optional(),
+	path: z.string().optional(),
 });
 
 export function flowLabel(): string {
@@ -27,8 +25,8 @@ export function flowLabel(): string {
 function argsSummary(args: unknown): string {
 	const parsed = argsSchema.safeParse(args);
 	if (!parsed.success) return "";
-	const { op, keys, name, reason } = parsed.data;
-	return [op, ...(keys ?? []), name, reason]
+	const { op, path } = parsed.data;
+	return [op, path]
 		.flatMap((part) => (part === undefined ? [] : [oneLine(part)]))
 		.filter((part) => part !== "")
 		.join(" ");

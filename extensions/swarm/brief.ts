@@ -112,7 +112,7 @@ export function assignmentGated(assignment: string): boolean {
 }
 
 const HAND_BACK_BODY =
-	"Your final `yield` is refused until a `flow` command box has exited 0 on the checkout exactly as it stands at that `yield`. Run the Verification above as a command box after the last change has landed in the checkout; any later change, by a child, a hand-back or the command itself, voids that pass and needs a new run. When the verification cannot run here at all, end with `yield` `error` naming the blocker and the command that failed.";
+	"Your final `yield` is refused until a command run with `sh` in a `flow` has exited 0 on the checkout exactly as it stands at that `yield`. Run the Verification above that way after the last change has landed in the checkout; any later change, by a child, a hand-back or the command itself, voids that pass and needs a new run. For a new run, `start` a flow: `continue` does not run a command that passed again, it returns the stored result. When the verification cannot run here at all, end with `yield` `error` naming the blocker and the command that failed.";
 
 export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): string {
 	const sections = [

@@ -1,7 +1,7 @@
 {
 	"name": "omp-subagent-ng",
 	"version": "0.11.0",
-	"description": "fork_task, the flow orchestration primitives, the swarm orchestrator, the subagent roster and its dispatch gates for Oh My Pi",
+	"description": "fork_task, the flow tool, the swarm orchestrator, the subagent roster and its dispatch gates for Oh My Pi",
 	"type": "module",
 	"repository": {
 		"type": "git",
@@ -57,6 +57,9 @@
 		"format": "biome check --write .",
 		"test": "bun test"
 	},
+	"dependencies": {
+		"@babel/parser": "latest"
+	},
 	"peerDependencies": {
 		"@oh-my-pi/omptype": "*",
 		"@oh-my-pi/pi-agent-core": "*",
@@ -68,6 +71,7 @@
 		"@oh-my-pi/pi-utils": "*"
 	},
 	"devDependencies": {
+		"@babel/types": "latest",
 		"@biomejs/biome": "latest",
 		"@oh-my-pi/omptype": "latest",
 		"@oh-my-pi/pi-agent-core": "latest",

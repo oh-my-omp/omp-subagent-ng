@@ -2,7 +2,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { Shell } from "@oh-my-pi/pi-natives";
-import { errorText } from "./errors.ts";
 import { readOptional, sessionArtifactsDir } from "./session-files.ts";
 
 export type WorkingDirectory = { readonly path: string; readonly repoRoot: string | undefined };
@@ -25,10 +24,6 @@ export function resolveForkWorkspace(requested: WorkspaceRequest | undefined, is
 	}
 }
 
-export function overlayFilePath(childFile: string): string {
-	return path.join(sessionArtifactsDir(childFile), "fork-task.overlay.patch");
-}
-
 export async function workingDirectory(cwd: string): Promise<WorkingDirectory> {
 	try {
 		return { path: cwd, repoRoot: await getRepoRoot(cwd) };
@@ -37,46 +32,8 @@ export async function workingDirectory(cwd: string): Promise<WorkingDirectory> {
 	}
 }
 
-type GitApply = { readonly kind: "ok" } | { readonly kind: "failed"; readonly message: string };
-
-export async function gitApply(root: string, patch: string, check: boolean): Promise<GitApply> {
-	const child = Bun.spawn(["git", "-C", root, "apply", ...(check ? ["--check"] : []), "-"], {
-		stdin: Buffer.from(patch),
-		stdout: "ignore",
-		stderr: "pipe",
-	});
-	const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-	return code === 0 ? { kind: "ok" } : { kind: "failed", message: stderr.trim() || `git apply exited with ${code}` };
-}
-
-export type OverlayResult =
-	| { readonly kind: "none" }
-	| { readonly kind: "applied" }
-	| { readonly kind: "failed"; readonly message: string };
-
-export async function applyOverlay(childFile: string, cwd: string): Promise<OverlayResult> {
-	const file = overlayFilePath(childFile);
-	const patch = await readOptional(file);
-	if (patch === undefined) return { kind: "none" };
-	await fs.rm(file, { force: true });
-	let root: string;
-	try {
-		root = await getRepoRoot(cwd);
-	} catch (error) {
-		return { kind: "failed", message: errorText(error) };
-	}
-	const applied = await gitApply(root, patch, false);
-	return applied.kind === "ok" ? { kind: "applied" } : { kind: "failed", message: applied.message };
-}
-
-export async function writeOverlay(childFile: string, patch: string): Promise<void> {
-	const file = overlayFilePath(childFile);
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, patch);
-}
-
 function prepareFilePath(childFile: string): string {
-	return path.join(sessionArtifactsDir(childFile), "fork-task.prepare");
+	return path.join(sessionArtifactsDir(childFile), "flow.prepare");
 }
 
 export async function writePrepare(childFile: string, command: string): Promise<void> {

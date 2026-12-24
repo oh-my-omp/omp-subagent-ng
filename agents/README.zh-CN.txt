@@ -62,10 +62,12 @@ agent 仍可派发，它的提示词要求每次调用都写明 `agent`；`task-
 5. 每个子代都必须用 `yield` 交付；只剩 `yield` 时，纯文本会丢
 ------------------------------------------------------------
 `task.structured` 为 `true`，所以每个 task 子代都有 `yield` 工具，并且必须用它
-结束：`yield` 的载荷就是父会话收到的结果。这里除 `reviewer.md` 外每个定义都声明同一个
-`output` schema `{ report: string }`；`reviewer.md` 保留内置的裁决 schema。不声明时
-结构化运行接受任意对象，每个子代自己决定形状。非结构化运行的子代根本没有 `yield` 工具，
-所以在这些定义仍要求 `yield` 时，不要关掉这个设置。
+结束：`yield` 的载荷就是父会话收到的结果。这里的定义声明 `output` schema
+`{ report: string }`，例外有三个：`reviewer.md` 保留内置的裁决 schema，
+`swarm-orchestrator.md` 声明 `result`、`evidence`、`open`，`flow-*` 定义不声明，因为 flow
+文件里的每次调用都会传入自己结果的 schema。没有 schema 时结构化运行接受任意对象，每个子代
+自己决定形状。非结构化运行的子代根本没有 `yield` 工具，所以在这些定义仍要求 `yield` 时，不要
+关掉这个设置。
 
 `mentor-default.md` 声明 `tools: []`，所以 `yield` 是它唯一的工具。它改用纯文本回答时观察到的
 失败链：

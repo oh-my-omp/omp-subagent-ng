@@ -139,13 +139,13 @@ const CHECKS: readonly Check[] = [
 			"A topic is one subject: one question to answer, one outcome to deliver, one area to investigate. The number of files, documents, steps, or edits does not matter: one change applied across many files, or several documents written about the same subject, is still one topic.",
 			"It covers several topics when it asks one worker to handle distinct subjects that do not depend on each other, for example a broad investigation sweeping several separate areas or questions, or unrelated features, bugs, or commands put into one assignment.",
 			"Not several topics: steps toward one outcome; one change together with a check scoped to that change; several questions about the same subject; one subject spread over many files.",
-			"Several topics also when it pairs a code change with running the repository's whole build, lint or test suite: that verification is an assignment of its own, run once by one verifier or `flow` `command` gate after every worker finished.",
+			"Several topics also when it pairs a code change with running the repository's whole build, lint or test suite: that verification is an assignment of its own, run once by one verifier, or with `sh` in a `flow`, after every worker finished.",
 			"For this question the shared context is background only. Judge the assignment text.",
 			"`true` if the assignment covers more than one topic, `false` otherwise.",
 		].join("\n"),
 		memory: "pass-repeats",
 		reason: (labels) =>
-			`你没有好好规划任务：${labels} 把多个主题塞给了一个 agent，按主题拆成多个 item 后重新派发；全仓构建、lint 或测试套件也算单独的主题，交给一个 verifier 或 flow 的 command 门禁在所有 worker 结束后统一跑一次。确认是单一主题的项可以原样重新派发，第二次直接放行。`,
+			`你没有好好规划任务：${labels} 把多个主题塞给了一个 agent，按主题拆成多个 item 后重新派发；全仓构建、lint 或测试套件也算单独的主题，等所有 worker 结束后，由一个 verifier 或 flow 里的一条 sh 命令统一跑一次。确认是单一主题的项可以原样重新派发，第二次直接放行。`,
 	},
 	{
 		id: "report-limit",
@@ -204,7 +204,7 @@ export function lowTierRuntimeE2e(items: readonly DispatchItem[]): readonly stri
 }
 
 export const lowTierE2eReason = (labels: readonly string[]): string =>
-	`task:low 不承担真实运行时验收：${labels.join("、")} 要求在 PTY、沙箱、浏览器或真实 omp 会话里执行端到端验证。把这些 item 改派给 task:mid，或把验收放进 flow 的 command 门禁；task:low 只做代码改动和只读分析，只在路径或背景里提到 e2e、PTY 的项不受影响。`;
+	`task:low 不承担真实运行时验收：${labels.join("、")} 要求在 PTY、沙箱、浏览器或真实 omp 会话里执行端到端验证。把这些 item 改派给 task:mid，或在 flow 里用 sh 运行验收命令；task:low 只做代码改动和只读分析，只在路径或背景里提到 e2e、PTY 的项不受影响。`;
 
 export const renderSystemPrompt = (checks: readonly Pick<Check, "id" | "question">[]): string =>
 	[

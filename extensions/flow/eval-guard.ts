@@ -20,7 +20,7 @@ type Language = z.infer<typeof cellSchema>["language"];
 
 const REFUSED: readonly Refused[] = ["agent", "workpool"];
 
-type Topic = "help://flow/eval" | "help://subagent_swarm/brief";
+type Topic = "help://flow/file" | "help://subagent_swarm/brief";
 
 export type Delegator = "flow" | typeof SWARM_TOOL | "none";
 
@@ -250,7 +250,7 @@ const listed = (names: readonly Refused[]): string => {
 
 export function refusal(names: readonly Refused[], delegator: Delegator): string {
 	const lead = `This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted`;
-	if (delegator === "flow") return [`${lead}; start them through the flow tool instead:`, "help://flow/eval"].join("\n");
+	if (delegator === "flow") return [`${lead}; start them through the flow tool instead:`, "help://flow/file"].join("\n");
 	const { sentence, topics } = FLOWLESS[delegator];
 	return [`${lead}. ${sentence}`, ...topics].join("\n");
 }
@@ -276,7 +276,7 @@ function resolveContext(ctx: ExtensionContext): ResolveContext {
 	};
 }
 
-async function scriptPath(target: LoadTarget, ctx: ExtensionContext): Promise<string | null> {
+export async function scriptPath(target: LoadTarget, ctx: ExtensionContext): Promise<string | null> {
 	switch (target.kind) {
 		case "cell": {
 			const router = InternalUrlRouter.instance();
