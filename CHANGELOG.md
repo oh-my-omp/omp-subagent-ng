@@ -2,10 +2,6 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- After the OMP process ended while a flow ran, the next session of a cut-off `isolated` item starts with the changes the earlier one had made; it used to start over without a word
-
 ## [0.10.3] - 2026-12-24
 
 ### Changed
