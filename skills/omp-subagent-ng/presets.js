@@ -113,6 +113,7 @@ export function loop(options, ...agents) {
 			agent: "flow:worker",
 			model: options.model,
 			out: OUT,
+			isolated: true,
 			bound: options.rounds,
 			...box,
 			in: { [as]: options.over, ...box.in },

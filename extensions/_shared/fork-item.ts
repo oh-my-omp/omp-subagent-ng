@@ -28,7 +28,7 @@ export const itemSchema = z.object({
 		.enum(["shared", "isolated_from_caller", "isolated_from_source"])
 		.optional()
 		.describe(
-			"Where the child runs: `shared` shares your checkout, `isolated_from_caller` creates a new worktree from your checkout, and `isolated_from_source` creates an isolated worktree seeded with `from`'s uncommitted isolated changes (needs a stopped `from` agent; fails before dispatch if ineligible — see `help://fork_task/limits`). Defaults to `shared` without `agent` and `isolated_from_caller` with `agent`; plan mode forces `shared`. Isolated children merge changes back on completion and cannot be resumed.",
+			"Where the child runs: `shared` shares your checkout, `isolated_from_caller` creates a new worktree from your checkout, and `isolated_from_source` creates an isolated worktree seeded with `from`'s uncommitted isolated changes (needs a stopped `from` agent; fails before dispatch if ineligible — see `help://fork_task/limits`). Defaults to `isolated_from_caller`, or to `shared` where the session cannot isolate; plan mode forces `shared`. A child that can write is refused `shared` wherever isolation is available. Isolated children merge changes back on completion and cannot be resumed.",
 		),
 	shake: z
 		.boolean()

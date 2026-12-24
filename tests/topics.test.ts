@@ -28,7 +28,7 @@ test("fork_task paramsSchema accepts object outputSchema and 3-state workspace e
 	expect(paramsSchema.safeParse({ context: "c", tasks: [{ task: "t", workspace: "caller" }] }).success).toBe(false);
 });
 
-test("resolveForkWorkspace defaults by role and lets plan mode force a shared child", () => {
+test("resolveForkWorkspace isolates by default where it can and lets plan mode force a shared child", () => {
 	expect(resolveForkWorkspace(undefined, false, false)).toEqual({ kind: "shared" });
 	expect(resolveForkWorkspace(undefined, true, false)).toEqual({ kind: "isolated" });
 	expect(resolveForkWorkspace("isolated_from_caller", false, false)).toEqual({ kind: "isolated" });

@@ -43,10 +43,10 @@ const rejected = (code: RejectionCode, detail: string): Rejected => ({ kind: "re
 
 export function resolveForkWorkspace(
 	requested: WorkspaceRequest | undefined,
-	hasRole: boolean,
+	isolatable: boolean,
 	planMode: boolean,
 ): WorkspacePlan | Rejected {
-	const chosen = requested ?? (hasRole ? "isolated_from_caller" : "shared");
+	const chosen = requested ?? (isolatable ? "isolated_from_caller" : "shared");
 	switch (chosen) {
 		case "shared":
 			return { kind: "shared" };

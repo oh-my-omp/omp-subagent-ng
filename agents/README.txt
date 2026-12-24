@@ -186,10 +186,10 @@ tool outside `tools` and `yield`, and every `lsp` action that is not a read
 (`diagnostics`, `definition`, `references`, `hover`, `symbols`, `type_definition`,
 `implementation`, `status`, `capabilities`). As in item 14, only the YAML boolean
 `true` counts. The shipped `task-readonly`, `mentor-default`, `discuss-steady` and
-`discuss-divergent` declare it. The shared-writer isolation gate counts a role as a
-reader when its tools are all read-only, when it declares `readOnly: true`
-(`reviewer.md`, which keeps `bash` for inspection), or when it declares
-`strictTools: true` with only read-only tools and `lsp`. `fork_task` records the
-source agent's name (`sourceAgent`) on the fork replica so `fork:self` children
-inherit both `strictTools: true` enforcement and the shared-writer isolation
-gate's read-only check from the source agent.
+`discuss-divergent` declare it. The isolation gate refuses to dispatch an agent into
+the shared checkout unless its role is a reader: its tools are all read-only, it
+declares `readOnly: true` (`reviewer.md` and the `flow-*` roles other than
+`flow-worker`, which keep `bash`), or it declares `strictTools: true` with only
+read-only tools and `lsp`. `fork_task` records the source agent's name
+(`sourceAgent`) on the fork replica so `fork:self` children inherit `strictTools: true`
+enforcement, and the gate judges a fork by its source agent's role.

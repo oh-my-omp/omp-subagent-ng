@@ -70,7 +70,7 @@ export const paramsSchema = z.object({
 		.array(text())
 		.optional()
 		.describe(
-			'Files or directories the work will change, relative to the working directory; only with `changes: "files"`. While the orchestrator runs they are leased to it: you and agents outside this swarm cannot edit them. Omit when the targets are not known yet.',
+			'Files or directories the work will change, relative to the working directory; only with `changes: "files"`. They tell this orchestrator its scope and let running orchestrators spot an overlap. Omit when the targets are not known yet.',
 		),
 	constraints: z
 		.array(text())
@@ -138,7 +138,7 @@ export function assignmentOf(brief: Brief, runtimeLines?: readonly string[]): st
 		...(handBackGated(brief) ? [section(HAND_BACK_TITLE, HAND_BACK_BODY)] : []),
 		...(brief.paths === undefined || brief.changes !== "files"
 			? []
-			: [section("Leased paths — only this swarm edits them while it runs", brief.paths.map((leased) => `- ${leased}`).join("\n"))]),
+			: [section("Paths the work changes", brief.paths.map((changed) => `- ${changed}`).join("\n"))]),
 		...(brief.constraints === undefined
 			? []
 			: [section("Constraints", brief.constraints.map((constraint) => `- ${constraint}`).join("\n"))]),

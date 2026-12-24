@@ -15,7 +15,6 @@ import {
 	type DispatchCall,
 	parseAnswer,
 } from "../extensions/_shared/dispatch-gates.ts";
-import { resetIsolationState } from "../extensions/_shared/isolation-gate.ts";
 import { registerForkTask } from "../extensions/fork-task/index.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension } from "./extension-harness.ts";
@@ -229,7 +228,6 @@ describe("fork_task dispatch rules", () => {
 			sessionManager,
 			getAsyncJobSnapshot: () => null,
 		});
-		resetIsolationState(ctx);
 		const call = (input: Parameters<typeof registered.execute>[1]) => registered.execute("call-1", input, undefined, undefined, ctx);
 
 		return { prompts, call };
@@ -260,7 +258,18 @@ describe("fork_task dispatch rules", () => {
 		expect(prompts).toHaveLength(0);
 	});
 
-	test("reminds once when two fork_task writers default to shared workspace", async () => {
+	test("refuses a single fork_task writer that asks for the shared workspace, every time", async () => {
+		const { call } = await setupForkTask([], { offersIsolation: true });
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const result = await call({ context: "repo", tasks: [{ name: "First", task: "edit file a", workspace: "shared" }] });
+			expect(result.isError).toBe(true);
+			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+			expect(text).toStartWith("Not dispatched: `First` can write files");
+			expect(text).toContain('`workspace: "isolated_from_caller"`');
+		}
+	});
+
+	test("does not refuse fork_task writers that leave workspace out", async () => {
 		const { call } = await setupForkTask([], { offersIsolation: true });
 		const result = await call({
 			context: "repo",
@@ -269,28 +278,11 @@ describe("fork_task dispatch rules", () => {
 				{ name: "Second", task: "edit file b" },
 			],
 		});
-		expect(result.isError).toBe(true);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).toContain("Not dispatched — a reminder, not a rule.");
-		expect(text).toContain('`workspace: "isolated_from_caller"`');
-		expect(text).toContain("`First`");
-		expect(text).toContain("`Second`");
+		expect(text).not.toContain("Not dispatched");
 	});
 
-	test("does not remind when workspace shared is explicitly requested", async () => {
-		const { call } = await setupForkTask([], { offersIsolation: true });
-		const result = await call({
-			context: "repo",
-			tasks: [
-				{ name: "First", task: "read file a", workspace: "shared" },
-				{ name: "Second", task: "read file b", workspace: "shared" },
-			],
-		});
-		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
-	});
-
-	test("does not remind when forking a read-only source agent with agent and workspace omitted", async () => {
+	test("lets forks of a read-only source agent share the workspace", async () => {
 		const { call } = await setupForkTask([], { offersIsolation: true });
 		const scoutFile = join(sessionsDir, "scout.jsonl");
 		writeFileSync(scoutFile, "");
@@ -306,12 +298,12 @@ describe("fork_task dispatch rules", () => {
 		const result = await call({
 			context: "repo",
 			tasks: [
-				{ name: "ReadA", from: "caller.Scout", task: "audit file a" },
-				{ name: "ReadB", from: "caller.Scout", task: "audit file b" },
+				{ name: "ReadA", from: "caller.Scout", task: "audit file a", workspace: "shared" },
+				{ name: "ReadB", from: "caller.Scout", task: "audit file b", workspace: "shared" },
 			],
 		});
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
+		expect(text).not.toContain("Not dispatched");
 	});
 
 	test("prefers persisted history.agent over id displayName when checking read-only fork sources", async () => {
@@ -331,12 +323,12 @@ describe("fork_task dispatch rules", () => {
 		const result = await call({
 			context: "repo",
 			tasks: [
-				{ name: "ReadParkedA", from: "caller.ScoutParked", task: "audit parked a" },
-				{ name: "ReadParkedB", from: "caller.ScoutParked", task: "audit parked b" },
+				{ name: "ReadParkedA", from: "caller.ScoutParked", task: "audit parked a", workspace: "shared" },
+				{ name: "ReadParkedB", from: "caller.ScoutParked", task: "audit parked b", workspace: "shared" },
 			],
 		});
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
+		expect(text).not.toContain("Not dispatched");
 	});
 
 	test("reports an unregistered `from` id instead of firing a spurious isolation-nudge", async () => {
@@ -351,6 +343,6 @@ describe("fork_task dispatch rules", () => {
 		expect(result.isError).toBe(true);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text).toContain("no agent `NonExistentChild` is registered");
-		expect(text).not.toContain("Not dispatched — a reminder, not a rule.");
+		expect(text).not.toContain("Not dispatched");
 	});
 });

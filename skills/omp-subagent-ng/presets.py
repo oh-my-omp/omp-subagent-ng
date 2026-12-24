@@ -183,6 +183,7 @@ def loop(options, *agents):
                 "agent": "flow:worker",
                 "model": options.get("model"),
                 "out": _out(),
+                "isolated": True,
                 "bound": options.get("rounds"),
                 **box,
                 "in": {alias: over, **_or(box.get("in"), {})},

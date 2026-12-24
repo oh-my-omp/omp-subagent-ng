@@ -23,7 +23,7 @@ import { createDispatchJudge, type DispatchAsk, type DispatchJudge, extensionLog
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
 import { replicaFilePath } from "../_shared/fork-replica.ts";
-import { checkSharedWriters, type IsolationCandidate, settleSharedWriters } from "../_shared/isolation-gate.ts";
+import { type IsolationCandidate, isolationAvailable, refuseSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import {
@@ -279,6 +279,7 @@ type Batch = {
 	readonly parentFile: string;
 	readonly artifactsDir: string;
 	readonly planMode: boolean;
+	readonly isolatable: boolean;
 	readonly context: string;
 	readonly resolveRole: RoleResolver;
 };
@@ -290,7 +291,7 @@ async function prepareItem(
 	item: ForkItem,
 	index: number,
 ): Promise<Prepared> {
-	const { parent, artifactsDir, planMode } = batch;
+	const { parent, artifactsDir, planMode, isolatable } = batch;
 	const source = await resolveSource(item.from, parent, batch.parentFile, batch.ctx.agent.name);
 	if (source.kind === "error") throw new Error(source.message);
 	const role = await batch.resolveRole(item.agent?.trim());
@@ -307,7 +308,7 @@ async function prepareItem(
 	if (claimsName(occupied, artifactsDir, name)) {
 		throw new Error(`a fork named \`${name}\` of this session is still being dispatched; give tasks[${index}] another \`name\`.`);
 	}
-	const plan = resolveForkWorkspace(item.workspace, role.kind === "role", planMode);
+	const plan = resolveForkWorkspace(item.workspace, isolatable, planMode);
 	const workspace = plan.kind === "rejected" ? plan : await placeWorkspace(plan, source, parent.sessionManager.getCwd());
 	if (workspace.kind === "rejected") return { kind: "refused", reason: rejection(workspace.code, workspace.detail) };
 	return {
@@ -369,25 +370,21 @@ type IsolationCandidatesResult =
 
 async function isolationCandidates(
 	items: readonly ForkItem[],
-	planMode: boolean,
+	isolatable: boolean,
 	callerAgent: string,
 	parentFile: string,
 ): Promise<IsolationCandidatesResult> {
 	const candidates: IsolationCandidate[] = [];
 	for (const [index, item] of items.entries()) {
 		const agent = item.agent?.trim();
-		const hasRole = agent !== undefined && agent !== "";
-		const plan = resolveForkWorkspace(item.workspace, hasRole, planMode);
+		const plan = resolveForkWorkspace(item.workspace, isolatable, false);
 		const label = item.name?.trim() || `${agent || "fork_task"} #${index + 1}`;
 		const resolved = await resolveSourceAgent(item.from, callerAgent, parentFile);
 		if (resolved.kind === "error") return resolved;
 		candidates.push({
-			index,
 			label,
-			prompt: item.task,
-			agent: resolved.agent ?? (hasRole ? agent : undefined),
+			agent: resolved.agent ?? agent,
 			isolated: plan.kind !== "shared",
-			explicitShared: item.workspace === "shared" || planMode,
 		});
 	}
 	return { kind: "ok", candidates };
@@ -407,13 +404,6 @@ async function executeForkTask(
 		isError: true,
 	});
 	const staged: PendingFork[] = [];
-	let trackedIsolation = false;
-	let settledIsolation = false;
-	const settleIsolation = (isError: boolean, details: unknown): void => {
-		if (!trackedIsolation || settledIsolation) return;
-		settledIsolation = true;
-		settleSharedWriters(ctx, toolCallId, isError, details);
-	};
 	try {
 		const params = paramsSchema.parse(rawParams);
 		const parent = callerSession(ctx);
@@ -440,21 +430,22 @@ async function executeForkTask(
 		});
 		if (blocked !== null) return fail(blocked);
 		const planMode = parent.getPlanModeState?.()?.enabled === true;
+		const cwd = parent.sessionManager.getCwd();
+		const isolatable = !planMode && (await isolationAvailable(rt.pi, cwd));
 		if (!planMode) {
-			const candidates = await isolationCandidates(params.tasks, planMode, ctx.agent.name, parentFile);
+			const candidates = await isolationCandidates(params.tasks, isolatable, ctx.agent.name, parentFile);
 			if (candidates.kind === "error") return fail(`fork_task: ${candidates.message}`);
-			const isolationReminder = await checkSharedWriters({
+			const refused = await refuseSharedWriters({
 				pi: rt.pi,
 				ctx,
-				toolCallId,
+				cwd,
 				surface: "fork_task",
 				candidates: candidates.candidates,
 			}).catch((error: unknown) => {
 				rt.pi.logger.warn("isolation-nudge skipped a fork_task call", { error: errorText(error) });
 				return null;
 			});
-			if (isolationReminder !== null) return fail(isolationReminder);
-			trackedIsolation = true;
+			if (refused !== null) return fail(refused);
 		}
 		const batch: Batch = {
 			ctx,
@@ -462,6 +453,7 @@ async function executeForkTask(
 			parentFile,
 			artifactsDir: sessionArtifactsDir(parentFile),
 			planMode,
+			isolatable,
 			context: params.context,
 			resolveRole: roleResolver(parent),
 		};
@@ -473,10 +465,7 @@ async function executeForkTask(
 			const claimed: Pick<PendingFork, "artifactsDir" | "name">[] = [];
 			for (const [index, item] of params.tasks.entries()) {
 				const prepared = await prepareItem(rt, batch, claimed, item, index);
-				if (prepared.kind === "refused") {
-					settleIsolation(true, undefined);
-					return fail(prepared.reason);
-				}
+				if (prepared.kind === "refused") return fail(prepared.reason);
 				claimed.push({ artifactsDir: batch.artifactsDir, name: prepared.prepared.name });
 				preparedItems.push(prepared.prepared);
 			}
@@ -509,7 +498,6 @@ async function executeForkTask(
 		}
 
 		const result = await taskTool.execute(toolCallId, { context: params.context, tasks }, signal, onUpdate);
-		settleIsolation(result.isError === true, result.details);
 
 		const parsed = progressSchema.safeParse(result.details);
 		const scheduled = new Set(parsed.success ? parsed.data.progress.map((p) => p.index) : []);
@@ -524,7 +512,6 @@ async function executeForkTask(
 		};
 	} catch (error) {
 		await discardAll(rt, staged);
-		settleIsolation(true, undefined);
 		if (signal?.aborted) throw error;
 		rt.pi.logger.warn("fork_task: executing the conversation fork failed", { error: errorText(error) });
 		return fail(`fork_task: ${errorText(error)}`);

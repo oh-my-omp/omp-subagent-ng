@@ -75,7 +75,7 @@ A command box runs one shell command per item, in POSIX syntax. Its result is th
 | \`splits\` | agent | How many levels deep one element may be split (see Splitting): \`1\` lets an item split, its parts not. Needs exactly one \`[]\` input and \`isolated: true\`: a part takes the place of one element, not of a pair. Absent: no session may split. |
 | \`checks\` | both | Name of an agent box, or a non-empty array of box names, whose results this box checks (see Checks). Repeats collapse. |
 | \`rejects\` | command | With \`checks\`: the exit codes that reject a checked result, \`[1]\` when absent. Name every code the check uses for a rejection, for example \`[1, 2]\` for \`tsc\`. An agent box has no \`rejects\`: it rejects through its yield. |
-| \`isolated\` | agent | \`true\`: each session runs in its own worktree, and a later session of the same item starts from the changes an earlier one left without handing them back. \`false\`: the sessions share your workspace on purpose, for boxes that only read or compute. Absent: the host's default for the agent. |
+| \`isolated\` | agent | \`true\`: each session runs in its own worktree, and a later session of the same item starts from the changes an earlier one left without handing them back. \`false\` or absent: the sessions share your workspace, which only a read-only agent may do; a box whose agent can write fails to spawn without \`true\` wherever isolation is available. |
 | \`prepare\` | agent | A command run in the session's workspace before its first turn, for what the session needs and no model should spend a turn on (\`bun install\`). \`{{name}}\` is replaced by the input's text as one quoted shell word. When it fails, the session does not start. |
 
 ## References
