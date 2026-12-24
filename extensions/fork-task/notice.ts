@@ -33,8 +33,7 @@ export const forkNotice = (source: ForkSource, parentCwd: string, workspace: For
 			? "Above: the conversation of the parent agent that spawned you, copied as background. You continue under its system prompt and tools."
 			: `Above: the conversation of agent \`${source.id}\`, copied as background. You continue under its system prompt and tools, but \`${source.id}\` is not your parent: the agent that spawned you receives your result.`;
 	const owner = source.kind === "caller" ? "the parent" : `\`${source.id}\``;
-	const contract =
-		"The parent keeps the conversation with the user. A <role> block opening the assignment defines how you work on it. Deliver your result with `yield`.";
+	const contract = "The parent keeps the conversation with the user. A <role> block opening the assignment defines how you work on it.";
 	return [
 		`<system-notice cause="fork_task">`,
 		`${origin} ${contract}`,

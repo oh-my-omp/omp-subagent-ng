@@ -1,14 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type StreamFn, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import {
-	type Context,
-	type Message,
-	type Model,
-	type SimpleStreamOptions,
-	serviceTierFamily,
-	type Tool,
-} from "@oh-my-pi/pi-ai";
+import { type Context, type Message, type Model, type SimpleStreamOptions, serviceTierFamily, type Tool } from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { describeModelCompactionPoint } from "@oh-my-pi/pi-coding-agent/session/model-compaction-threshold";
 import { cfgProvidersCacheRetention } from "@oh-my-pi/pi-coding-agent/session/settings";
