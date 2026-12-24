@@ -9,6 +9,7 @@
 
 ### Changed
 
+- `task:readonly` delivers through `yield` again, and its result is checked against `{ report: string }` as before 0.10.3
 - Updated the shared copies of `internal-url.ts`, `tool-entry.ts` to oh-my-omp/shared@3eae36e.
 
 ### Fixed
