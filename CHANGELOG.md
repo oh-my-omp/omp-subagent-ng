@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-24
+
 ### Breaking Changes
 
 - `fork_task` no longer accepts `workspace: "isolated_from_source"`, since OMP does not allow isolated runs to be resumed; `shared` and `isolated_from_caller` work as before
