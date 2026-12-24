@@ -9,6 +9,7 @@
 		"host-stub.ts",
 		"i18n.ts",
 		"internal-url.ts",
+		"request-head.ts",
 		"todo-overtime.ts",
 		"todo-read.ts",
 		"tool-entry.ts",
