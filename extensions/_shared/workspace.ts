@@ -169,14 +169,17 @@ export async function inheritSourceWorkspace(source: InheritSource, callerCwd: s
 			"source-handed-back",
 			`agent \`${source.id}\` already handed this run's changes back; they are in your checkout or its task branch.`,
 		);
-	if ((await isolationOf(source.file, source.cwd, source.id)).kind === "shared")
-		return rejected("source-not-isolated", `agent \`${source.id}\` has no isolated workspace of its own.`);
+	const notIsolated = rejected("source-not-isolated", `agent \`${source.id}\` has no isolated workspace of its own.`);
 	const recorded = await readOptional(startFilePath(source.file));
-	if (recorded === undefined)
-		return rejected(
-			"overlay-conflict",
-			`no start of agent \`${source.id}\`'s workspace was recorded in this OMP process, so its changes cannot be read.`,
-		);
+	if (recorded === undefined) {
+		if ((await isolationOf(source.file, source.cwd, source.id)).kind === "shared") return notIsolated;
+		return rejected("overlay-conflict", `no start of agent \`${source.id}\`'s workspace was recorded, so its changes cannot be read.`);
+	}
+	const kept = await fs.stat(source.cwd).then(
+		() => true,
+		() => false,
+	);
+	if (!kept) return notIsolated;
 	let delta: DeltaPatchResult;
 	try {
 		const sourceRoot = await getRepoRoot(source.cwd);

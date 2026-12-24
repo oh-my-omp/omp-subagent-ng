@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { captureIsolationBaseline } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { applyOverlay, inheritSourceWorkspace, overlayFilePath, rejection, writeOverlay } from "../extensions/_shared/workspace.ts";
 import { inheritKeptBranch, keptTaskBranch } from "../extensions/flow/inherit.ts";
 
@@ -56,6 +57,30 @@ describe("inheritSourceWorkspace rejections", () => {
 	});
 });
 
+describe("a source whose OMP process ended while it worked", () => {
+	test("hands on the uncommitted changes its workspace still holds", async () => {
+		const root = await repo();
+		const workspace = path.join(dir, "workspace");
+		await git(dir, "clone", "-q", root, workspace);
+		const file = path.join(dir, "parent", "Worker.jsonl");
+		const start = path.join(dir, "parent", "Worker", "fork-task.start.json");
+		await fs.mkdir(path.dirname(start), { recursive: true });
+		await fs.writeFile(start, JSON.stringify(await captureIsolationBaseline(workspace, root)));
+		await fs.writeFile(path.join(workspace, "a.txt"), "two\n");
+		await fs.writeFile(path.join(workspace, "b.txt"), "new\n");
+		const source = { id: "Worker", file, cwd: workspace, running: false, handedBack: false };
+
+		const inherited = await inheritSourceWorkspace(source, root);
+		const child = path.join(dir, "child.jsonl");
+		await writeOverlay(child, inherited.kind === "inherit" ? inherited.patch : "");
+		expect(await applyOverlay(child, root)).toEqual({ kind: "applied" });
+		expect(await fs.readFile(path.join(root, "a.txt"), "utf8")).toBe("two\n");
+		expect(await fs.readFile(path.join(root, "b.txt"), "utf8")).toBe("new\n");
+
+		await fs.rm(workspace, { recursive: true });
+		expect(await inheritSourceWorkspace(source, root)).toMatchObject({ kind: "rejected", code: "source-not-isolated" });
+	});
+});
 describe("a task branch OMP kept because it could not merge it", () => {
 	const commit = (root: string, message: string): Promise<void> =>
 		git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", message);
