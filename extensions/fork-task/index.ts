@@ -16,7 +16,7 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import { generateTaskName, sanitizeAgentId } from "@oh-my-pi/pi-coding-agent/task/name-generator";
 import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { createDeltaStream, type Delta, type DeltaStream } from "../../omomp-shared/context-delta.ts";
+import { attachRequestHead } from "../../omomp-shared/request-head.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { createDispatchJudge, type DispatchAsk, type DispatchJudge, extensionLogger } from "../_shared/dispatch-gates.ts";
@@ -26,8 +26,7 @@ import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { type IsolationCandidate, isolationAvailable, refuseSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
-import { type ForkWorkspace, resolveForkWorkspace, workingDirectory } from "../_shared/workspace.ts";
-import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
+import { type ForkWorkspace, resolveForkWorkspace } from "../_shared/workspace.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, type ContextLoad, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, writeReplicaFile } from "./replica-file.ts";
@@ -50,17 +49,13 @@ import {
 import { registerSubagentProgress } from "./subagent-progress.ts";
 import { docTopics, registerForkTaskTopics } from "./topics.ts";
 
-type PromptDelivery = ReturnType<DeltaStream["atPrompt"]>;
-
 const progressSchema = z.object({ progress: z.array(z.object({ index: z.number(), id: z.string() }).passthrough()) }).passthrough();
 
 type ForkTaskRuntime = {
 	readonly pi: ExtensionAPI;
 	readonly warn: (message: string, error: unknown) => void;
 	readonly pending: PendingFork[];
-	readonly cloned: WeakMap<AgentSession, Clone>;
-	readonly deltas: DeltaStream;
-	readonly diffs: DeltaStream;
+	readonly cloned: WeakSet<AgentSession>;
 	readonly dispatchJudge: DispatchJudge;
 };
 
@@ -99,49 +94,15 @@ async function beforeSubagentSpawn(
 	}
 }
 
-function cloneOf(rt: ForkTaskRuntime, ctx: ExtensionContext): { readonly session: AgentSession; readonly clone: Clone } | undefined {
-	const session = callerSession(ctx);
-	const clone = session && rt.cloned.get(session);
-	return session && clone ? { session, clone } : undefined;
-}
-
-function toolResult(rt: ForkTaskRuntime, ctx: ExtensionContext): { additionalContext: string } | undefined {
-	const found = cloneOf(rt, ctx);
-	return found && rt.deltas.afterTools(ctx, yieldDelta(found.clone.ownYield));
-}
-
-async function currentDiff(rt: ForkTaskRuntime, ctx: ExtensionContext): Promise<Delta | undefined> {
-	const found = cloneOf(rt, ctx);
-	if (!found) return;
-	try {
-		return await cloneDiff(found.clone, found.session);
-	} catch (error) {
-		rt.warn("fork_task: computing the fork child's differences failed", error);
-		return;
-	}
-}
-
-async function diffAtPrompt(rt: ForkTaskRuntime, ctx: ExtensionContext): Promise<PromptDelivery> {
-	const delta = await currentDiff(rt, ctx);
-	return delta && rt.diffs.atPrompt(ctx, delta);
-}
-
-async function diffAfterTools(rt: ForkTaskRuntime, ctx: ExtensionContext): Promise<{ additionalContext: string } | undefined> {
-	const delta = await currentDiff(rt, ctx);
-	return delta && rt.diffs.afterTools(ctx, delta);
-}
-
 function refuseModelCalls(session: AgentSession, reason: string): void {
 	session.agent.addBeforeModelCallHook(() => {
 		throw new Error(reason);
 	});
 }
 
-async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEvent, ctx: ExtensionContext): Promise<PromptDelivery> {
+async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEvent, ctx: ExtensionContext): Promise<void> {
 	const session = callerSession(ctx);
-	if (!session) return;
-	const clone = rt.cloned.get(session);
-	if (clone) return rt.deltas.atPrompt(ctx, yieldDelta(clone.ownYield));
+	if (!session || rt.cloned.has(session)) return;
 	const file = ctx.sessionManager.getSessionFile();
 	try {
 		observeRequests(session, rt.warn);
@@ -152,19 +113,8 @@ async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEve
 			}
 			return;
 		}
-		const ownYield = applyReplica(session, replica);
-		const [sourceCwd, ownCwd] = await Promise.all([workingDirectory(replica.cwd), workingDirectory(ctx.sessionManager.getCwd())]);
-		rt.cloned.set(session, {
-			ownYield,
-			baseline: {
-				cwd: sourceCwd,
-				tools: replica.request.context.tools?.map((tool) => tool.name) ?? [],
-				contextFiles: replica.contextFiles,
-			},
-			cwd: ownCwd,
-			reported: new Set(),
-		});
-		return rt.deltas.atPrompt(ctx, yieldDelta(ownYield));
+		applyReplica(session, replica);
+		rt.cloned.add(session);
 	} catch (error) {
 		const reason = `fork_task: preparing request replication failed: ${errorText(error)}`;
 		rt.pi.logger.warn(reason);
@@ -235,6 +185,25 @@ function shakeNote(shake: Shake, summary: string): string {
 
 type Staged = { readonly entry: PendingFork; readonly task: TaskItem; readonly note: string | undefined };
 
+const CALLS_UNDECLARED_TOOLS: Readonly<Record<string, true>> = {
+	"claude-opus-5-6": true,
+	"claude-opus-5-5": true,
+	"claude-haiku-5-5": true,
+};
+
+function assertCanYield(source: ForkSource, modelId: string | undefined): void {
+	const { request } = source.request;
+	if (request.context.tools?.some((tool) => tool.name === "yield")) return;
+	if (modelId !== undefined && CALLS_UNDECLARED_TOOLS[modelId] === true) return;
+	const doubt =
+		modelId === undefined
+			? "the role's model could not be resolved"
+			: `\`${modelId}\` is not known to call a tool its list does not declare`;
+	throw new Error(
+		`a fork keeps the source's tool list, which does not declare \`yield\`, and ${doubt}, so it could not hand in its result; dispatch it with \`task\` instead and put the needed background into the assignment.`,
+	);
+}
+
 type Batch = {
 	readonly ctx: ExtensionContext;
 	readonly parent: AgentSession;
@@ -258,6 +227,7 @@ async function prepareItem(
 	if (source.kind === "error") throw new Error(source.message);
 	const role = await batch.resolveRole(item.agent?.trim());
 	if (role.kind === "error") throw new Error(role.message);
+	assertCanYield(source, role.kind === "role" ? role.modelId : source.request.request.model.id);
 	const outputSchema = item.outputSchema ?? (role.kind === "role" ? role.output : undefined);
 	const { response, ...capture } = captureReplica(
 		{ ...source.request, cwd: source.cwd },
@@ -480,9 +450,7 @@ export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): v
 		pi,
 		warn,
 		pending: [],
-		cloned: new WeakMap(),
-		deltas: createDeltaStream("omp-subagent-ng/fork-task"),
-		diffs: createDeltaStream("omp-subagent-ng/fork-diff"),
+		cloned: new WeakSet(),
 		dispatchJudge: createDispatchJudge({
 			log: extensionLogger(pi),
 			logPrefix: "omp-subagent-ng fork_task",
@@ -491,15 +459,9 @@ export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): v
 	};
 
 	pi.on("before_subagent_spawn", beforeSubagentSpawn.bind(null, rt));
+	attachRequestHead(pi);
 	pi.on("before_agent_start", beforeAgentStart.bind(null, rt));
-	pi.on("before_agent_start", (_event, ctx) => diffAtPrompt(rt, ctx));
-	pi.on("tool_result", (_event, ctx) => toolResult(rt, ctx));
-	pi.on("tool_result", (_event, ctx) => diffAfterTools(rt, ctx));
 	pi.on("session_shutdown", sessionShutdown.bind(null, rt));
-	pi.on("turn_start", () => {
-		rt.deltas.turnStarted();
-		rt.diffs.turnStarted();
-	});
 	registerSubagentProgress(pi, warn);
 
 	registerForkTaskTopics();

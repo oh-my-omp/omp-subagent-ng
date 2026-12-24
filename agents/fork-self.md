@@ -1,6 +1,6 @@
 ---
 name: fork:self
-description: "Internal to fork_task: every fork_task child runs as this definition, and fork_task replaces its prompt and tools with the source's and pins its model. Never dispatch it with `task`."
+description: "Internal to fork_task: every fork_task child runs as this definition with its model pinned, while its requests carry the source's system prompt and tools instead of this definition's. Never dispatch it with `task`."
 spawns: "*"
 structured: true
 output:

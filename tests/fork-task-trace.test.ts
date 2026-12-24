@@ -2,8 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
 import { readReplicaFile } from "../extensions/fork-task/replica-file.ts";
+import { SENT_HEAD_ENTRY } from "../omomp-shared/request-head.ts";
 import {
 	type ForkHost,
 	forkHost,
@@ -171,6 +173,52 @@ describe("fork_task trace invariants", () => {
 		}
 		expect(host.errors).toEqual([]);
 		expect(host.logs.filter((record) => record.level === "warn" || record.level === "error")).toEqual([]);
+	});
+
+	test("a child reopened from its file still sends the parent's system prompt and tools and extends its own last request", async () => {
+		const { host, forkRequest } = await forkedBatch();
+		const child = await host.child("Alpha");
+		await child.session.prompt("assignment for Alpha");
+		const last = requestAt(host, host.provider.requests.length - 1);
+		await host.park(child, "Alpha");
+		const reopened = await host.child("Alpha");
+		await reopened.session.prompt("follow up for Alpha");
+		const resumed = requestAt(host, host.provider.requests.length - 1);
+		expect(resumed.messages[0]).toEqual(forkRequest.messages[0]);
+		expect(resumed.tools).toEqual(forkRequest.tools);
+		expect(resumed.messages.slice(0, last.messages.length)).toEqual(last.messages);
+		expect(JSON.stringify(resumed.messages.at(-1))).toContain("follow up for Alpha");
+	});
+
+	test("a parked source whose transcript has no record of what it was sent with is refused before anything is spawned", async () => {
+		const host = await forkHost((request) => {
+			if (lastMessageMentions(request, "FORK-OLD")) {
+				return {
+					kind: "call",
+					id: FORK_CALL,
+					name: "fork_task",
+					input: { context: "old source", tasks: [{ name: "FromOld", task: "check", from: "Old", workspace: "shared" }] },
+				};
+			}
+			return { kind: "text", text: "ok" };
+		});
+		hosts.push(host);
+		const parent = await host.parent();
+		await parent.session.prompt("TURN-ONE");
+		const old = await host.host(
+			{ kind: "sub", id: "Old", name: "task", depth: 1 },
+			SessionManager.create(host.cwd, path.join(host.dir, "sessions")),
+		);
+		await old.session.prompt("old work");
+		await host.park(old, "Old");
+		const recorded = await fs.readFile(old.file, "utf8");
+		expect(recorded).toContain(SENT_HEAD_ENTRY);
+		await fs.writeFile(old.file, recorded.replaceAll(SENT_HEAD_ENTRY, "someone-else/sent-head"));
+		await parent.session.prompt("FORK-OLD");
+		const outcome = toolOutcome(parent.session.agent.state.messages, FORK_CALL);
+		expect(outcome.isError).toBe(true);
+		expect(outcome.text).toContain("agent `Old`'s transcript holds no record of the system prompt and tools");
+		expect(host.spawned).toEqual([]);
 	});
 
 	test("a probe extension that rewrites inherited history in the child's payload is reported at the rewritten message", async () => {

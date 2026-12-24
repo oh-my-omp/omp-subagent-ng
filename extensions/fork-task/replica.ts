@@ -1,18 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type AgentTool, type StreamFn, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import {
-	type Context,
-	type Message,
-	type Model,
-	type SimpleStreamOptions,
-	serviceTierFamily,
-	type Tool,
-	type ToolChoice,
-} from "@oh-my-pi/pi-ai";
+import { type StreamFn, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { type Context, type Message, type Model, type SimpleStreamOptions, serviceTierFamily, type Tool } from "@oh-my-pi/pi-ai";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { describeModelCompactionPoint } from "@oh-my-pi/pi-coding-agent/session/model-compaction-threshold";
 import { cfgProvidersCacheRetention } from "@oh-my-pi/pi-coding-agent/session/settings";
+import { forcedToolName } from "../../omomp-shared/request-head.ts";
 import { readOptional } from "../_shared/session-files.ts";
 import { parkedFilePath, parsePortableSource } from "./replica-file.ts";
 
@@ -25,7 +18,7 @@ type ModelKey = Pick<Model, "provider" | "id">;
  */
 export type RequestSnapshot = {
 	readonly model: ModelKey;
-	readonly context: Pick<Context, "systemPrompt" | "messages" | "tools" | "inactiveTools">;
+	readonly context: Pick<Context, "messages" | "tools">;
 	readonly options: Pick<
 		SimpleStreamOptions,
 		"reasoning" | "disableReasoning" | "serviceTier" | "temperature" | "maxTokens" | "cacheRetention" | "sessionId" | "promptCacheKey"
@@ -34,25 +27,9 @@ export type RequestSnapshot = {
 
 type ObservedRequest = { readonly request: RequestSnapshot; response: number | undefined };
 
-export type ContextFragment = { readonly path: string; readonly text: string };
-
 const requests = new WeakMap<AgentSession, ObservedRequest>();
 const observed = new WeakSet<AgentSession>();
 const liveSessions = new Map<string, AgentSession>();
-const replicatedContext = new WeakMap<AgentSession, readonly ContextFragment[]>();
-
-function promptContextFiles(session: AgentSession, prompt: readonly string[] | undefined): ContextFragment[] {
-	const inherited = replicatedContext.get(session);
-	if (inherited) return [...inherited];
-	const built = session.systemPromptSources;
-	if (!built || !prompt) return [];
-	return built.sources.flatMap((source) => {
-		const block = built.blocks[source.block];
-		if (source.kind !== "instruction-files" || block === undefined) return [];
-		const text = block.slice(source.start, source.end);
-		return prompt.some((sent) => sent.includes(text)) ? [{ path: source.label, text }] : [];
-	});
-}
 
 export type ContextLoad =
 	| { readonly kind: "measured"; readonly tokens: number; readonly compactAt: number }
@@ -61,8 +38,6 @@ export type ContextLoad =
 export type SourceRequest = {
 	readonly request: RequestSnapshot;
 	readonly response: number | undefined;
-	readonly systemPrompt: readonly string[];
-	readonly contextFiles: readonly ContextFragment[];
 	readonly thinkingLevel: AgentSession["thinkingLevel"];
 	readonly load: ContextLoad;
 };
@@ -141,8 +116,6 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 		const parked: ParkedRequest = {
 			request: latest.request,
 			response: latest.response,
-			systemPrompt: [...session.systemPrompt],
-			contextFiles: promptContextFiles(session, latest.request.context.systemPrompt),
 			thinkingLevel: session.thinkingLevel,
 			load: contextLoad(session),
 			cwd: session.sessionManager.getCwd(),
@@ -161,12 +134,7 @@ export function observeRequests(session: AgentSession, warn: (message: string, e
 		const latest: ObservedRequest = {
 			request: {
 				model: { provider: model.provider, id: model.id },
-				context: {
-					systemPrompt: context.systemPrompt,
-					messages: context.messages,
-					tools: context.tools?.map(wireTool),
-					...(context.inactiveTools !== undefined ? { inactiveTools: context.inactiveTools.map(wireTool) } : {}),
-				},
+				context: { messages: context.messages, tools: context.tools?.map(wireTool) },
 				options: {
 					reasoning: options?.reasoning,
 					disableReasoning: options?.disableReasoning,
@@ -200,8 +168,6 @@ type Replay = { readonly kind: "prefix"; readonly response: number | undefined; 
 
 export type Replica = {
 	readonly request: RequestSnapshot;
-	readonly systemPrompt: readonly string[];
-	readonly contextFiles: readonly ContextFragment[];
 	readonly cwd: string;
 	readonly sourceModel: string;
 	readonly sourceAgent?: string;
@@ -219,8 +185,6 @@ export function liveRequest(session: AgentSession): SourceRequestResult {
 		source: {
 			request: latest.request,
 			response: latest.response,
-			systemPrompt: [...session.systemPrompt],
-			contextFiles: promptContextFiles(session, latest.request.context.systemPrompt),
 			thinkingLevel: session.thinkingLevel,
 			load: contextLoad(session),
 		},
@@ -242,8 +206,6 @@ export function captureReplica(source: PortableSource, options: { readonly inher
 	return {
 		request,
 		response: source.response,
-		systemPrompt: source.systemPrompt,
-		contextFiles: source.contextFiles,
 		cwd: source.cwd,
 		sourceModel: `${request.model.provider}/${request.model.id}${level ? `:${level}` : ""}`,
 		inheritReasoning: options.inheritReasoning,
@@ -308,31 +270,6 @@ function sameModel(a: ModelKey, b: ModelKey): boolean {
 	return a.provider === b.provider && a.id === b.id;
 }
 
-function forcedToolName(choice: ToolChoice | undefined): string | undefined {
-	if (choice === undefined || typeof choice === "string") return undefined;
-	switch (choice.type) {
-		case "tool":
-			return choice.name;
-		case "function":
-			return "name" in choice ? choice.name : choice.function.name;
-		case "computer":
-			return undefined;
-		default: {
-			const unreachable: never = choice;
-			return unreachable;
-		}
-	}
-}
-
-type WireTools = { readonly tools: Tool[] | undefined; readonly toolChoice: ToolChoice | undefined };
-
-// Never force a tool the source declaration lacks: the executor pins its final reminder to the child's own `yield`.
-function wireTools(source: Tool[] | undefined, choice: ToolChoice | undefined): WireTools {
-	const forced = forcedToolName(choice);
-	const declared = forced === undefined || (source?.some((tool) => tool.name === forced) ?? false);
-	return { tools: source, toolChoice: declared ? choice : undefined };
-}
-
 function hasForkNotice(messages: readonly Message[], noticeTimestamp: number): boolean {
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index]!;
@@ -378,40 +315,7 @@ function replicatedSideMessages(session: AgentSession, replay: Replay, source: r
 	}
 }
 
-function replicateContext(session: AgentSession, replica: Replica, current: Context, tools: Tool[] | undefined): Context {
-	const source = replica.request.context;
-	return {
-		...current,
-		systemPrompt: source.systemPrompt,
-		tools,
-		inactiveTools: source.inactiveTools,
-		messages: replicatedMessages(session, replica.replay, source.messages, current.messages),
-	};
-}
-
-function replicateSideContext(session: AgentSession, replica: Replica, current: Context, tools: Tool[] | undefined): Context {
-	const source = replica.request.context;
-	return {
-		...current,
-		systemPrompt: source.systemPrompt,
-		tools,
-		inactiveTools: source.inactiveTools,
-		messages: replicatedSideMessages(session, replica.replay, source.messages, current.messages),
-	};
-}
-
-export type OwnYield = { readonly tool: AgentTool; readonly declared: boolean };
-
-export function applyReplica(session: AgentSession, replica: Replica): OwnYield | undefined {
-	const yieldTool = session.agent.state.tools.find((tool) => tool.name === "yield");
-	const systemPrompt = [...replica.systemPrompt];
-	replicatedContext.set(session, replica.contextFiles);
-	const detach = session.agent.addBeforeModelCallHook(() => {
-		// CACHE-PREFIX-EXEMPT(system-prompt): restores the source request's frozen system prompt before every model call, so the fork child shares the source's cached prefix
-		session.agent.setSystemPrompt(systemPrompt);
-	});
-	session.addDisposer(detach);
-
+export function applyReplica(session: AgentSession, replica: Replica): void {
 	const source = replica.request;
 	if (session.model && sameModel(session.model, source.model)) {
 		cfgProvidersCacheRetention.override(session.settings, source.options.cacheRetention ?? "auto");
@@ -447,19 +351,24 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 	session.agent.buildSideRequestContext = async (llmMessages, sideSystemPrompt, signal) => {
 		const raw = rawConverted.get(llmMessages) ?? llmMessages;
 		const built = await buildSideRequestContext(raw, sideSystemPrompt, signal);
-		return replicateSideContext(session, replica, built, source.context.tools);
+		return { ...built, messages: replicatedSideMessages(session, replica.replay, source.context.messages, built.messages) };
 	};
 
 	const stream = session.agent.streamFn;
 	const wrap: StreamFn = (model, context, options) => {
-		const wire = wireTools(source.context.tools, options?.toolChoice);
-		const replicated = replicateContext(session, replica, context, wire.tools);
+		const forced = forcedToolName(options?.toolChoice);
+		const declared = forced === undefined || context.tools?.some((tool) => tool.name === forced);
+		const toolChoice = declared ? options?.toolChoice : undefined;
+		const replicated = {
+			...context,
+			messages: replicatedMessages(session, replica.replay, source.context.messages, context.messages),
+		};
 		if (!sameModel(model, source.model)) {
-			return stream(model, replicated, { ...options, toolChoice: wire.toolChoice, parentSessionId: source.options.sessionId });
+			return stream(model, replicated, { ...options, toolChoice, parentSessionId: source.options.sessionId });
 		}
 		return stream(model, replicated, {
 			...options,
-			toolChoice: wire.toolChoice,
+			toolChoice,
 			...(replica.inheritReasoning ? { reasoning: source.options.reasoning, disableReasoning: source.options.disableReasoning } : {}),
 			serviceTier: source.options.serviceTier,
 			temperature: source.options.temperature,
@@ -469,7 +378,6 @@ export function applyReplica(session: AgentSession, replica: Replica): OwnYield 
 			parentSessionId: source.options.sessionId,
 		});
 	};
-	// CACHE-PREFIX-EXEMPT(wire-request): replays the source request's frozen wire prefix, tool declarations, and cache options so the fork child hits the parent's prompt cache
+	// CACHE-PREFIX-EXEMPT(wire-request): replays the source request's messages and cache options so the fork child hits the parent's prompt cache
 	session.agent.streamFn = wrap;
-	return yieldTool && { tool: yieldTool, declared: source.context.tools?.some((tool) => tool.name === "yield") ?? false };
 }
