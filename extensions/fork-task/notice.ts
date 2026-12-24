@@ -17,9 +17,7 @@ function workspaceNotice(source: ForkSource, parentCwd: string, workspace: ForkW
 				shared
 					? `- You share the parent's working directory \`${parentCwd}\`; files may change between your reads.`
 					: "- You run in an isolated copy of the parent's workspace.",
-				workspace.kind === "inherited"
-					? `- Before your first turn, the uncommitted changes ${id} made in its own isolated workspace were applied to yours: continue from them. They are handed back together with your own changes.`
-					: `- Your workspace derives from the parent's checkout, not from ${id}'s: changes ${id} made in a workspace of its own are not in yours unless they reached the parent's checkout before this fork.`,
+				`- Your workspace derives from the parent's checkout, not from ${id}'s: changes ${id} made in a workspace of its own are not in yours unless they reached the parent's checkout before this fork.`,
 			];
 		}
 		default: {

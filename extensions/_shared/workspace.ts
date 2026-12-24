@@ -16,46 +16,25 @@ import { readOptional, sessionArtifactsDir } from "./session-files.ts";
 
 export type WorkingDirectory = { readonly path: string; readonly repoRoot: string | undefined };
 
-export type RejectionCode =
-	| "child-not-isolated"
-	| "source-not-isolated"
-	| "source-running"
-	| "source-handed-back"
-	| "nested-repo"
-	| "overlay-conflict";
-
-export const rejection = (code: RejectionCode, detail: string): string => `workspace "isolated_from_source" rejected (${code}): ${detail}`;
+export type RejectionCode = "source-not-isolated" | "source-running" | "nested-repo" | "overlay-conflict";
 
 export type Rejected = { readonly kind: "rejected"; readonly code: RejectionCode; readonly detail: string };
 
 export type Inheritance = { readonly kind: "inherit"; readonly patch: string } | Rejected;
 
-export type WorkspaceRequest = "shared" | "isolated_from_caller" | "isolated_from_source";
+export type WorkspaceRequest = "shared" | "isolated_from_caller";
 
-export type WorkspacePlan = { readonly kind: "shared" } | { readonly kind: "isolated" } | { readonly kind: "inherit" };
-
-export type ForkWorkspace =
-	| { readonly kind: "shared" }
-	| { readonly kind: "isolated" }
-	| { readonly kind: "inherited"; readonly patch: string };
+export type ForkWorkspace = { readonly kind: "shared" } | { readonly kind: "isolated" };
 
 const rejected = (code: RejectionCode, detail: string): Rejected => ({ kind: "rejected", code, detail });
 
-export function resolveForkWorkspace(
-	requested: WorkspaceRequest | undefined,
-	isolatable: boolean,
-	planMode: boolean,
-): WorkspacePlan | Rejected {
+export function resolveForkWorkspace(requested: WorkspaceRequest | undefined, isolatable: boolean, planMode: boolean): ForkWorkspace {
 	const chosen = requested ?? (isolatable ? "isolated_from_caller" : "shared");
 	switch (chosen) {
 		case "shared":
 			return { kind: "shared" };
 		case "isolated_from_caller":
 			return planMode ? { kind: "shared" } : { kind: "isolated" };
-		case "isolated_from_source":
-			return planMode
-				? rejected("child-not-isolated", "plan mode runs every child in your workspace; inheriting needs an isolated child.")
-				: { kind: "inherit" };
 		default: {
 			const unreachable: never = chosen;
 			return unreachable;
@@ -68,7 +47,6 @@ export type InheritSource = {
 	readonly file: string;
 	readonly cwd: string;
 	readonly running: boolean;
-	readonly handedBack: boolean;
 };
 
 type Isolation = { readonly kind: "isolated"; readonly root: string; readonly parentRoot: string } | { readonly kind: "shared" };
@@ -164,11 +142,6 @@ export async function gitApply(root: string, patch: string, check: boolean): Pro
 
 export async function inheritSourceWorkspace(source: InheritSource, callerCwd: string): Promise<Inheritance> {
 	if (source.running) return rejected("source-running", `agent \`${source.id}\` is still running; fork it once it stopped.`);
-	if (source.handedBack)
-		return rejected(
-			"source-handed-back",
-			`agent \`${source.id}\` already handed this run's changes back; they are in your checkout or its task branch.`,
-		);
 	if ((await isolationOf(source.file, source.cwd, source.id)).kind === "shared")
 		return rejected("source-not-isolated", `agent \`${source.id}\` has no isolated workspace of its own.`);
 	const recorded = await readOptional(startFilePath(source.file));

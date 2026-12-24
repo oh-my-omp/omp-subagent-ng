@@ -18,7 +18,6 @@ export type PendingFork = {
 	readonly staging: string;
 	readonly replica: Replica;
 	readonly model: string | string[] | undefined;
-	readonly overlay: string | undefined;
 };
 
 export type StagedFork = {

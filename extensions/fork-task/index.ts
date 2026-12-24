@@ -26,23 +26,14 @@ import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { type IsolationCandidate, isolationAvailable, refuseSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
-import {
-	applyOverlay,
-	type ForkWorkspace,
-	recordStart,
-	rejection,
-	resolveForkWorkspace,
-	runPrepare,
-	workingDirectory,
-	writeOverlay,
-} from "../_shared/workspace.ts";
+import { applyOverlay, type ForkWorkspace, recordStart, resolveForkWorkspace, runPrepare, workingDirectory } from "../_shared/workspace.ts";
 import { type Clone, cloneDiff, yieldDelta } from "./clone.ts";
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, type ContextLoad, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, writeReplicaFile } from "./replica-file.ts";
 import { type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
-import { type ForkSource, placeWorkspace, resolveSource, resolveSourceAgent } from "./source.ts";
+import { type ForkSource, resolveSource, resolveSourceAgent } from "./source.ts";
 import { serveSources } from "./source-channel.ts";
 import {
 	allocatedFrom,
@@ -102,7 +93,6 @@ async function beforeSubagentSpawn(
 		await moveFile(entry.staging, target);
 		await discardPending(rt.pending, entry);
 		await writeReplicaFile(replicaFilePath(target), entry.replica);
-		if (entry.overlay) await writeOverlay(target, entry.overlay);
 		return entry.model === undefined ? undefined : { model: entry.model };
 	} catch (error) {
 		rt.pi.logger.warn("fork_task: preparing the child conversation failed", { error: errorText(error) });
@@ -163,7 +153,7 @@ async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEve
 			(error: unknown) => errorText(error),
 		);
 		if (failure !== undefined) {
-			const reason = rejection("overlay-conflict", `the inherited changes did not apply to this workspace: ${failure}`);
+			const reason = `the changes of the earlier session did not apply to this workspace: ${failure}`;
 			rt.pi.logger.warn(`fork_task: ${reason}`);
 			refuseModelCalls(session, reason);
 			return;
@@ -269,8 +259,6 @@ function shakeNote(shake: Shake, summary: string): string {
 	}
 }
 
-type Prepared = { readonly kind: "ready"; readonly prepared: PreparedItem } | { readonly kind: "refused"; readonly reason: string };
-
 type Staged = { readonly entry: PendingFork; readonly task: TaskItem; readonly note: string | undefined };
 
 type Batch = {
@@ -290,9 +278,9 @@ async function prepareItem(
 	claimed: readonly Pick<PendingFork, "artifactsDir" | "name">[],
 	item: ForkItem,
 	index: number,
-): Promise<Prepared> {
-	const { parent, artifactsDir, planMode, isolatable } = batch;
-	const source = await resolveSource(item.from, parent, batch.parentFile, batch.ctx.agent.name);
+): Promise<PreparedItem> {
+	const { artifactsDir, planMode, isolatable } = batch;
+	const source = await resolveSource(item.from, batch.parent, batch.parentFile, batch.ctx.agent.name);
 	if (source.kind === "error") throw new Error(source.message);
 	const role = await batch.resolveRole(item.agent?.trim());
 	if (role.kind === "error") throw new Error(role.message);
@@ -308,13 +296,8 @@ async function prepareItem(
 	if (claimsName(occupied, artifactsDir, name)) {
 		throw new Error(`a fork named \`${name}\` of this session is still being dispatched; give tasks[${index}] another \`name\`.`);
 	}
-	const plan = resolveForkWorkspace(item.workspace, isolatable, planMode);
-	const workspace = plan.kind === "rejected" ? plan : await placeWorkspace(plan, source, parent.sessionManager.getCwd());
-	if (workspace.kind === "rejected") return { kind: "refused", reason: rejection(workspace.code, workspace.detail) };
-	return {
-		kind: "ready",
-		prepared: { item, source, role, outputSchema, capture, response, name, workspace, shake: shakeFor(item.shake, source.request.load) },
-	};
+	const workspace = resolveForkWorkspace(item.workspace, isolatable, planMode);
+	return { item, source, role, outputSchema, capture, response, name, workspace, shake: shakeFor(item.shake, source.request.load) };
 }
 
 async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: PreparedBaseline | undefined): Promise<Staged> {
@@ -335,7 +318,6 @@ async function stagePrepared(batch: Batch, prepared: PreparedItem, baseline: Pre
 				replay: shaken ? { kind: "own" } : { kind: "prefix", response, notice },
 			},
 			model: role.kind === "role" ? role.model : capture.sourceModel,
-			overlay: workspace.kind === "inherited" ? workspace.patch : undefined,
 		},
 		task: {
 			name,
@@ -377,14 +359,14 @@ async function isolationCandidates(
 	const candidates: IsolationCandidate[] = [];
 	for (const [index, item] of items.entries()) {
 		const agent = item.agent?.trim();
-		const plan = resolveForkWorkspace(item.workspace, isolatable, false);
+		const workspace = resolveForkWorkspace(item.workspace, isolatable, false);
 		const label = item.name?.trim() || `${agent || "fork_task"} #${index + 1}`;
 		const resolved = await resolveSourceAgent(item.from, callerAgent, parentFile);
 		if (resolved.kind === "error") return resolved;
 		candidates.push({
 			label,
 			agent: resolved.agent ?? agent,
-			isolated: plan.kind !== "shared",
+			isolated: workspace.kind !== "shared",
 		});
 	}
 	return { kind: "ok", candidates };
@@ -465,9 +447,8 @@ async function executeForkTask(
 			const claimed: Pick<PendingFork, "artifactsDir" | "name">[] = [];
 			for (const [index, item] of params.tasks.entries()) {
 				const prepared = await prepareItem(rt, batch, claimed, item, index);
-				if (prepared.kind === "refused") return fail(prepared.reason);
-				claimed.push({ artifactsDir: batch.artifactsDir, name: prepared.prepared.name });
-				preparedItems.push(prepared.prepared);
+				claimed.push({ artifactsDir: batch.artifactsDir, name: prepared.name });
+				preparedItems.push(prepared);
 			}
 			const nonShakeCounts = new Map<string, number>();
 			for (const prepared of preparedItems) {

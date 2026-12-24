@@ -4,7 +4,6 @@ import { ensurePersistedRoster } from "@oh-my-pi/pi-coding-agent/registry/persis
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
-import { type ForkWorkspace, type Inheritance, inheritSourceWorkspace, type Rejected, type WorkspacePlan } from "../_shared/workspace.ts";
 import { liveRequest, observedHere, type ParkedRequest, parkedRequest, type SourceRequest } from "./replica.ts";
 import { readReplicaFile } from "./replica-file.ts";
 import { askSource } from "./source-channel.ts";
@@ -168,50 +167,4 @@ export async function resolveSource(
 		cwd,
 		sourceAgent: await effectiveAgentName(ref.displayName || ref.history?.agent, file),
 	};
-}
-
-async function sourceInheritance(source: ForkSource, callerCwd: string): Promise<Inheritance> {
-	switch (source.kind) {
-		case "caller":
-			return {
-				kind: "rejected",
-				code: "source-not-isolated",
-				detail:
-					"this fork's source is your own conversation, which has no isolated workspace of its own; name an isolated child agent in `from`.",
-			};
-		case "agent":
-		case "parked": {
-			const ref = AgentRegistry.global().get(source.id);
-			return inheritSourceWorkspace(
-				{
-					id: source.id,
-					file: source.file,
-					cwd: source.cwd,
-					running: ref?.status === "running",
-					handedBack: ref?.history?.patchPath !== undefined || ref?.history?.branchName !== undefined,
-				},
-				callerCwd,
-			);
-		}
-		default: {
-			const unreachable: never = source;
-			return unreachable;
-		}
-	}
-}
-
-export async function placeWorkspace(plan: WorkspacePlan, source: ForkSource, callerCwd: string): Promise<ForkWorkspace | Rejected> {
-	switch (plan.kind) {
-		case "shared":
-		case "isolated":
-			return plan;
-		case "inherit": {
-			const inheritance = await sourceInheritance(source, callerCwd);
-			return inheritance.kind === "inherit" ? { kind: "inherited", patch: inheritance.patch } : inheritance;
-		}
-		default: {
-			const unreachable: never = plan;
-			return unreachable;
-		}
-	}
 }

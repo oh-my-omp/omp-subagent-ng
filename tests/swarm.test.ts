@@ -757,7 +757,6 @@ describe("hard boundaries", () => {
 		expect(prompt).not.toContain("estimate cost");
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
 		expect(prompt).not.toContain("flow.presets.swarm");
-		expect(prompt).not.toContain("isolated_from_source");
 		for (const expected of [
 			'from: "self"',
 			"check_in",

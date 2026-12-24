@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyOverlay, inheritSourceWorkspace, overlayFilePath, rejection, writeOverlay } from "../extensions/_shared/workspace.ts";
+import { applyOverlay, inheritSourceWorkspace, overlayFilePath, writeOverlay } from "../extensions/_shared/workspace.ts";
 import { inheritKeptBranch, keptTaskBranch } from "../extensions/flow/inherit.ts";
 
 let dir: string;
@@ -31,28 +31,17 @@ async function repo(): Promise<string> {
 const PATCH = ["diff --git a/a.txt b/a.txt", "--- a/a.txt", "+++ b/a.txt", "@@ -1 +1 @@", "-one", "+two", ""].join("\n");
 
 describe("inheritSourceWorkspace rejections", () => {
-	const source = { id: "Worker", file: "/nowhere/parent/Worker.jsonl", cwd: "/nowhere", running: false, handedBack: false };
+	const source = { id: "Worker", file: "/nowhere/parent/Worker.jsonl", cwd: "/nowhere", running: false };
 
 	test("a running source is refused first", async () => {
-		expect(await inheritSourceWorkspace({ ...source, running: true, handedBack: true }, dir)).toMatchObject({
+		expect(await inheritSourceWorkspace({ ...source, running: true }, dir)).toMatchObject({
 			kind: "rejected",
 			code: "source-running",
 		});
 	});
 
-	test("a source whose changes were handed back is refused", async () => {
-		expect(await inheritSourceWorkspace({ ...source, handedBack: true }, dir)).toMatchObject({
-			kind: "rejected",
-			code: "source-handed-back",
-		});
-	});
-
 	test("a source without a persisted parent transcript has no isolated workspace", async () => {
 		expect(await inheritSourceWorkspace(source, dir)).toMatchObject({ kind: "rejected", code: "source-not-isolated" });
-	});
-
-	test("rejection text carries the code", () => {
-		expect(rejection("overlay-conflict", "x")).toBe('workspace "isolated_from_source" rejected (overlay-conflict): x');
 	});
 });
 

@@ -150,7 +150,7 @@ describe("fork_task batch same-source CoW baseline reuse", () => {
 					tasks: [
 						{ name: "OkOne", task: "a", workspace: "shared" },
 						{ name: "OkTwo", task: "b", workspace: "shared" },
-						{ name: "BadInherit", task: "c", workspace: "isolated_from_source" },
+						{ name: "BadSource", from: "Nobody", task: "c", workspace: "shared" },
 					],
 				},
 			},

@@ -372,10 +372,7 @@ async function inheritFrom(parent: AgentSession, flow: Flow, earlier: Earlier): 
 	const file = ref?.sessionFile ?? path.join(flow.dir, `${earlier.session}.jsonl`);
 	const cwd = await headerCwd(file);
 	if (cwd === undefined) return undefined;
-	const open = await inheritSourceWorkspace(
-		{ id: earlier.session, file, cwd, running: ref?.status === "running", handedBack: false },
-		callerCwd,
-	);
+	const open = await inheritSourceWorkspace({ id: earlier.session, file, cwd, running: ref?.status === "running" }, callerCwd);
 	return open.kind === "rejected" && open.code === "source-not-isolated" ? undefined : open;
 }
 
