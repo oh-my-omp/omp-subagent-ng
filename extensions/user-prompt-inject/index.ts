@@ -250,15 +250,20 @@ function messageTextContains(content: CustomMessage["content"] | DeveloperMessag
 }
 
 function alreadyCarriedInMessages(messages: readonly AgentMessage[], content: string, uncommittedStart: number): boolean {
-	for (let i = 0; i < messages.length; i++) {
+	const firstNewline = content.indexOf("\n");
+	const openTag = firstNewline >= 0 ? content.slice(0, firstNewline + 1) : content;
+	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
 		if (message === undefined) continue;
 		if (message.role === "custom") {
-			if (message.customType === USER_INTENT_SOURCE || message.customType === SHARED_CARRIER_TYPE) {
-				if (i >= uncommittedStart || messageTextContains(message.content, content)) return true;
+			if (message.customType === USER_INTENT_SOURCE) {
+				if (i >= uncommittedStart) return true;
+				if (messageTextContains(message.content, openTag)) return messageTextContains(message.content, content);
+			} else if (message.customType === SHARED_CARRIER_TYPE && messageTextContains(message.content, openTag)) {
+				return i >= uncommittedStart || messageTextContains(message.content, content);
 			}
 		} else if (message.role === "developer" && message.attribution === "agent") {
-			if (messageTextContains(message.content, content)) return true;
+			if (messageTextContains(message.content, openTag)) return messageTextContains(message.content, content);
 		}
 	}
 	return false;

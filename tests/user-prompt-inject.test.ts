@@ -452,6 +452,60 @@ describe("user-prompt-inject", () => {
 			expect(turn4.messages.slice(0, turn3.messages.length)).toEqual(turn3.messages);
 			expect(JSON.stringify(turn4.messages[10])).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
 			expect(turn4.messages[11]).toEqual(irc3);
+
+			subSession.agent.appendMessage(irc3);
+			subSession.sessionManager.appendCustomMessageEntry("irc:incoming", "third follow up after rewind", true, undefined, "agent", 1708);
+			const reply4 = assistantToolCall("m-4", "noop", {}, 1709);
+			subSession.agent.appendMessage(reply4);
+			subSession.sessionManager.appendMessage(reply4);
+			await mentor.agentEnd();
+
+			ws.rootSession.appendMessage(userPrompt("second divergent requirement"));
+			await ws.rootSession.flush();
+			const irc4: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "fourth follow up with new intent",
+				display: true,
+				attribution: "agent",
+				timestamp: 1710,
+			};
+			const turn5 = (await mentor.context([...subSession.agent.state.messages, irc4])) as { messages: AgentMessage[] };
+			expect(turn5.messages.slice(0, turn4.messages.length)).toEqual(turn4.messages);
+			expect(JSON.stringify(turn5.messages[13])).toContain("second divergent requirement");
+			subSession.agent.appendMessage(irc4);
+			subSession.sessionManager.appendCustomMessageEntry(
+				"irc:incoming",
+				"fourth follow up with new intent",
+				true,
+				undefined,
+				"agent",
+				1710,
+			);
+			const reply5 = assistantToolCall("m-5", "noop", {}, 1711);
+			subSession.agent.appendMessage(reply5);
+			subSession.sessionManager.appendMessage(reply5);
+			await mentor.agentEnd();
+
+			ws.rootSession.branch(baselineLeaf);
+			ws.rootSession.appendMessage(assistantToolCall("after-second-rewind", "read", { path: "README.md" }));
+			await ws.rootSession.flush();
+			const irc5: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "fifth follow up after second rewind",
+				display: true,
+				attribution: "agent",
+				timestamp: 1712,
+			};
+			const turn6 = (await mentor.context([...subSession.agent.state.messages, irc5])) as { messages: AgentMessage[] };
+			expect(turn6.messages.slice(0, turn5.messages.length)).toEqual(turn5.messages);
+			const secondRetraction = turn6.messages[16];
+			if (secondRetraction === undefined || secondRetraction.role !== "custom" || typeof secondRetraction.content !== "string") {
+				throw new Error("expected second retraction custom message");
+			}
+			expect(secondRetraction.content).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+			expect(turn6.messages[17]).toEqual(irc5);
 		} finally {
 			await sessions.disposeAll();
 			sessions.close();
