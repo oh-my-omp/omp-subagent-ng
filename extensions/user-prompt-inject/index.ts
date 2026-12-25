@@ -5,15 +5,18 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { getAgentDir } from "@oh-my-pi/pi-utils/dirs";
+import { createDeltaStream, type Delta } from "../../omomp-shared/context-delta.ts";
+import { attachUserIntent, renderUserIntentReference, USER_INTENT_SOURCE } from "../../omomp-shared/user-intent.ts";
 import { errorText } from "../_shared/errors.ts";
 import { discoverSpecFiles, isEnabled, parseFrontmatter, unquote } from "../_shared/spec-files.ts";
 import { type BranchNeed, createTranscriptReader, liveView, type RootView, type TranscriptReader } from "./transcript.ts";
 
 const FILE_PATTERN = /^PROMPT-INJECT-.+\.md$/i;
-const PLACEHOLDER_PATTERN = /\{\{\s*((?:user_prompt|ask_answers)\b[^}]*?)\s*\}\}/g;
+const PLACEHOLDER_PATTERN = /\{\{\s*((?:user_prompt|ask_answers|user_intent)\b[^}]*?)\s*\}\}/g;
 const SCALAR_PATTERN = /^user_prompt\[(-?\d+)\]$/;
 const SLICE_PATTERN = /^user_prompt\[(-?\d+):(-?\d+|e)\]$/;
 const ANSWERS_EXPR = "ask_answers";
+const INTENT_EXPR = "user_intent";
 
 type SliceEnd = { readonly kind: "end" } | { readonly kind: "index"; readonly value: number };
 
@@ -21,7 +24,8 @@ type Segment =
 	| { readonly kind: "text"; readonly text: string }
 	| { readonly kind: "scalar"; readonly index: number }
 	| { readonly kind: "slice"; readonly start: number; readonly end: SliceEnd }
-	| { readonly kind: "answers" };
+	| { readonly kind: "answers" }
+	| { readonly kind: "intent" };
 
 type TargetSet = { readonly kind: "all" } | { readonly kind: "names"; readonly names: ReadonlySet<string> };
 
@@ -69,10 +73,12 @@ function parseTemplate(body: string): TemplateParse {
 			segments.push({ kind: "slice", start: Number(slice[1]), end });
 		} else if (expr === ANSWERS_EXPR) {
 			segments.push({ kind: "answers" });
+		} else if (expr === INTENT_EXPR) {
+			segments.push({ kind: "intent" });
 		} else {
 			return {
 				kind: "invalid",
-				reason: `unsupported placeholder "${m[0]}" (use user_prompt[i], user_prompt[a:b] where b may be e, or ask_answers)`,
+				reason: `unsupported placeholder "${m[0]}" (use user_prompt[i], user_prompt[a:b] where b may be e, ask_answers, or user_intent)`,
 			};
 		}
 		last = at + m[0].length;
@@ -156,6 +162,8 @@ function renderSegment(segment: Segment, root: RootView): string {
 		}
 		case "answers":
 			return root.answers.map((answer, i) => `<ask_answer index="${i}">\n${answer}\n</ask_answer>`).join("\n");
+		case "intent":
+			return renderUserIntentReference(root.intent) ?? "";
 		default: {
 			const unreachable: never = segment;
 			return unreachable;
@@ -206,25 +214,49 @@ function isTargeted(spec: InjectSpec, agentName: string): boolean {
 function needOf(specs: readonly InjectSpec[]): BranchNeed {
 	let prompts = false;
 	let answers = false;
+	let intent = false;
 	for (const spec of specs) {
 		for (const segment of spec.segments) {
 			if (segment.kind === "answers") answers = true;
+			else if (segment.kind === "intent") intent = true;
 			else if (segment.kind !== "text") prompts = true;
 		}
 	}
-	return { prompts, answers };
+	return { prompts, answers, intent };
+}
+
+function intentDeltaOf(current: string | null, baseline: string | null): Delta {
+	if (current === null || current === baseline) return { kind: "none" };
+	return { kind: "text", body: current };
 }
 
 export default function userPromptInject(pi: ExtensionAPI): void {
+	attachUserIntent(pi);
+
 	let active: InjectSpec[] = [];
-	let need: BranchNeed = { prompts: false, answers: false };
+	let need: BranchNeed = { prompts: false, answers: false, intent: false };
 	const reader = createTranscriptReader();
+	const intentDelta = createDeltaStream(USER_INTENT_SOURCE);
 	let warnedReason: string | null = null;
+	let frozenPrefix: string | null = null;
+	let frozenIntentBaseline: string | null = null;
+
+	const currentIntentRendered = (ctx: ExtensionContext): string | null | undefined => {
+		if (!need.intent || active.length === 0) return undefined;
+		try {
+			const root = rootView(ctx, need, reader);
+			return root.kind === "ok" ? renderUserIntentReference(root.view.intent) : undefined;
+		} finally {
+			reader.release();
+		}
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		active = [];
-		need = { prompts: false, answers: false };
+		need = { prompts: false, answers: false, intent: false };
 		warnedReason = null;
+		frozenPrefix = null;
+		frozenIntentBaseline = null;
 		reader.reset();
 		try {
 			if (ctx.agent.kind !== "sub") return;
@@ -260,6 +292,38 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 		}
 	});
 
+	pi.on("turn_start", () => {
+		intentDelta.turnStarted();
+	});
+
+	pi.on("before_agent_start", (_event, ctx) => {
+		try {
+			if (ctx.agent.kind !== "sub" || frozenPrefix === null || !need.intent) return undefined;
+			const current = currentIntentRendered(ctx);
+			if (current === undefined) return undefined;
+			const delta = intentDeltaOf(current, frozenIntentBaseline);
+			if (delta.kind === "none") return undefined;
+			return intentDelta.atPrompt(ctx, delta);
+		} catch (error) {
+			pi.logger.warn("user-prompt-inject: before_agent_start failed", { error: errorText(error) });
+			return undefined;
+		}
+	});
+
+	pi.on("tool_result", (_event, ctx) => {
+		try {
+			if (ctx.agent.kind !== "sub" || frozenPrefix === null || !need.intent) return undefined;
+			const current = currentIntentRendered(ctx);
+			if (current === undefined) return undefined;
+			const delta = intentDeltaOf(current, frozenIntentBaseline);
+			if (delta.kind === "none") return undefined;
+			return intentDelta.afterTools(ctx, delta);
+		} catch (error) {
+			pi.logger.warn("user-prompt-inject: tool_result failed", { error: errorText(error) });
+			return undefined;
+		}
+	});
+
 	// CACHE-PREFIX-EXEMPT(context-mutation): prepends the targeted PROMPT-INJECT blocks rendered from the root's user prompts; they change only when the root receives a new prompt
 	pi.on("context", (event, ctx) => {
 		try {
@@ -278,6 +342,31 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 					const unreachable: never = root;
 					return unreachable;
 				}
+			}
+			if (need.intent) {
+				const currentIntent = renderUserIntentReference(root.view.intent);
+				if (frozenPrefix === null) {
+					frozenPrefix = active.map((spec) => renderSpec(spec, root.view)).join("\n\n");
+					frozenIntentBaseline = currentIntent;
+				}
+				const headMessage: DeveloperMessage = {
+					role: "developer",
+					content: [{ type: "text", text: frozenPrefix }],
+					attribution: "agent",
+					timestamp: event.messages[0]?.timestamp ?? Date.now(),
+				};
+				const delta = intentDeltaOf(currentIntent, frozenIntentBaseline);
+				const pending = delta.kind === "none" ? undefined : intentDelta.atPrompt(ctx, delta);
+				if (pending !== undefined) {
+					const tailMessage: DeveloperMessage = {
+						role: "developer",
+						content: [{ type: "text", text: pending.message.content }],
+						attribution: "agent",
+						timestamp: event.messages.at(-1)?.timestamp ?? Date.now(),
+					};
+					return { messages: [headMessage, ...event.messages, tailMessage] };
+				}
+				return { messages: [headMessage, ...event.messages] };
 			}
 			const text = active.map((spec) => renderSpec(spec, root.view)).join("\n\n");
 			const message: DeveloperMessage = {
