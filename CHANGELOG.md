@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
 ### Added
 
 - `user-prompt-inject` now attaches the shared main-session `user-intent` reconciler and supports the `{{user_intent}}` placeholder for reconciled intent snapshots plus un-reconciled human tail (freezing the initial prefix and delivering subsequent updates via trailing delta reminders).
