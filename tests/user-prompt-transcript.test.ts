@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ToolResultMessage, UserMessage } from "@oh-my-pi/pi-ai";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { type BranchNeed, createTranscriptReader, liveView, type RootView } from "../extensions/user-prompt-inject/transcript.ts";
+import { USER_INTENT_ENTRY, type UserIntentSnapshot } from "../omomp-shared/user-intent.ts";
 import { assistantToolCall } from "./extension-harness.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "osm-prompt-transcript-"));
@@ -189,6 +190,49 @@ describe("user-prompt-inject transcript", () => {
 		const reader = createTranscriptReader();
 		try {
 			expect(plain(reader.read(file, BOTH))).toEqual({ prompts: [], answers: [] });
+		} finally {
+			reader.release();
+		}
+	});
+
+	test("intent view matches between live branch and file reader across snapshots, ask answers, and branch switches", async () => {
+		const manager = await session();
+		const file = manager.getSessionFile();
+		if (file === undefined) throw new Error("session is not persisted");
+		const need: BranchNeed = { prompts: false, answers: false, intent: true };
+		const reader = createTranscriptReader();
+		try {
+			const u1 = manager.appendMessage(prompt("build reconciler"));
+			const snap: UserIntentSnapshot = {
+				version: 1,
+				coveredThroughEntryId: u1,
+				groups: [
+					{
+						id: "g1",
+						topic: "Reconciler",
+						status: "active",
+						summary: "Build user-intent reconciler",
+						anchors: [{ entryId: u1, quote: "build reconciler" }],
+					},
+				],
+				rulings: [],
+				openQuestions: [],
+			};
+			manager.appendCustomEntry(USER_INTENT_ENTRY, snap);
+			const forkPoint = manager.getLeafId();
+			manager.appendMessage(askResult("Scope?", "shared"));
+			manager.appendMessage(prompt("keep clean context"));
+			await manager.flush();
+			expect(reader.read(file, need).intent).toEqual(liveView(manager.getBranch(), need).intent);
+			expect(reader.read(file, need).intent.snapshot).toEqual(snap);
+			expect(reader.read(file, need).intent.tail.length).toBe(2);
+
+			if (forkPoint === null) throw new Error("missing forkPoint");
+			manager.branch(forkPoint);
+			manager.appendMessage(prompt("rewound tail"));
+			await manager.flush();
+			expect(reader.read(file, need).intent).toEqual(liveView(manager.getBranch(), need).intent);
+			expect(reader.read(file, need).intent.tail.map((t) => (t.kind === "user" ? t.text : ""))).toEqual(["rewound tail"]);
 		} finally {
 			reader.release();
 		}

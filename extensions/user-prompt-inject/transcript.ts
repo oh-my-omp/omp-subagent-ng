@@ -3,6 +3,16 @@ import type { ToolResultMessage, UserMessage } from "@oh-my-pi/pi-ai";
 import { type SessionEntry, z, type zod } from "@oh-my-pi/pi-coding-agent";
 import { SESSION_TITLE_SLOT_BYTES, type SessionEntryBase, type SessionHeader } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { parseSessionContent } from "@oh-my-pi/pi-coding-agent/session/session-loader";
+import {
+	extractAskAnswers,
+	extractHumanText,
+	parseUserIntentSnapshot,
+	type RawHumanTurn,
+	readUserIntentView,
+	USER_INTENT_ENTRY,
+	type UserIntentSnapshot,
+	type UserIntentView,
+} from "../../omomp-shared/user-intent.ts";
 import { askAnswers, formatAskAnswers } from "../_shared/ask-answers.ts";
 import { type MessageContent, parseStoredContent, textOf } from "../_shared/messages.ts";
 
@@ -10,20 +20,28 @@ const LF = 0x0a;
 const READ_CHUNK_BYTES = 1 << 20;
 const SEAM_BYTES = 64;
 
-export type BranchNeed = { readonly prompts: boolean; readonly answers: boolean };
+export type BranchNeed = { readonly prompts: boolean; readonly answers: boolean; readonly intent?: boolean };
 
 export type RootView = {
 	readonly prompts: { readonly length: number; at(index: number): string };
 	readonly answers: readonly string[];
+	readonly intent: UserIntentView;
 };
 
-type PromptMessage = Pick<UserMessage, "role" | "synthetic" | "attribution"> & { readonly content: MessageContent };
+type PromptMessage = Pick<UserMessage, "role" | "synthetic" | "attribution"> & {
+	readonly content: MessageContent;
+	readonly parentIrc?: unknown;
+};
 
 type AnswerMessage = Pick<ToolResultMessage, "role" | "toolName" | "isError" | "details">;
 
 type RoleMessage = PromptMessage | AnswerMessage;
 
-type StoredEntry = Pick<SessionEntryBase, "type" | "id" | "parentId"> & { readonly message?: unknown };
+type StoredEntry = Pick<SessionEntryBase, "type" | "id" | "parentId"> & {
+	readonly message?: unknown;
+	readonly customType?: unknown;
+	readonly data?: unknown;
+};
 
 const storedHeader: zod.ZodLikeSchema<Pick<SessionHeader, "type" | "id">> = z.object({ type: z.literal("session"), id: z.string() });
 
@@ -32,6 +50,8 @@ const storedEntry: zod.ZodLikeSchema<StoredEntry> = z.object({
 	id: z.string(),
 	parentId: z.union([z.string(), z.null()]),
 	message: z.unknown().optional(),
+	customType: z.unknown().optional(),
+	data: z.unknown().optional(),
 });
 
 const storedMessage: zod.ZodLikeSchema<RoleMessage> = z.union([
@@ -40,6 +60,7 @@ const storedMessage: zod.ZodLikeSchema<RoleMessage> = z.union([
 		content: z.unknown().transform(parseStoredContent),
 		synthetic: z.boolean().optional(),
 		attribution: z.enum(["user", "agent"]).optional(),
+		parentIrc: z.unknown().optional(),
 	}),
 	z.object({
 		role: z.literal("toolResult"),
@@ -56,11 +77,16 @@ type Classified =
 
 const OTHER: Classified = { kind: "other" };
 
-const EMPTY_VIEW: RootView = { prompts: { length: 0, at: () => "" }, answers: [] };
+const EMPTY_INTENT: UserIntentView = { snapshot: null, tail: [], latestHumanEntryId: null };
+
+const EMPTY_VIEW: RootView = { prompts: { length: 0, at: () => "" }, answers: [], intent: EMPTY_INTENT };
+
+type EntryKind = Classified["kind"] | "intent";
 
 type EntryFacts = {
+	readonly id: string;
 	readonly parentId: string | null;
-	readonly kind: Classified["kind"];
+	readonly kind: EntryKind;
 	readonly start: number;
 	readonly end: number;
 };
@@ -104,32 +130,104 @@ function classify(message: RoleMessage): Classified {
 	}
 }
 
+function rawHumanTurnFromStored(id: string, message: RoleMessage): RawHumanTurn | null {
+	switch (message.role) {
+		case "user": {
+			if (message.attribution !== "user" || message.synthetic === true || message.parentIrc !== undefined) return null;
+			const text = extractHumanText(textOf(message.content, "\n"));
+			return text === "" ? null : { kind: "user", entryId: id, text };
+		}
+		case "toolResult": {
+			const answers = extractAskAnswers(message);
+			return answers === null ? null : { kind: "ask", entryId: id, answers };
+		}
+		default: {
+			const unreachable: never = message;
+			return unreachable;
+		}
+	}
+}
+
 export function liveView(branch: readonly SessionEntry[], need: BranchNeed): RootView {
 	const prompts: string[] = [];
 	const answers: string[] = [];
-	for (const entry of branch) {
-		if (entry.type !== "message") continue;
-		const message = entry.message;
-		if (message.role !== "user" && message.role !== "toolResult") continue;
-		const classified = classify(message);
-		if (classified.kind === "prompt" && need.prompts) prompts.push(classified.text);
-		if (classified.kind === "answers" && need.answers) answers.push(classified.text);
+	if (need.prompts || need.answers) {
+		for (const entry of branch) {
+			if (entry.type !== "message") continue;
+			const message = entry.message;
+			if (message.role !== "user" && message.role !== "toolResult") continue;
+			const classified = classify(message);
+			if (classified.kind === "prompt" && need.prompts) prompts.push(classified.text);
+			if (classified.kind === "answers" && need.answers) answers.push(classified.text);
+		}
 	}
-	return { prompts: { length: prompts.length, at: (index) => prompts[index] ?? "" }, answers };
+	const intent = need.intent ? readUserIntentView(branch) : EMPTY_INTENT;
+	return { prompts: { length: prompts.length, at: (index) => prompts[index] ?? "" }, answers, intent };
 }
 
 export function createTranscriptReader(): TranscriptReader {
 	let cursor: Cursor | null = null;
 	let handle: number | null = null;
 	let scratch = new Uint8Array(0);
-	const textAt = (fd: number, facts: EntryFacts | undefined): string => {
-		if (facts === undefined) return "";
+
+	const parseAt = (fd: number, facts: EntryFacts | undefined): StoredEntry | null => {
+		if (facts === undefined) return null;
 		const length = facts.end - facts.start;
 		if (scratch.length < length) scratch = new Uint8Array(length);
-		const entry = storedEntry.safeParse(Bun.JSONL.parseChunk(scratch.subarray(0, readInto(fd, scratch, facts.start, length))).values[0]);
-		const message = entry.success ? messageOf(entry.data) : null;
+		const parsed = storedEntry.safeParse(Bun.JSONL.parseChunk(scratch.subarray(0, readInto(fd, scratch, facts.start, length))).values[0]);
+		return parsed.success ? parsed.data : null;
+	};
+
+	const textAt = (fd: number, facts: EntryFacts | undefined): string => {
+		const entry = parseAt(fd, facts);
+		const message = entry === null ? null : messageOf(entry);
 		const classified = message === null ? OTHER : classify(message);
 		return classified.kind === "other" ? "" : classified.text;
+	};
+
+	const snapshotAt = (fd: number, facts: EntryFacts): UserIntentSnapshot | null => {
+		const entry = parseAt(fd, facts);
+		if (entry === null || entry.type !== "custom" || entry.customType !== USER_INTENT_ENTRY) return null;
+		return parseUserIntentSnapshot(entry.data);
+	};
+
+	const humanTurnAt = (fd: number, facts: EntryFacts): RawHumanTurn | null => {
+		const entry = parseAt(fd, facts);
+		const message = entry === null ? null : messageOf(entry);
+		return message === null ? null : rawHumanTurnFromStored(facts.id, message);
+	};
+
+	const intentViewOf = (fd: number, branch: readonly EntryFacts[]): UserIntentView => {
+		const idToIndex = new Map<string, number>();
+		for (let index = 0; index < branch.length; index++) {
+			const item = branch[index];
+			if (item !== undefined) idToIndex.set(item.id, index);
+		}
+		let snapshot: UserIntentSnapshot | null = null;
+		let coveredIndex = -1;
+		for (let index = branch.length - 1; index >= 0; index--) {
+			const item = branch[index];
+			if (item === undefined || item.kind !== "intent") continue;
+			const candidate = snapshotAt(fd, item);
+			if (candidate === null) continue;
+			const targetIndex = idToIndex.get(candidate.coveredThroughEntryId);
+			if (targetIndex === undefined) continue;
+			snapshot = candidate;
+			coveredIndex = targetIndex;
+			break;
+		}
+		const tail: RawHumanTurn[] = [];
+		for (let index = coveredIndex + 1; index < branch.length; index++) {
+			const item = branch[index];
+			if (item === undefined || (item.kind !== "prompt" && item.kind !== "answers")) continue;
+			const turn = humanTurnAt(fd, item);
+			if (turn !== null) tail.push(turn);
+		}
+		return {
+			snapshot,
+			tail,
+			latestHumanEntryId: tail.at(-1)?.entryId ?? snapshot?.coveredThroughEntryId ?? null,
+		};
 	};
 
 	return {
@@ -148,7 +246,8 @@ export function createTranscriptReader(): TranscriptReader {
 			const branch = branchOf(cursor);
 			const prompts = need.prompts ? branch.filter((facts) => facts.kind === "prompt") : [];
 			const answers = need.answers ? branch.filter((facts) => facts.kind === "answers").map((facts) => textAt(fd, facts)) : [];
-			return { prompts: { length: prompts.length, at: (index) => textAt(fd, prompts[index]) }, answers };
+			const intent = need.intent ? intentViewOf(fd, branch) : EMPTY_INTENT;
+			return { prompts: { length: prompts.length, at: (index) => textAt(fd, prompts[index]) }, answers, intent };
 		},
 		release(): void {
 			if (handle !== null) {
@@ -238,6 +337,12 @@ function absorb(cursor: Cursor, bytes: Buffer, baseOffset: number): void {
 	}
 }
 
+function classifyStoredEntry(entry: StoredEntry): EntryKind {
+	if (entry.type === "custom" && entry.customType === USER_INTENT_ENTRY) return "intent";
+	const message = messageOf(entry);
+	return message === null ? "other" : classify(message).kind;
+}
+
 function absorbRecord(cursor: Cursor, line: Uint8Array, start: number, end: number): void {
 	const value: unknown = Bun.JSONL.parseChunk(line).values[0];
 	if (value === undefined) return;
@@ -248,9 +353,8 @@ function absorbRecord(cursor: Cursor, line: Uint8Array, start: number, end: numb
 	if (cursor.header === "invalid") return;
 	const entry = storedEntry.safeParse(value);
 	if (!entry.success) return;
-	const message = messageOf(entry.data);
-	const kind = message === null ? "other" : classify(message).kind;
-	cursor.entries.set(entry.data.id, { parentId: entry.data.parentId, kind, start, end });
+	const kind = classifyStoredEntry(entry.data);
+	cursor.entries.set(entry.data.id, { id: entry.data.id, parentId: entry.data.parentId, kind, start, end });
 	cursor.leafId = entry.data.id;
 }
 

@@ -37,10 +37,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Pick the oh-my-omp/shared branch
+        id: shared
+        env:
+          BRANCH: ${{ startsWith(github.head_ref, 'tree/') && github.head_ref || github.base_ref || github.ref_name }}
+        run: |
+          ref=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/oh-my-omp/shared "refs/heads/$BRANCH" >/dev/null; then
+            ref="$BRANCH"
+          fi
+          echo "oh-my-omp/shared@$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@main
         with:
           repository: oh-my-omp/shared
-          ref: main
+          ref: ${{ steps.shared.outputs.ref }}
           path: omomp-shared
           persist-credentials: false
 
