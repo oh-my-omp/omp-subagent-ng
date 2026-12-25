@@ -2,9 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `user-prompt-inject` now attaches the shared main-session `user-intent` reconciler and supports the `{{user_intent}}` placeholder for reconciled intent snapshots plus un-reconciled human tail (freezing the initial prefix and delivering subsequent updates via trailing delta reminders).
+
 ### Changed
 
-- Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@b91d813.
+- Updated `PROMPT-INJECT-user-goal.md` to inject `{{user_intent}}` as supplementary background reference rather than full verbatim prompt/ask dumps.
+- Updated the shared copies of `compact-handoff.ts` and `user-intent.ts` to match `oh-my-omp/shared`.
 
 ## [0.12.1] - 2026-12-25
 

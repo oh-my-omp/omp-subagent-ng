@@ -8,7 +8,9 @@ import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import userPromptInject from "../extensions/user-prompt-inject/index.ts";
+import { COMPACT_REGISTRY_SYMBOL } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
+import { USER_INTENT_ENTRY, USER_INTENT_SOURCE, USER_INTENT_SYMBOL, type UserIntentSnapshot } from "../omomp-shared/user-intent.ts";
 import { assistantToolCall, type LogRecord, loadExtension, MAIN_AGENT, recordingLogger, stubSessionHandle } from "./extension-harness.ts";
 
 const root = mkdtempSync(join(tmpdir(), "osm-prompt-inject-"));
@@ -63,12 +65,45 @@ function registerRoot(rootSession: SessionManager | null): void {
 
 async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
 	const logs: LogRecord[] = [];
-	const loaded = await loadExtension((api) => userPromptInject(stubExtensionApi({ on: api.on, logger: recordingLogger(logs) })), { cwd });
-	const ctx = stubExtensionContext({ agent, cwd });
+	const events = {};
+	const loaded = await loadExtension(
+		(api) =>
+			userPromptInject(
+				stubExtensionApi({
+					on: api.on,
+					appendEntry: () => {},
+					events: events as unknown as Parameters<typeof stubExtensionApi>[0]["events"],
+					logger: recordingLogger(logs),
+				}),
+			),
+		{ cwd },
+	);
+	const sessionManager = SessionManager.inMemory(cwd);
+	const ctx = stubExtensionContext({ agent, cwd, sessionManager, model: undefined });
 	await loaded.emit({ type: "session_start" }, ctx);
 	return {
 		logs,
+		sessionManager,
 		warnings: () => logs.filter((log) => log.level === "warn").map((log) => log.message),
+		beforeAgentStart: async () => {
+			const results = await loaded.emit({ type: "before_agent_start", prompt: "go", systemPrompt: [], reason: "prompt" }, ctx);
+			return results.find((item) => item !== undefined);
+		},
+		toolResult: async () => {
+			const results = await loaded.emit(
+				{
+					type: "tool_result",
+					toolCallId: "tc-1",
+					toolName: "read",
+					input: {},
+					content: [{ type: "text", text: "ok" }],
+					isError: false,
+					details: undefined,
+				},
+				ctx,
+			);
+			return results.find((item) => item !== undefined);
+		},
 		context: async (messages: AgentMessage[] = CONVERSATION) => {
 			const [result] = await loaded.emit({ type: "context", messages }, ctx);
 			return result;
@@ -173,16 +208,100 @@ describe("user-prompt-inject", () => {
 		expect(main.logs).toEqual([]);
 	});
 
-	test("the bundled user-goal spec reaches the mentor with the user's requests and ask answers", async () => {
+	test("the bundled user-goal spec reaches the mentor with reconciled intent reference and un-reconciled tail", async () => {
 		const ws = await workspace({}, [userPrompt("ship the release")]);
 		registerRoot(ws.rootSession);
 		const mentor = await start(ws.cwd, { ...WORKER, id: "Mentor-1", name: "mentor:default" });
 		const result = await mentor.context();
 		expect(result).toMatchObject({ messages: [{ role: "developer", attribution: "agent" }, ...CONVERSATION] });
 		expect(JSON.stringify(result)).toContain('<user-prompt-inject name=\\"user-goal\\">');
-		expect(JSON.stringify(result)).toContain('<user_prompt index=\\"0\\">\\nship the release\\n</user_prompt>');
+		expect(JSON.stringify(result)).toContain("<user-intent-reference>");
+		expect(JSON.stringify(result)).toContain("NOT a direct instruction");
+		expect(JSON.stringify(result)).toContain("ship the release");
 		const worker = await start(ws.cwd);
 		expect(await worker.context()).toBeUndefined();
+	});
+
+	test("userPromptInject idempotently attaches the shared user-intent coordinator on the main session", async () => {
+		Reflect.deleteProperty(globalThis, USER_INTENT_SYMBOL);
+		Reflect.deleteProperty(globalThis, COMPACT_REGISTRY_SYMBOL);
+		const events = {};
+		const compactingHandlers: ((event: unknown, ctx: unknown) => unknown)[] = [];
+		const makeApi = () =>
+			stubExtensionApi({
+				on: ((name: string, fn: (event: unknown, ctx: unknown) => unknown) => {
+					if (name === "session.compacting") compactingHandlers.push(fn);
+				}) as unknown as Parameters<typeof stubExtensionApi>[0]["on"],
+				appendEntry: () => {},
+				events: events as unknown as Parameters<typeof stubExtensionApi>[0]["events"],
+				logger: recordingLogger([]),
+			});
+		userPromptInject(makeApi());
+		userPromptInject(makeApi());
+		expect(compactingHandlers.length).toBe(1);
+		const sm = SessionManager.inMemory(root);
+		sm.appendMessage(userPrompt("main goal"));
+		const ctx = stubExtensionContext({ agent: MAIN_AGENT, cwd: root, sessionManager: sm, model: undefined });
+		const res = (await compactingHandlers[0]?.({ type: "session.compacting", sessionId: "s", messages: [] }, ctx)) as
+			| { context?: string[] }
+			| undefined;
+		expect((res?.context ?? []).join("\n")).toContain(`harness-provided [${USER_INTENT_SOURCE}]`);
+	});
+
+	test("user_intent injects snapshot plus un-reconciled tail, freezes the initial prefix across turns, delivers updates via delta stream, and retracts after root branch rewind", async () => {
+		const ws = await workspace({ "PROMPT-INJECT-intent.md": spec("target: *\nname: intent", "{{user_intent}}") }, [
+			userPrompt("initial goal"),
+		]);
+		const firstEntryId = ws.rootSession.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user")?.id;
+		if (firstEntryId === undefined) throw new Error("missing first user entry");
+		const snapshot: UserIntentSnapshot = {
+			version: 1,
+			coveredThroughEntryId: firstEntryId,
+			groups: [
+				{
+					id: "g1",
+					topic: "Release",
+					status: "active",
+					summary: "Ship the reconciled goal",
+					anchors: [{ entryId: firstEntryId, quote: "initial goal" }],
+				},
+			],
+			rulings: [],
+			openQuestions: [],
+		};
+		ws.rootSession.appendCustomEntry(USER_INTENT_ENTRY, snapshot);
+		const baselineLeaf = ws.rootSession.appendMessage(userPrompt("tail clarification"));
+		await ws.rootSession.flush();
+		registerRoot(ws.rootSession);
+
+		const worker = await start(ws.cwd);
+		const turn1 = (await worker.context()) as { messages: AgentMessage[] };
+		expect(turn1.messages.length).toBe(1 + CONVERSATION.length);
+		const initialHead = turn1.messages[0];
+		expect(JSON.stringify(initialHead)).toContain("Ship the reconciled goal");
+		expect(JSON.stringify(initialHead)).toContain("tail clarification");
+		expect(await worker.beforeAgentStart()).toBeUndefined();
+
+		ws.rootSession.appendMessage(userPrompt("brand new requirement"));
+		await ws.rootSession.flush();
+		const turn2 = (await worker.context()) as { messages: AgentMessage[] };
+		expect(turn2.messages[0]).toEqual(initialHead);
+		expect(turn2.messages.length).toBe(1 + CONVERSATION.length);
+
+		const persisted = (await worker.beforeAgentStart()) as { message?: { content?: string } } | undefined;
+		expect(persisted?.message?.content).toContain(`<system-reminder source="${USER_INTENT_SOURCE}">`);
+		expect(persisted?.message?.content).toContain("brand new requirement");
+		worker.sessionManager.appendCustomMessageEntry(USER_INTENT_SOURCE, persisted?.message?.content ?? "", false, undefined, "agent");
+		expect(await worker.beforeAgentStart()).toBeUndefined();
+
+		ws.rootSession.branch(baselineLeaf);
+		ws.rootSession.appendMessage(assistantToolCall("after-rewind", "read", { path: "README.md" }));
+		await ws.rootSession.flush();
+		const retracted = (await worker.beforeAgentStart()) as { message?: { content?: string } } | undefined;
+		expect(retracted?.message?.content).toContain(`<system-reminder source="${USER_INTENT_SOURCE}">`);
+		expect(retracted?.message?.content).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+		const toolRetracted = (await worker.toolResult()) as { additionalContext?: string } | undefined;
+		expect(toolRetracted?.additionalContext).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
 	});
 
 	test("invalid specs are skipped with one warning each, disabled specs silently, and valid ones still apply", async () => {
@@ -200,7 +319,7 @@ describe("user-prompt-inject", () => {
 		registerRoot(ws.rootSession);
 		const worker = await start(ws.cwd);
 		expect(worker.warnings().map((message) => message.replace(/skipping .*PROMPT-INJECT-/, "skipping PROMPT-INJECT-"))).toEqual([
-			'user-prompt-inject: skipping PROMPT-INJECT-bad-placeholder.md: unsupported placeholder "{{user_prompt[x]}}" (use user_prompt[i], user_prompt[a:b] where b may be e, or ask_answers)',
+			'user-prompt-inject: skipping PROMPT-INJECT-bad-placeholder.md: unsupported placeholder "{{user_prompt[x]}}" (use user_prompt[i], user_prompt[a:b] where b may be e, ask_answers, or user_intent)',
 			"user-prompt-inject: skipping PROMPT-INJECT-empty.md: empty body",
 			"user-prompt-inject: skipping PROMPT-INJECT-no-frontmatter.md: missing frontmatter",
 			"user-prompt-inject: skipping PROMPT-INJECT-no-target.md: missing target",
