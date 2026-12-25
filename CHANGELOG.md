@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-26
+
 ### Changed
 
 - Updated the shared copy of `compact-handoff.ts` to oh-my-omp/shared@6a9fb87.
