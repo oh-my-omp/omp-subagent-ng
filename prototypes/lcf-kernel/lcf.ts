@@ -115,6 +115,7 @@ export interface Lcf extends Kernel {
 const isExternal = (atom: Atom): atom is ExtAtom => atom.kind !== "Meets" && atom.kind !== "IntPasses";
 
 export function lcfOf(tool: Tool): Lcf {
+	// SAFETY: OPS lists the Kernel method names, and the kernel tool returns each operation's declared result.
 	const kernel = Object.fromEntries(
 		OPS.map((op) => [
 			op,

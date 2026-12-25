@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { z, type ZodLikeSchema } from "@oh-my-pi/omptype/zod";
 import { createAgentSession, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { omompTool } from "../../omomp-shared/tool-entry.ts";
 
 const ENTRY = "lcf/state";
 const AUDIT = "lcf/audit";
@@ -527,10 +528,10 @@ export default function lcfKernel(pi: ExtensionAPI): void {
 		},
 	};
 
-	pi.registerTool({
+	pi.registerTool(omompTool({
 		name: "lcf",
 		label: "LCF kernel",
-		description: `Runs one operation of the proof kernel. Orchestration code calls it through ${path.join(import.meta.dir, "run.ts")} in an eval cell.`,
+		description: "Runs one operation of the proof kernel. Orchestration calls it through run.ts in an eval cell.",
 		parameters: params,
 		loadMode: "essential",
 		async execute(_id, raw, _signal, _update, ctx) {
@@ -550,7 +551,7 @@ export default function lcfKernel(pi: ExtensionAPI): void {
 				return { content: [{ type: "text", text: message }], details: { refused: message }, isError: true };
 			}
 		},
-	});
+	}));
 }
 
 function conjoined(left: IntThm, right: IntThm): IntThm {
