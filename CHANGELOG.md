@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A `fork_task` child next to omp-todo-ng starts from its parent's cached conversation again and can hand in its result: the child was told that `yield` had been withdrawn and never finished
+
 ## [0.12.0] - 2026-12-25
 
 ### Breaking Changes
