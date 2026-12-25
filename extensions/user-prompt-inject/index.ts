@@ -301,9 +301,7 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 			if (ctx.agent.kind !== "sub" || frozenPrefix === null || !need.intent) return undefined;
 			const current = currentIntentRendered(ctx);
 			if (current === undefined) return undefined;
-			const delta = intentDeltaOf(current, frozenIntentBaseline);
-			if (delta.kind === "none") return undefined;
-			return intentDelta.atPrompt(ctx, delta);
+			return intentDelta.atPrompt(ctx, intentDeltaOf(current, frozenIntentBaseline));
 		} catch (error) {
 			pi.logger.warn("user-prompt-inject: before_agent_start failed", { error: errorText(error) });
 			return undefined;
@@ -315,9 +313,7 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 			if (ctx.agent.kind !== "sub" || frozenPrefix === null || !need.intent) return undefined;
 			const current = currentIntentRendered(ctx);
 			if (current === undefined) return undefined;
-			const delta = intentDeltaOf(current, frozenIntentBaseline);
-			if (delta.kind === "none") return undefined;
-			return intentDelta.afterTools(ctx, delta);
+			return intentDelta.afterTools(ctx, intentDeltaOf(current, frozenIntentBaseline));
 		} catch (error) {
 			pi.logger.warn("user-prompt-inject: tool_result failed", { error: errorText(error) });
 			return undefined;
@@ -344,10 +340,9 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 				}
 			}
 			if (need.intent) {
-				const currentIntent = renderUserIntentReference(root.view.intent);
 				if (frozenPrefix === null) {
 					frozenPrefix = active.map((spec) => renderSpec(spec, root.view)).join("\n\n");
-					frozenIntentBaseline = currentIntent;
+					frozenIntentBaseline = renderUserIntentReference(root.view.intent);
 				}
 				const headMessage: DeveloperMessage = {
 					role: "developer",
@@ -355,17 +350,6 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 					attribution: "agent",
 					timestamp: event.messages[0]?.timestamp ?? Date.now(),
 				};
-				const delta = intentDeltaOf(currentIntent, frozenIntentBaseline);
-				const pending = delta.kind === "none" ? undefined : intentDelta.atPrompt(ctx, delta);
-				if (pending !== undefined) {
-					const tailMessage: DeveloperMessage = {
-						role: "developer",
-						content: [{ type: "text", text: pending.message.content }],
-						attribution: "agent",
-						timestamp: event.messages.at(-1)?.timestamp ?? Date.now(),
-					};
-					return { messages: [headMessage, ...event.messages, tailMessage] };
-				}
 				return { messages: [headMessage, ...event.messages] };
 			}
 			const text = active.map((spec) => renderSpec(spec, root.view)).join("\n\n");
