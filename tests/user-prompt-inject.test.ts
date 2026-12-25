@@ -258,7 +258,12 @@ describe("user-prompt-inject", () => {
 		const res = (await compactingHandlers[0]?.({ type: "session.compacting", sessionId: "s", messages: [] }, ctx)) as
 			| { context?: string[] }
 			| undefined;
-		expect((res?.context ?? []).join("\n")).toContain(`harness-provided [${USER_INTENT_SOURCE}]`);
+		const items = res?.context ?? [];
+		expect(items.join("\n")).toContain(`harness-provided [${USER_INTENT_SOURCE}]`);
+		const guidance = items.find((item) => item.startsWith(`guidance [${USER_INTENT_SOURCE}]\n`));
+		expect(guidance).toBeDefined();
+		expect(guidance).toContain("<user-intent-reference>");
+		expect(guidance).toContain("main goal");
 	});
 
 	test("user_intent injects snapshot plus un-reconciled tail, freezes the initial prefix across turns, delivers updates via delta stream, and retracts after root branch rewind", async () => {
