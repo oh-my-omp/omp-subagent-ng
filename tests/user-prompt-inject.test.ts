@@ -11,7 +11,15 @@ import userPromptInject from "../extensions/user-prompt-inject/index.ts";
 import { COMPACT_REGISTRY_SYMBOL } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { USER_INTENT_ENTRY, USER_INTENT_SOURCE, USER_INTENT_SYMBOL, type UserIntentSnapshot } from "../omomp-shared/user-intent.ts";
-import { assistantToolCall, type LogRecord, loadExtension, MAIN_AGENT, recordingLogger, stubSessionHandle } from "./extension-harness.ts";
+import {
+	assistantToolCall,
+	hostSessions,
+	type LogRecord,
+	loadExtension,
+	MAIN_AGENT,
+	recordingLogger,
+	stubSessionHandle,
+} from "./extension-harness.ts";
 
 const root = mkdtempSync(join(tmpdir(), "osm-prompt-inject-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -63,7 +71,7 @@ function registerRoot(rootSession: SessionManager | null): void {
 	});
 }
 
-async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
+async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER, sessionManager: SessionManager = SessionManager.inMemory(cwd)) {
 	const logs: LogRecord[] = [];
 	const events = {};
 	const loaded = await loadExtension(
@@ -78,7 +86,6 @@ async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
 			),
 		{ cwd },
 	);
-	const sessionManager = SessionManager.inMemory(cwd);
 	const ctx = stubExtensionContext({ agent, cwd, sessionManager, model: undefined });
 	await loaded.emit({ type: "session_start" }, ctx);
 	return {
@@ -103,6 +110,12 @@ async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
 				ctx,
 			);
 			return results.find((item) => item !== undefined);
+		},
+		turnStart: async () => {
+			await loaded.emit({ type: "turn_start", turnIndex: 0, timestamp: Date.now() }, ctx);
+		},
+		agentEnd: async () => {
+			await loaded.emit({ type: "agent_end", messages: [] }, ctx);
 		},
 		context: async (messages: AgentMessage[] = CONVERSATION) => {
 			const [result] = await loaded.emit({ type: "context", messages }, ctx);
@@ -302,6 +315,301 @@ describe("user-prompt-inject", () => {
 		expect(retracted?.message?.content).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
 		const toolRetracted = (await worker.toolResult()) as { additionalContext?: string } | undefined;
 		expect(toolRetracted?.additionalContext).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+	});
+
+	test("persists and splices user_intent delta on IRC wake without breaking prefix monotonicity or duplicating across turns", async () => {
+		const sessions = hostSessions();
+		try {
+			const ws = await workspace({ "PROMPT-INJECT-intent.md": spec("target: *\nname: intent", "{{user_intent}}") }, [
+				userPrompt("initial goal"),
+			]);
+			const baselineLeaf = ws.rootSession.getLeafId();
+			if (baselineLeaf === null) throw new Error("missing baseline leaf");
+			registerRoot(ws.rootSession);
+
+			const subSm = SessionManager.inMemory(ws.cwd);
+			const subSession = sessions.create({ agentId: "Mentor-1", sessionManager: subSm });
+			AgentRegistry.global().register({
+				id: "Mentor-1",
+				displayName: "Mentor-1",
+				kind: "sub",
+				parentId: "Main",
+				status: "running",
+				session: subSession,
+			});
+
+			const mentor = await start(ws.cwd, { ...WORKER, id: "Mentor-1", name: "mentor:default" }, subSm);
+			const turn1Msg: UserMessage = { role: "user", content: "review plan", timestamp: 1700 };
+			const turn1 = (await mentor.context([turn1Msg])) as { messages: AgentMessage[] };
+			expect(turn1.messages.length).toBe(2);
+			const initialHead = turn1.messages[0];
+			expect(JSON.stringify(initialHead)).toContain("initial goal");
+
+			const reply1 = assistantToolCall("m-1", "noop", {}, 1701);
+			subSession.agent.appendMessage(turn1Msg);
+			subSession.sessionManager.appendMessage(turn1Msg);
+			subSession.agent.appendMessage(reply1);
+			subSession.sessionManager.appendMessage(reply1);
+
+			ws.rootSession.appendMessage(userPrompt("new main requirement"));
+			await ws.rootSession.flush();
+
+			const irc1: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "follow up via irc",
+				display: true,
+				attribution: "agent",
+				timestamp: 1702,
+			};
+			const turn2 = (await mentor.context([...subSession.agent.state.messages, irc1])) as { messages: AgentMessage[] };
+			expect(turn2.messages[0]).toEqual(initialHead);
+			expect(turn2.messages.length).toBe(5);
+			expect(turn2.messages[1]).toEqual(turn1Msg);
+			expect(turn2.messages[2]).toEqual(reply1);
+			const deltaMsg = turn2.messages[3];
+			expect(deltaMsg).toMatchObject({ role: "custom", customType: USER_INTENT_SOURCE });
+			if (deltaMsg === undefined || deltaMsg.role !== "custom" || typeof deltaMsg.content !== "string") {
+				throw new Error("expected custom string delta message");
+			}
+			expect(deltaMsg.content).toContain(`<system-reminder source="${USER_INTENT_SOURCE}">`);
+			expect(deltaMsg.content).toContain("new main requirement");
+			expect(turn2.messages[4]).toEqual(irc1);
+			expect(subSession.agent.state.messages.at(-1)).toEqual(deltaMsg);
+
+			const entryCountAfterStep1 = subSm.getEntries().length;
+			const agentCountAfterStep1 = subSession.agent.state.messages.length;
+			subSession.agent.appendMessage(irc1);
+			subSession.sessionManager.appendCustomMessageEntry("irc:incoming", "follow up via irc", true, undefined, "agent", 1702);
+			const toolCallReply = assistantToolCall("m-2", "read", { path: "a.ts" }, 1703);
+			const toolRes: ToolResultMessage = {
+				role: "toolResult",
+				toolCallId: "m-2",
+				toolName: "read",
+				content: [{ type: "text", text: "ok" }],
+				isError: false,
+				timestamp: 1704,
+			};
+			subSession.agent.appendMessage(toolCallReply);
+			subSession.sessionManager.appendMessage(toolCallReply);
+			subSession.agent.appendMessage(toolRes);
+			subSession.sessionManager.appendMessage(toolRes);
+
+			const turn2Step2 = (await mentor.context([turn1Msg, reply1, irc1, toolCallReply, toolRes])) as { messages: AgentMessage[] };
+			expect(turn2Step2.messages.length).toBe(7);
+			expect(turn2Step2.messages.slice(0, turn2.messages.length)).toEqual(turn2.messages);
+			expect(turn2Step2.messages[5]).toEqual(toolCallReply);
+			expect(turn2Step2.messages[6]).toEqual(toolRes);
+			expect(subSm.getEntries().length).toBe(entryCountAfterStep1 + 3);
+			expect(subSession.agent.state.messages.length).toBe(agentCountAfterStep1 + 3);
+
+			const finalReply2 = assistantToolCall("m-2b", "noop", {}, 1705);
+			subSession.agent.appendMessage(finalReply2);
+			subSession.sessionManager.appendMessage(finalReply2);
+			await mentor.agentEnd();
+
+			const irc2: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "second follow up with no new intent",
+				display: true,
+				attribution: "agent",
+				timestamp: 1706,
+			};
+			const turn3 = (await mentor.context([...subSession.agent.state.messages, irc2])) as { messages: AgentMessage[] };
+			expect(turn3.messages.length).toBe(9);
+			expect(turn3.messages.slice(0, turn2Step2.messages.length)).toEqual(turn2Step2.messages);
+			expect(turn3.messages[7]).toEqual(finalReply2);
+			expect(turn3.messages[8]).toEqual(irc2);
+			expect(await mentor.beforeAgentStart()).toBeUndefined();
+
+			subSession.agent.appendMessage(irc2);
+			subSession.sessionManager.appendCustomMessageEntry(
+				"irc:incoming",
+				"second follow up with no new intent",
+				true,
+				undefined,
+				"agent",
+				1706,
+			);
+			const reply3 = assistantToolCall("m-3", "noop", {}, 1707);
+			subSession.agent.appendMessage(reply3);
+			subSession.sessionManager.appendMessage(reply3);
+
+			ws.rootSession.branch(baselineLeaf);
+			ws.rootSession.appendMessage(assistantToolCall("after-rewind", "read", { path: "README.md" }));
+			await ws.rootSession.flush();
+
+			const irc3: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "third follow up after rewind",
+				display: true,
+				attribution: "agent",
+				timestamp: 1708,
+			};
+			const turn4 = (await mentor.context([...subSession.agent.state.messages, irc3])) as { messages: AgentMessage[] };
+			expect(turn4.messages.slice(0, turn3.messages.length)).toEqual(turn3.messages);
+			expect(JSON.stringify(turn4.messages[10])).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+			expect(turn4.messages[11]).toEqual(irc3);
+
+			subSession.agent.appendMessage(irc3);
+			subSession.sessionManager.appendCustomMessageEntry("irc:incoming", "third follow up after rewind", true, undefined, "agent", 1708);
+			const reply4 = assistantToolCall("m-4", "noop", {}, 1709);
+			subSession.agent.appendMessage(reply4);
+			subSession.sessionManager.appendMessage(reply4);
+			await mentor.agentEnd();
+
+			ws.rootSession.appendMessage(userPrompt("second divergent requirement"));
+			await ws.rootSession.flush();
+			const irc4: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "fourth follow up with new intent",
+				display: true,
+				attribution: "agent",
+				timestamp: 1710,
+			};
+			const turn5 = (await mentor.context([...subSession.agent.state.messages, irc4])) as { messages: AgentMessage[] };
+			expect(turn5.messages.slice(0, turn4.messages.length)).toEqual(turn4.messages);
+			expect(JSON.stringify(turn5.messages[13])).toContain("second divergent requirement");
+			subSession.agent.appendMessage(irc4);
+			subSession.sessionManager.appendCustomMessageEntry(
+				"irc:incoming",
+				"fourth follow up with new intent",
+				true,
+				undefined,
+				"agent",
+				1710,
+			);
+			const reply5 = assistantToolCall("m-5", "noop", {}, 1711);
+			subSession.agent.appendMessage(reply5);
+			subSession.sessionManager.appendMessage(reply5);
+			await mentor.agentEnd();
+
+			ws.rootSession.branch(baselineLeaf);
+			ws.rootSession.appendMessage(assistantToolCall("after-second-rewind", "read", { path: "README.md" }));
+			await ws.rootSession.flush();
+			const irc5: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "fifth follow up after second rewind",
+				display: true,
+				attribution: "agent",
+				timestamp: 1712,
+			};
+			const turn6 = (await mentor.context([...subSession.agent.state.messages, irc5])) as { messages: AgentMessage[] };
+			expect(turn6.messages.slice(0, turn5.messages.length)).toEqual(turn5.messages);
+			const secondRetraction = turn6.messages[16];
+			if (secondRetraction === undefined || secondRetraction.role !== "custom" || typeof secondRetraction.content !== "string") {
+				throw new Error("expected second retraction custom message");
+			}
+			expect(secondRetraction.content).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+			expect(turn6.messages[17]).toEqual(irc5);
+		} finally {
+			await sessions.disposeAll();
+			sessions.close();
+		}
+	});
+
+	test("does not duplicate or re-persist user_intent deltas already staged by before_agent_start or tool_result before persistence settles", async () => {
+		const sessions = hostSessions();
+		try {
+			const ws = await workspace({ "PROMPT-INJECT-intent.md": spec("target: *\nname: intent", "{{user_intent}}") }, [
+				userPrompt("initial goal"),
+			]);
+			registerRoot(ws.rootSession);
+
+			const subSm = SessionManager.inMemory(ws.cwd);
+			const subSession = sessions.create({ agentId: "Worker-Dedup", sessionManager: subSm });
+			AgentRegistry.global().register({
+				id: "Worker-Dedup",
+				displayName: "Worker-Dedup",
+				kind: "sub",
+				parentId: "Main",
+				status: "running",
+				session: subSession,
+			});
+
+			const worker = await start(ws.cwd, { ...WORKER, id: "Worker-Dedup", name: "osm-worker" }, subSm);
+			const turn1Msg: UserMessage = { role: "user", content: "start", timestamp: 1800 };
+			await worker.context([turn1Msg]);
+			const reply1 = assistantToolCall("w-1", "noop", {}, 1801);
+			subSession.agent.appendMessage(turn1Msg);
+			subSession.sessionManager.appendMessage(turn1Msg);
+			subSession.agent.appendMessage(reply1);
+			subSession.sessionManager.appendMessage(reply1);
+
+			ws.rootSession.appendMessage(userPrompt("requirement from before_agent_start"));
+			await ws.rootSession.flush();
+
+			const beforeStartResult = (await worker.beforeAgentStart()) as
+				| { message?: { customType: string; content: string; display: boolean; attribution: "agent" } }
+				| undefined;
+			if (!beforeStartResult?.message) throw new Error("expected before_agent_start delta");
+			const stagedBeforeStart: AgentMessage = {
+				role: "custom",
+				customType: beforeStartResult.message.customType,
+				content: beforeStartResult.message.content,
+				display: beforeStartResult.message.display,
+				attribution: beforeStartResult.message.attribution,
+				timestamp: 1802,
+			};
+			const nextPrompt: UserMessage = { role: "user", content: "continue", timestamp: 1803 };
+
+			const entriesBefore = subSm.getEntries().length;
+			const agentMsgsBefore = subSession.agent.state.messages.length;
+			const ctxAfterBeforeStart = (await worker.context([...subSession.agent.state.messages, stagedBeforeStart, nextPrompt])) as {
+				messages: AgentMessage[];
+			};
+			expect(subSm.getEntries().length).toBe(entriesBefore);
+			expect(subSession.agent.state.messages.length).toBe(agentMsgsBefore);
+			const beforeStartMatches = ctxAfterBeforeStart.messages.filter((m) => m.role === "custom" && m.customType === USER_INTENT_SOURCE);
+			expect(beforeStartMatches.length).toBe(1);
+
+			subSession.agent.appendMessage(stagedBeforeStart);
+			subSession.sessionManager.appendCustomMessageEntry(
+				stagedBeforeStart.customType,
+				stagedBeforeStart.content,
+				stagedBeforeStart.display,
+				undefined,
+				stagedBeforeStart.attribution,
+				stagedBeforeStart.timestamp,
+			);
+			subSession.agent.appendMessage(nextPrompt);
+			subSession.sessionManager.appendMessage(nextPrompt);
+			await worker.turnStart();
+
+			ws.rootSession.appendMessage(userPrompt("requirement from tool_result"));
+			await ws.rootSession.flush();
+			const toolDelta = (await worker.toolResult()) as { additionalContext?: string } | undefined;
+			if (!toolDelta?.additionalContext) throw new Error("expected tool_result additionalContext");
+			const stagedToolContext: AgentMessage = {
+				role: "developer",
+				content: [{ type: "text", text: toolDelta.additionalContext }],
+				attribution: "agent",
+				timestamp: 1804,
+			};
+
+			const entriesBeforeToolCtx = subSm.getEntries().length;
+			const agentMsgsBeforeToolCtx = subSession.agent.state.messages.length;
+			const ctxAfterTool = (await worker.context([...subSession.agent.state.messages, stagedToolContext])) as {
+				messages: AgentMessage[];
+			};
+			expect(subSm.getEntries().length).toBe(entriesBeforeToolCtx);
+			expect(subSession.agent.state.messages.length).toBe(agentMsgsBeforeToolCtx);
+			const toolMatches = ctxAfterTool.messages.filter(
+				(m) =>
+					m.role === "custom" &&
+					m.customType === USER_INTENT_SOURCE &&
+					typeof m.content === "string" &&
+					m.content.includes("requirement from tool_result"),
+			);
+			expect(toolMatches.length).toBe(0);
+		} finally {
+			await sessions.disposeAll();
+			sessions.close();
+		}
 	});
 
 	test("invalid specs are skipped with one warning each, disabled specs silently, and valid ones still apply", async () => {
