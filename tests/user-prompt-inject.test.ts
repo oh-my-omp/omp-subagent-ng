@@ -11,7 +11,15 @@ import userPromptInject from "../extensions/user-prompt-inject/index.ts";
 import { COMPACT_REGISTRY_SYMBOL } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { USER_INTENT_ENTRY, USER_INTENT_SOURCE, USER_INTENT_SYMBOL, type UserIntentSnapshot } from "../omomp-shared/user-intent.ts";
-import { assistantToolCall, type LogRecord, loadExtension, MAIN_AGENT, recordingLogger, stubSessionHandle } from "./extension-harness.ts";
+import {
+	assistantToolCall,
+	hostSessions,
+	type LogRecord,
+	loadExtension,
+	MAIN_AGENT,
+	recordingLogger,
+	stubSessionHandle,
+} from "./extension-harness.ts";
 
 const root = mkdtempSync(join(tmpdir(), "osm-prompt-inject-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -63,7 +71,7 @@ function registerRoot(rootSession: SessionManager | null): void {
 	});
 }
 
-async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
+async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER, sessionManager: SessionManager = SessionManager.inMemory(cwd)) {
 	const logs: LogRecord[] = [];
 	const events = {};
 	const loaded = await loadExtension(
@@ -78,7 +86,6 @@ async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER) {
 			),
 		{ cwd },
 	);
-	const sessionManager = SessionManager.inMemory(cwd);
 	const ctx = stubExtensionContext({ agent, cwd, sessionManager, model: undefined });
 	await loaded.emit({ type: "session_start" }, ctx);
 	return {
@@ -302,6 +309,121 @@ describe("user-prompt-inject", () => {
 		expect(retracted?.message?.content).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
 		const toolRetracted = (await worker.toolResult()) as { additionalContext?: string } | undefined;
 		expect(toolRetracted?.additionalContext).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+	});
+
+	test("persists and splices user_intent delta on IRC wake without breaking prefix monotonicity or duplicating across turns", async () => {
+		const sessions = hostSessions();
+		try {
+			const ws = await workspace({ "PROMPT-INJECT-intent.md": spec("target: *\nname: intent", "{{user_intent}}") }, [
+				userPrompt("initial goal"),
+			]);
+			const baselineLeaf = ws.rootSession.getLeafId();
+			if (baselineLeaf === null) throw new Error("missing baseline leaf");
+			registerRoot(ws.rootSession);
+
+			const subSm = SessionManager.inMemory(ws.cwd);
+			const subSession = sessions.create({ agentId: "Mentor-1", sessionManager: subSm });
+			AgentRegistry.global().register({
+				id: "Mentor-1",
+				displayName: "Mentor-1",
+				kind: "sub",
+				parentId: "Main",
+				status: "running",
+				session: subSession,
+			});
+
+			const mentor = await start(ws.cwd, { ...WORKER, id: "Mentor-1", name: "mentor:default" }, subSm);
+			const turn1Msg: UserMessage = { role: "user", content: "review plan", timestamp: 1700 };
+			const turn1 = (await mentor.context([turn1Msg])) as { messages: AgentMessage[] };
+			expect(turn1.messages.length).toBe(2);
+			const initialHead = turn1.messages[0];
+			expect(JSON.stringify(initialHead)).toContain("initial goal");
+
+			const reply1 = assistantToolCall("m-1", "noop", {}, 1701);
+			subSession.agent.appendMessage(turn1Msg);
+			subSession.sessionManager.appendMessage(turn1Msg);
+			subSession.agent.appendMessage(reply1);
+			subSession.sessionManager.appendMessage(reply1);
+
+			ws.rootSession.appendMessage(userPrompt("new main requirement"));
+			await ws.rootSession.flush();
+
+			const irc1: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "follow up via irc",
+				display: true,
+				attribution: "agent",
+				timestamp: 1702,
+			};
+			const turn2 = (await mentor.context([...subSession.agent.state.messages, irc1])) as { messages: AgentMessage[] };
+			expect(turn2.messages[0]).toEqual(initialHead);
+			expect(turn2.messages.length).toBe(5);
+			expect(turn2.messages[1]).toEqual(turn1Msg);
+			expect(turn2.messages[2]).toEqual(reply1);
+			const deltaMsg = turn2.messages[3];
+			expect(deltaMsg).toMatchObject({ role: "custom", customType: USER_INTENT_SOURCE });
+			if (deltaMsg === undefined || deltaMsg.role !== "custom" || typeof deltaMsg.content !== "string") {
+				throw new Error("expected custom string delta message");
+			}
+			expect(deltaMsg.content).toContain(`<system-reminder source="${USER_INTENT_SOURCE}">`);
+			expect(deltaMsg.content).toContain("new main requirement");
+			expect(turn2.messages[4]).toEqual(irc1);
+			expect(subSession.agent.state.messages.at(-1)).toEqual(deltaMsg);
+
+			subSession.agent.appendMessage(irc1);
+			subSession.sessionManager.appendCustomMessageEntry("irc:incoming", "follow up via irc", true, undefined, "agent", 1702);
+			const reply2 = assistantToolCall("m-2", "noop", {}, 1703);
+			subSession.agent.appendMessage(reply2);
+			subSession.sessionManager.appendMessage(reply2);
+
+			const irc2: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "second follow up with no new intent",
+				display: true,
+				attribution: "agent",
+				timestamp: 1704,
+			};
+			const turn3 = (await mentor.context([...subSession.agent.state.messages, irc2])) as { messages: AgentMessage[] };
+			expect(turn3.messages.length).toBe(7);
+			expect(turn3.messages.slice(0, turn2.messages.length)).toEqual(turn2.messages);
+			expect(turn3.messages[6]).toEqual(irc2);
+			expect(await mentor.beforeAgentStart()).toBeUndefined();
+
+			subSession.agent.appendMessage(irc2);
+			subSession.sessionManager.appendCustomMessageEntry(
+				"irc:incoming",
+				"second follow up with no new intent",
+				true,
+				undefined,
+				"agent",
+				1704,
+			);
+			const reply3 = assistantToolCall("m-3", "noop", {}, 1705);
+			subSession.agent.appendMessage(reply3);
+			subSession.sessionManager.appendMessage(reply3);
+
+			ws.rootSession.branch(baselineLeaf);
+			ws.rootSession.appendMessage(assistantToolCall("after-rewind", "read", { path: "README.md" }));
+			await ws.rootSession.flush();
+
+			const irc3: AgentMessage = {
+				role: "custom",
+				customType: "irc:incoming",
+				content: "third follow up after rewind",
+				display: true,
+				attribution: "agent",
+				timestamp: 1706,
+			};
+			const turn4 = (await mentor.context([...subSession.agent.state.messages, irc3])) as { messages: AgentMessage[] };
+			expect(turn4.messages.slice(0, turn3.messages.length)).toEqual(turn3.messages);
+			expect(JSON.stringify(turn4.messages[8])).toContain(`The earlier reminders from ${USER_INTENT_SOURCE} no longer apply.`);
+			expect(turn4.messages[9]).toEqual(irc3);
+		} finally {
+			await sessions.disposeAll();
+			sessions.close();
+		}
 	});
 
 	test("invalid specs are skipped with one warning each, disabled specs silently, and valid ones still apply", async () => {

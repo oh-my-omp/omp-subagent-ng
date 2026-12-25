@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { DeveloperMessage } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { getAgentDir } from "@oh-my-pi/pi-utils/dirs";
 import { createDeltaStream, type Delta } from "../../omomp-shared/context-delta.ts";
 import { attachUserIntent, renderUserIntentReference, USER_INTENT_SOURCE } from "../../omomp-shared/user-intent.ts";
@@ -230,6 +232,22 @@ function intentDeltaOf(current: string | null, baseline: string | null): Delta {
 	return { kind: "text", body: current };
 }
 
+function sameMessageSlot(a: AgentMessage, b: AgentMessage): boolean {
+	if (a.role !== b.role || a.timestamp !== b.timestamp) return false;
+	if (a.role === "custom" && b.role === "custom") return a.customType === b.customType;
+	return true;
+}
+
+function committedInsertIndex(eventMessages: readonly AgentMessage[], committed: readonly AgentMessage[]): number {
+	const last = committed.at(-1);
+	if (last === undefined) return 0;
+	for (let i = eventMessages.length - 1; i >= 0; i--) {
+		const candidate = eventMessages[i];
+		if (candidate !== undefined && sameMessageSlot(candidate, last)) return i + 1;
+	}
+	return Math.min(committed.length, eventMessages.length);
+}
+
 export default function userPromptInject(pi: ExtensionAPI): void {
 	attachUserIntent(pi);
 
@@ -340,6 +358,7 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 				}
 			}
 			if (need.intent) {
+				const initialTurn = frozenPrefix === null;
 				if (frozenPrefix === null) {
 					frozenPrefix = active.map((spec) => renderSpec(spec, root.view)).join("\n\n");
 					frozenIntentBaseline = renderUserIntentReference(root.view.intent);
@@ -350,6 +369,36 @@ export default function userPromptInject(pi: ExtensionAPI): void {
 					attribution: "agent",
 					timestamp: event.messages[0]?.timestamp ?? Date.now(),
 				};
+				if (!initialTurn && ctx.agent.kind === "sub") {
+					const pending = intentDelta.atPrompt(ctx, intentDeltaOf(renderUserIntentReference(root.view.intent), frozenIntentBaseline));
+					if (pending !== undefined) {
+						const selfRef = AgentRegistry.global().get(ctx.agent.id);
+						const selfSession = selfRef?.session && isLocalAgentSession(selfRef.session) ? selfRef.session : undefined;
+						if (selfSession !== undefined) {
+							const customMsg: CustomMessage = {
+								role: "custom",
+								customType: pending.message.customType,
+								content: pending.message.content,
+								display: pending.message.display,
+								attribution: pending.message.attribution,
+								timestamp: Date.now(),
+							};
+							const insertAt = committedInsertIndex(event.messages, selfSession.agent.state.messages);
+							selfSession.agent.appendMessage(customMsg);
+							selfSession.sessionManager.appendCustomMessageEntry(
+								customMsg.customType,
+								customMsg.content,
+								customMsg.display,
+								undefined,
+								customMsg.attribution,
+								customMsg.timestamp,
+							);
+							return {
+								messages: [headMessage, ...event.messages.slice(0, insertAt), customMsg, ...event.messages.slice(insertAt)],
+							};
+						}
+					}
+				}
 				return { messages: [headMessage, ...event.messages] };
 			}
 			const text = active.map((spec) => renderSpec(spec, root.view)).join("\n\n");
