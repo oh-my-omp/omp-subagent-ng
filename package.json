@@ -31,7 +31,8 @@
 			"./extensions/user-prompt-inject/index.ts",
 			"./extensions/subagent-usage/index.ts",
 			"./extensions/role-guard/index.ts",
-			"./extensions/delegation-guard/index.ts"
+			"./extensions/delegation-guard/index.ts",
+			"./extensions/orchestrator-kb/index.ts"
 		],
 		"settings": {
 			"delegation": {
