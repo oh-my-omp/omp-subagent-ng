@@ -157,7 +157,7 @@ export function normalizePython(cell: string): PythonCell {
 
 const WRAPPED_NAME = /(?<![\w)\]])\(([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\)/g;
 
-function pythonCallee(text: string): string {
+export function pythonCallee(text: string): string {
 	let callee = text
 		.normalize("NFKC")
 		.replace(/#[^\n]*/g, "")

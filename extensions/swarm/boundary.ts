@@ -9,7 +9,7 @@ import {
 	SWARM_MESSAGE_TOOL,
 	SWARM_TOOL,
 } from "../_shared/orchestrator.ts";
-import { type CommandVerdict, classifyEvalCell, classifyShellCommand } from "./commands.ts";
+import { type CommandVerdict, type CompletionRejection, classifyEvalCell, classifyShellCommand } from "./commands.ts";
 
 const ALLOWED_ORCHESTRATOR_WRITE_SCHEMES = ["agent://", "proc://", "local://"] as const;
 const FORBIDDEN_ORCHESTRATOR_FILE_TOOLS = new Set(["edit", "ast_edit", "delete"]);
@@ -51,6 +51,26 @@ const forkTaskInputSchema = z.object({ tasks: z.array(forkTaskItemSchema) }).pas
 
 export type BoundaryVerdict = { readonly kind: "allow" } | { readonly kind: "block"; readonly reason: string };
 
+const ALLOWED_COMPLETION_MODELS_LIST =
+	'`"smol"`, `"@smol"`, `"@tiny"`, `"@task-free"`, `"@task-low"`, `"@task-mid"` (with optional `:<thinkingLevel>` suffix on those `@` roles), or a user-tagged `"m<N>"`';
+
+function completionModelReason(offender: string, rejection: CompletionRejection): string {
+	switch (rejection.kind) {
+		case "colon_collision":
+			return `${ORCHESTRATOR_AGENT} blocked \`eval\` ${offender}: \`${rejection.requested}\` is parsed by the host as the built-in \`@task\` role with thinking suffix \`:${rejection.tier}\`, not the \`task:${rejection.tier}\` tier. Use a colon-free low/mid role literal such as \`@task-low\`, \`@task-mid\`, \`@task-free\`, or \`smol\` (allowed: ${ALLOWED_COMPLETION_MODELS_LIST}).`;
+		case "omitted":
+			return `${ORCHESTRATOR_AGENT} blocked \`eval\` ${offender}: \`completion()\` omitted \`model\`, which defaults to the heavyweight \`default\` model. Pass an explicit string-literal model selector (${ALLOWED_COMPLETION_MODELS_LIST}), or use \`judge()\` / \`judge_batch()\` for classification.`;
+		case "dynamic":
+			return `${ORCHESTRATOR_AGENT} blocked \`eval\` ${offender}: \`completion()\` passed a dynamic \`model\` expression (\`${rejection.expression}\`), which cannot be statically verified as an allowed low/mid model. Pass an explicit string-literal model selector (${ALLOWED_COMPLETION_MODELS_LIST}).`;
+		case "disallowed_model":
+			return `${ORCHESTRATOR_AGENT} blocked \`eval\` ${offender}: \`completion()\` requested disallowed model \`${rejection.requested}\`. \`swarm:orchestrator\` only permits low/mid or user-tagged models in \`eval\` \`completion()\` (${ALLOWED_COMPLETION_MODELS_LIST}).`;
+		default: {
+			const unreachable: never = rejection;
+			return unreachable;
+		}
+	}
+}
+
 function inspectionVerdict(tool: "bash" | "eval", verdict: CommandVerdict): BoundaryVerdict {
 	switch (verdict.kind) {
 		case "inspect":
@@ -64,6 +84,11 @@ function inspectionVerdict(tool: "bash" | "eval", verdict: CommandVerdict): Boun
 			return {
 				kind: "block",
 				reason: `${ORCHESTRATOR_AGENT} does not wait inside \`${tool}\`; ${verdict.offender} only passes time, and while it runs no child result, message or overtime notice reaches you. End your turn instead: each of them wakes you. For something outside your tree (CI, a deploy), run the waiting command with \`sh\` in a \`flow\`, whose end wakes you too.`,
+			};
+		case "completion_model":
+			return {
+				kind: "block",
+				reason: completionModelReason(verdict.offender, verdict.rejection),
 			};
 		default: {
 			const unreachable: never = verdict;
