@@ -1,6 +1,7 @@
 ---
 name: task:free
-description: "General-purpose probe tier (model configured in config.yml). Handles any bounded slice outside design and core work, but each result is low-trust: fits work whose output needs no independent validation — leads, candidates, and probes whose errors are harmless or surface in the caller's next step. Never assign it any design or core work: architecture, domain types and state model, interfaces and cross-slice contracts, the central logic of a change, or the design of docs, prompts, skills, or agent definitions. Cannot spawn subagents and runs without mentor, todo, or completion-judge overhead."
+model: "@task-free"
+description: "General-purpose probe tier (model configured via modelRoles.task-free, or task.agentModelOverrides). Handles any bounded slice outside design and core work, but each result is low-trust: fits work whose output needs no independent validation — leads, candidates, and probes whose errors are harmless or surface in the caller's next step. Never assign it any design or core work: architecture, domain types and state model, interfaces and cross-slice contracts, the central logic of a change, or the design of docs, prompts, skills, or agent definitions. Cannot spawn subagents and runs without mentor, todo, or completion-judge overhead."
 output:
   properties:
     report:

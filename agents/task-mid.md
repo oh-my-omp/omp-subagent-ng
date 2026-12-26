@@ -1,6 +1,7 @@
 ---
 name: task:mid
-description: "General-purpose escalation tier above `task:low` (model configured in config.yml): handles bounded slices outside design and core work that need cross-file behavioral synthesis, subtle root-cause debugging, or real runtime E2E/PTY/sandbox/browser verification, with stronger expected judgment and trustworthiness than `task:low` and `task:free`, and settles disagreements between them. Never assign it any design or core work: architecture, domain types and state model, interfaces and cross-slice contracts, the central logic of a change, or the design of docs, prompts, skills, or agent definitions. It cannot delegate: its only subagent is `mentor:default` for plan review, so hand it a slice it executes itself."
+model: "@task-mid"
+description: "General-purpose escalation tier above `task:low` (model configured via modelRoles.task-mid, or task.agentModelOverrides): handles bounded slices outside design and core work that need cross-file behavioral synthesis, subtle root-cause debugging, or real runtime E2E/PTY/sandbox/browser verification, with stronger expected judgment and trustworthiness than `task:low` and `task:free`, and settles disagreements between them. Never assign it any design or core work: architecture, domain types and state model, interfaces and cross-slice contracts, the central logic of a change, or the design of docs, prompts, skills, or agent definitions. It cannot delegate: its only subagent is `mentor:default` for plan review, so hand it a slice it executes itself."
 spawns: mentor:default
 completionJudge: true
 splitCheck: true

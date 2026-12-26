@@ -21,8 +21,8 @@ Everything else is ordinary code: \`if\`, loops, recursion, \`try\`/\`catch\`, f
 \`\`\`ts
 type Slice = { goal: string; tests: string };
 
-const scout = agent<(request: string) => Slice[]>("flow:scout", "Split this request into slices that can be built independently, each with the test file that checks it.", { model: "task:low" });
-const build = agent<(slice: Slice, failure?: string) => string[]>("flow:worker", "Implement this slice. \`failure\`, when present, is the output of the check your last attempt failed. Return the files you changed.", { model: "task:low", prepare: "bun install" });
+const scout = agent<(request: string) => Slice[]>("flow:scout", "Split this request into slices that can be built independently, each with the test file that checks it.", { model: "@task-low" });
+const build = agent<(slice: Slice, failure?: string) => string[]>("flow:worker", "Implement this slice. \`failure\`, when present, is the output of the check your last attempt failed. Return the files you changed.", { model: "@task-low", prepare: "bun install" });
 
 function checked(slice: Slice, tries: number, failure?: string): string[] | { error: string } {
   const files = build(slice, failure);
@@ -103,7 +103,7 @@ const AGENTS = `# Agents of a flow
 
 | Option | Meaning |
 |---|---|
-| \`model\` | Name of the agent whose model setting the subagent runs on, such as \`"task:low"\`. The \`flow:\` roles have no model of their own and need it. |
+| \`model\` | A configured \`@<role>\` from \`modelRoles\` (such as \`"@task-low"\` or \`"@task-mid"\`) or the name of an agent whose model setting it uses (such as \`"task:low"\`). Never pass \`"@task:low"\` (colon form): OMP parses \`:low\` as a thinking suffix on built-in \`@task\`. The \`flow:\` roles have no model of their own and need \`model\`. |
 | \`prepare\` | A command run in the subagent's workspace before its first turn, such as \`"bun install"\`. When it fails, the call fails. |
 
 Every call is a new subagent that knows only its task and inputs. Put into them everything it needs: project rules, the request behind a slice, the output of a failed check.
@@ -122,7 +122,7 @@ A call returns \`{ error }\`, a text that says why, when:
 - an input does not have its declared type;
 - the subagent was cancelled on its own while the flow went on;
 - \`task.isolation.apply\` is off and the agent needs a worktree, since its changes would never reach the checkout;
-- there is no such agent, or neither it nor \`model\` names a model.
+- there is no such agent, \`model\` uses a colon-colliding \`@task:low\` form, or neither it nor \`model\` resolves to a configured model role/setting.
 
 Calling an agent wrongly throws instead: an object without a type, a missing input, or one too many.
 
@@ -131,8 +131,8 @@ To have questions decided inside the flow, hand the error on:
 \`\`\`ts
 type Slice = { goal: string; tests: string };
 
-const build = agent<(slice: Slice, ruling?: string) => string[]>("flow:worker", "Implement this slice. \`ruling\`, when present, decides what the slice leaves open. Return the files you changed.", { model: "task:low" });
-const rule = agent<(slice: Slice, question: string) => string>("flow:adjudicator", "Decide the question a worker raised about this slice. Return a complete instruction for the worker.", { model: "task:high" });
+const build = agent<(slice: Slice, ruling?: string) => string[]>("flow:worker", "Implement this slice. \`ruling\`, when present, decides what the slice leaves open. Return the files you changed.", { model: "@task-low" });
+const rule = agent<(slice: Slice, question: string) => string>("flow:adjudicator", "Decide the question a worker raised about this slice. Return a complete instruction for the worker.", { model: "@task-high" });
 
 function settled(slice: Slice): string[] | { error: string } {
   const files = build(slice);

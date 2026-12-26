@@ -1,5 +1,6 @@
 ---
 name: reviewer
+model: "@reviewer"
 description: Code review specialist for quality/security analysis
 tools:
   - read

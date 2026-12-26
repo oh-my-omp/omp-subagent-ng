@@ -35,21 +35,27 @@ export function bindAgent(session: AgentSession, agent: AgentDefinition): Bindin
 	const model = session.model;
 	const thinkingLevel = session.thinkingLevel;
 	const activeModelPattern = model ? `${model.provider}/${model.id}${thinkingLevel ? `:${thinkingLevel}` : ""}` : undefined;
-	const [pattern] = resolveAgentModelPatterns({
+	const patterns = resolveAgentModelPatterns({
 		settingsOverride: cfgTaskAgentModelOverrides.get(session.settings)[agent.name],
 		agentModel: agent.model,
 		settings: session.settings,
 		activeModelPattern,
 	});
+	const pattern = patterns[0];
 	if (pattern === undefined) return { kind: "unresolved", agent: agent.name, pattern };
-	const parsed = resolveModelOverride([pattern], session.modelRegistry, session.settings);
-	if (!parsed.model) return { kind: "unresolved", agent: agent.name, pattern };
-	const thinking = parsed.explicitThinkingLevel ? parsed.thinkingLevel : agent.thinkingLevel;
+	const parsed = resolveModelOverride(patterns, session.modelRegistry, session.settings);
+	const resolved = parsed.model
+		? parsed
+		: activeModelPattern === undefined
+			? parsed
+			: resolveModelOverride([activeModelPattern], session.modelRegistry, session.settings);
+	if (!resolved.model) return { kind: "unresolved", agent: agent.name, pattern };
+	const thinking = resolved.explicitThinkingLevel ? resolved.thinkingLevel : agent.thinkingLevel;
 	return {
 		kind: "resolved",
 		agent: agent.name,
-		pattern,
-		model: parsed.model,
+		pattern: parsed.model ? pattern : (activeModelPattern ?? pattern),
+		model: resolved.model,
 		thinking: thinking === "auto" || thinking === ThinkingLevel.Inherit ? undefined : thinking,
 	};
 }
