@@ -1,20 +1,32 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent";
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { type AgentSession, Settings } from "@oh-my-pi/pi-coding-agent";
 import { resolveAgentModelSelection } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { resolveFlowModel } from "../extensions/flow/dispatch.ts";
 import { flowTopics } from "../extensions/flow/docs.ts";
+import { roleResolver } from "../extensions/fork-task/role.ts";
 import { readonlyModel } from "../extensions/role-guard/index.ts";
+import { bindAgent } from "../extensions/subagent-usage/agents.ts";
+import { hostSessions } from "./extension-harness.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const AGENTS_DIR = join(REPO_ROOT, "agents");
 const scratch = mkdtempSync(join(tmpdir(), "osm-roster-roles-"));
 mkdirSync(join(scratch, ".omp"), { recursive: true });
 symlinkSync(AGENTS_DIR, join(scratch, ".omp", "agents"));
-afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+const sessions = hostSessions();
+afterAll(() => {
+	sessions.close();
+	rmSync(scratch, { recursive: true, force: true });
+});
+afterEach(async () => {
+	await sessions.disposeAll();
+});
 
 const EXPECTED_ROSTER_ROLES: Readonly<Record<string, string>> = {
 	"task:high": "@task-high",
@@ -166,5 +178,126 @@ describe("flow model option resolution", () => {
 		const orchestrator = readFileSync(join(AGENTS_DIR, "swarm-orchestrator.md"), "utf8");
 		expect(orchestrator).toContain("@task-low");
 		expect(orchestrator).toContain("@task:low");
+	});
+});
+
+function makeModel(template: Model<Api>, provider: string, id: string): Model<Api> {
+	return { ...template, provider, id, name: id };
+}
+
+function sessionWithRegistry(
+	settings: Settings,
+	activeSpec: readonly [string, string],
+	availableSpecs: readonly (readonly [string, string])[],
+): AgentSession {
+	const base = sessions.create({ settings, sessionManager: SessionManager.inMemory(scratch) });
+	const template = base.modelRegistry.getAll()[0];
+	if (!template) throw new Error("expected at least one catalog model");
+	const active = makeModel(template, activeSpec[0], activeSpec[1]);
+	const available = availableSpecs.map(([provider, id]) => makeModel(template, provider, id));
+	const overrides: Record<PropertyKey, unknown> = {
+		model: active,
+		thinkingLevel: "low",
+		modelRegistry: { getAvailable: () => available },
+		getSessionAgents: () => [],
+	};
+	return new Proxy(base, {
+		get(target, prop) {
+			if (Object.hasOwn(overrides, prop)) return overrides[prop];
+			const value = Reflect.get(target, prop, target);
+			return typeof value === "function" ? value.bind(target) : value;
+		},
+	});
+}
+
+describe("bindAgent and fork_task roleResolver with @<role> roster bindings", () => {
+	const mainSpec = ["anthropic", "claude-opus-5-6"] as const;
+	const lowSpec = ["anthropic", "claude-haiku-5-5"] as const;
+	const midSpec = ["anthropic", "claude-sonnet-5-6"] as const;
+
+	test("bindAgent resolves multi-candidate @<role> chains with the matched candidate pattern and falls back to activeModel when unbound", async () => {
+		const agents = await discoverShippedAgents();
+		const low = getAgent(agents, "task:low");
+		const readonly = getAgent(agents, "task:readonly");
+		expect(low).toBeDefined();
+		expect(readonly).toBeDefined();
+		if (!low || !readonly) return;
+
+		const boundSettings = Settings.isolated({
+			modelRoles: {
+				"task-low": "missing/first:high,anthropic/claude-haiku-5-5:high",
+			},
+		});
+		const boundSession = sessionWithRegistry(boundSettings, mainSpec, [mainSpec, lowSpec]);
+		const bound = bindAgent(boundSession, low);
+		expect(bound.kind).toBe("resolved");
+		if (bound.kind === "resolved") {
+			expect(bound.model.id).toBe("claude-haiku-5-5");
+			expect(bound.pattern).toBe("anthropic/claude-haiku-5-5:high");
+		}
+		const readonlyBound = bindAgent(boundSession, readonly);
+		expect(readonlyBound.kind).toBe("resolved");
+		if (readonlyBound.kind === "resolved") {
+			expect(readonlyBound.model.id).toBe("claude-haiku-5-5");
+			expect(readonlyBound.pattern).toBe("anthropic/claude-haiku-5-5:high");
+		}
+
+		const unboundSession = sessionWithRegistry(Settings.isolated({}), mainSpec, [mainSpec, lowSpec]);
+		const fallback = bindAgent(unboundSession, low);
+		expect(fallback.kind).toBe("resolved");
+		if (fallback.kind === "resolved") {
+			expect(fallback.model.id).toBe("claude-opus-5-6");
+			expect(fallback.pattern).toBe("anthropic/claude-opus-5-6:low");
+		}
+	});
+
+	test("fork_task roleResolver resolves configured @<role>, honors overrides, and falls back to parent model when @<role> is unbound", async () => {
+		const configuredSession = sessionWithRegistry(
+			Settings.isolated({
+				modelRoles: {
+					"task-low": "missing/first:high,anthropic/claude-haiku-5-5:high",
+					"task-mid": "anthropic/claude-sonnet-5-6:low",
+				},
+			}),
+			mainSpec,
+			[mainSpec, lowSpec, midSpec],
+		);
+		const resolveConfigured = roleResolver(configuredSession);
+		const lowRole = await resolveConfigured("task:low");
+		expect(lowRole.kind).toBe("role");
+		if (lowRole.kind === "role") {
+			expect(lowRole.model).toEqual(["@task-low"]);
+			expect(lowRole.modelId).toBe("claude-haiku-5-5");
+		}
+		const midRole = await resolveConfigured("task:mid");
+		expect(midRole.kind).toBe("role");
+		if (midRole.kind === "role") {
+			expect(midRole.model).toEqual(["@task-mid"]);
+			expect(midRole.modelId).toBe("claude-sonnet-5-6");
+		}
+
+		const overrideSession = sessionWithRegistry(
+			Settings.isolated({
+				modelRoles: { "task-low": "anthropic/claude-haiku-5-5:high" },
+				"task.agentModelOverrides": { "task:low": "anthropic/claude-sonnet-5-6:low" },
+			}),
+			mainSpec,
+			[mainSpec, lowSpec, midSpec],
+		);
+		const overriddenRole = await roleResolver(overrideSession)("task:low");
+		expect(overriddenRole.kind).toBe("role");
+		if (overriddenRole.kind === "role") {
+			expect(overriddenRole.model).toBe("anthropic/claude-sonnet-5-6:low");
+			expect(overriddenRole.modelId).toBe("claude-sonnet-5-6");
+		}
+
+		const unboundSession = sessionWithRegistry(Settings.isolated({}), mainSpec, [mainSpec, lowSpec]);
+		const resolveUnbound = roleResolver(unboundSession);
+		const unboundRole = await resolveUnbound("task:low");
+		expect(unboundRole.kind).toBe("role");
+		if (unboundRole.kind === "role") {
+			expect(unboundRole.model).toEqual(["@task-low"]);
+			expect(unboundRole.modelId).toBe("claude-opus-5-6");
+		}
 	});
 });

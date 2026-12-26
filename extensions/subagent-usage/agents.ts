@@ -41,20 +41,31 @@ export function bindAgent(session: AgentSession, agent: AgentDefinition): Bindin
 		settings: session.settings,
 		activeModelPattern,
 	});
-	const pattern = patterns[0];
-	if (pattern === undefined) return { kind: "unresolved", agent: agent.name, pattern };
-	const parsed = resolveModelOverride(patterns, session.modelRegistry, session.settings);
-	const resolved = parsed.model
-		? parsed
-		: activeModelPattern === undefined
-			? parsed
-			: resolveModelOverride([activeModelPattern], session.modelRegistry, session.settings);
-	if (!resolved.model) return { kind: "unresolved", agent: agent.name, pattern };
+	const firstPattern = patterns[0];
+	if (firstPattern === undefined) return { kind: "unresolved", agent: agent.name, pattern: undefined };
+	let matchedPattern: string | undefined;
+	let resolved: ReturnType<typeof resolveModelOverride> = { explicitThinkingLevel: false };
+	for (const candidate of patterns) {
+		const attempt = resolveModelOverride([candidate], session.modelRegistry, session.settings);
+		if (attempt.model) {
+			matchedPattern = candidate;
+			resolved = attempt;
+			break;
+		}
+	}
+	if (!resolved.model && activeModelPattern !== undefined) {
+		const fallback = resolveModelOverride([activeModelPattern], session.modelRegistry, session.settings);
+		if (fallback.model) {
+			matchedPattern = activeModelPattern;
+			resolved = fallback;
+		}
+	}
+	if (!resolved.model || matchedPattern === undefined) return { kind: "unresolved", agent: agent.name, pattern: firstPattern };
 	const thinking = resolved.explicitThinkingLevel ? resolved.thinkingLevel : agent.thinkingLevel;
 	return {
 		kind: "resolved",
 		agent: agent.name,
-		pattern: parsed.model ? pattern : (activeModelPattern ?? pattern),
+		pattern: matchedPattern,
 		model: resolved.model,
 		thinking: thinking === "auto" || thinking === ThinkingLevel.Inherit ? undefined : thinking,
 	};
