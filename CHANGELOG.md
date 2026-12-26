@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Updated the shared copies of `model-policy.ts`, `tool-entry.ts`, `user-intent.ts` to oh-my-omp/shared@afd2c4e.
 - Bound the shipped roster agents (`task:high`, `task:mid`, `task:low`, `task:readonly`, `task:free`, `discuss:divergent`, `discuss:steady`, `mentor:default`, `reviewer`) to colon-free `modelRoles` aliases (`@task-high`, `@task-mid`, `@task-low`, `@task-free`, `@discuss-divergent`, `@discuss-steady`, `@mentor-default`, `@reviewer`) in frontmatter so subagents, `flow`, `fork_task`, and `eval` `completion()` share one authoritative model source while keeping `task.agentModelOverrides` as a per-agent override.
 - Updated `flow`'s `agent(..., { model })` option to resolve configured `@<role>` aliases in addition to agent names, rejecting colon-colliding `@task:low`-style forms and unbound roles instead of falling back to the caller model.
 
