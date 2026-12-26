@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { inspectEval, type Load, type LoadTarget, registerEvalGuard } from "../extensions/flow/eval-guard.ts";
+import {
+	inspectEval,
+	type Load,
+	type LoadTarget,
+	normalizePython,
+	pythonCallee,
+	registerEvalGuard,
+} from "../extensions/flow/eval-guard.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { loadExtension } from "./extension-harness.ts";
 
@@ -224,5 +231,13 @@ describe("eval guard: the refusal follows the session's delegation tools", () =>
 		expect(verdict?.reason).toContain("This session has no flow tool to start subagents through.");
 		expect(verdict?.reason).not.toContain("help://");
 		expect((await run("py", 'agent("x")'))?.reason).toBe(verdict?.reason);
+	});
+
+	test("eval-guard keeps exporting normalizePython and pythonCallee from the shared helper", () => {
+		expect(normalizePython("%load helper.py\n%time agent('x')")).toEqual({
+			code: "\nagent('x')",
+			loads: ["helper.py"],
+		});
+		expect(pythonCallee("(\uff43ompletion)")).toBe("completion");
 	});
 });
