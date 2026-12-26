@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-26
+
 ### Added
 
 - Added an `eval` `completion()` model guardrail in `swarm:orchestrator`'s boundary (`extensions/swarm/commands.ts`, `extensions/swarm/boundary.ts`) that allows only explicit string-literal low/mid roles (`"smol"`, `"@smol"`, `"@tiny"`, `"@task-free"`, `"@task-low"`, `"@task-mid"` with optional thinking suffix) or user-tagged `"m<N>"` models, blocking omitted, dynamic, colon-colliding (`@task:low`, etc.), and flagship/unlisted models before execution.
