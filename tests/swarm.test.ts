@@ -866,6 +866,10 @@ describe("hard boundaries", () => {
 		);
 		expect(allowedOrch).toBeUndefined();
 
+		const swarmCommands = readFileSync(join(import.meta.dir, "..", "extensions", "swarm", "commands.ts"), "utf8");
+		expect(swarmCommands).toContain("../_shared/eval-python.ts");
+		expect(swarmCommands).not.toContain("../flow/");
+
 		for (const ctx of [mainCtx, workerCtx]) {
 			for (const input of [
 				{ language: "py", code: 'completion("x")' },
