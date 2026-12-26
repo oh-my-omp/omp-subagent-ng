@@ -778,4 +778,90 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		sideTurnRelease.resolve({ replyText: "{}" });
 		await Bun.sleep(10);
 	});
+
+	test("parent direct scheduler retains compact-handoff state after an in-process child loads orchestratorKb", async () => {
+		const kbRoot = makeTempDir("kb-multi-inst-");
+		const cwd = makeTempDir("kb-multi-inst-repo-");
+		commitKbPatch(
+			{
+				modelOps: [{ op: "add", modelId: "claude-sonnet-5-6", text: "父会话 compact 后仍可见" }],
+			},
+			{ kbRoot, projectRoot: cwd },
+			1_000,
+		);
+
+		const parentSession = sessions.create({ agentId: "MainParent" });
+		const childSession = sessions.create({ agentId: "MainParent.Leaf" });
+		registerAgent({
+			id: "MainParent",
+			kind: "main",
+			displayName: "main",
+			status: "running",
+			session: parentSession,
+			sessionFile: null,
+			createdAt: 10,
+		});
+		registerAgent({
+			id: "MainParent.Leaf",
+			kind: "sub",
+			parentId: "MainParent",
+			displayName: "task:low",
+			status: "running",
+			session: childSession,
+			sessionFile: null,
+			createdAt: 20,
+		});
+
+		const parentLoaded = await loadExtension((pi) =>
+			installOrchestratorKb(pi, {
+				kbRoot,
+				isDirectMain: async () => true,
+				resolveActiveModels: async () => new Set(["claude-sonnet-5-6"]),
+			}),
+		);
+		const parentCtx = stubExtensionContext({
+			cwd,
+			model: undefined,
+			sessionManager: parentSession.sessionManager,
+			agent: { kind: "main", id: "MainParent", name: "main", depth: 0 },
+		});
+		await parentLoaded.emit({ type: "session_start" }, parentCtx);
+
+		const childLoaded = await loadExtension((pi) =>
+			installOrchestratorKb(pi, {
+				kbRoot: makeTempDir("kb-other-"),
+				isDirectMain: async () => false,
+				resolveActiveModels: async () => new Set(),
+			}),
+		);
+		const childCtx = stubExtensionContext({
+			cwd,
+			model: undefined,
+			sessionManager: childSession.sessionManager,
+			agent: { kind: "sub", id: "MainParent.Leaf", name: "task:low", depth: 1, parentId: "MainParent" },
+		});
+		await childLoaded.emit({ type: "session_start" }, childCtx);
+
+		const coordinator = getSharedCompactCoordinator();
+		const compactionEntry: CompactionEntry = {
+			type: "compaction",
+			id: "cmp-parent",
+			parentId: null,
+			timestamp: new Date(2_000).toISOString(),
+			summary: "summary",
+			firstKeptEntryId: "k1",
+			tokensBefore: 1000,
+		};
+		const origParentBranch = parentSession.sessionManager.getBranch.bind(parentSession.sessionManager);
+		parentSession.sessionManager.getBranch = () => [...origParentBranch(), compactionEntry] as SessionEntry[];
+		const origChildBranch = childSession.sessionManager.getBranch.bind(childSession.sessionManager);
+		childSession.sessionManager.getBranch = () => [...origChildBranch(), compactionEntry] as SessionEntry[];
+
+		const parentDue = coordinator.dueHandoffs(parentCtx);
+		expect(parentDue.length).toBe(1);
+		expect(parentDue[0]).toContain("父会话 compact 后仍可见");
+		expect(parentDue[0]).toContain(`<system-reminder source="${ORCHESTRATOR_KB_SOURCE}">`);
+
+		expect(coordinator.dueHandoffs(childCtx)).toEqual([]);
+	});
 });
