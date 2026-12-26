@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CompactionEntry, EphemeralTurnOptions, SessionEntry, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentRegistry, type RegisterInput } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { FORK_AGENT, ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { parseHarvestReply, runHarvest } from "../extensions/orchestrator-kb/harvest.ts";
@@ -339,6 +340,24 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 
 		const leafRes = await loaded.emit({ type: "before_agent_start", prompt: "leaf", systemPrompt: [], reason: "prompt" }, leafCtx);
 		expect(leafRes.every((r) => r === undefined)).toBe(true);
+
+		const compactionEntry: CompactionEntry = {
+			type: "compaction",
+			id: "cmp-leaf",
+			parentId: null,
+			timestamp: new Date(3000).toISOString(),
+			summary: "summary",
+			firstKeptEntryId: "k1",
+			tokensBefore: 1000,
+		};
+		for (const [session, ctx] of [
+			[forkSession, forkCtx],
+			[leafSession, leafCtx],
+		] as const) {
+			const orig = session.sessionManager.getBranch.bind(session.sessionManager);
+			session.sessionManager.getBranch = () => [...orig(), compactionEntry] as SessionEntry[];
+			expect(getSharedCompactCoordinator().dueHandoffs(ctx)).toEqual([]);
+		}
 	});
 
 	test("pre-compact harvest commits new lesson, invalidates prepared compact snapshot, and post-compact handoff re-injects latest snapshot", async () => {
@@ -552,5 +571,211 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		await loaded.emit(yieldResult, orchCtx);
 		await Bun.sleep(20);
 		expect(calls).toEqual(["Main", "Swarm"]);
+	});
+
+	test("background flow completion and throw are recorded in ledger and trigger agent_end harvest", async () => {
+		const kbRoot = makeTempDir("kb-flow-");
+		const cwd = makeTempDir("kb-flow-repo-");
+		const jobManager = new AsyncJobManager({ onJobComplete: () => {} });
+		const orchSession = sessions.create({ agentId: "Swarm", asyncJobManager: jobManager });
+		const prompts: string[] = [];
+
+		registerAgent({
+			id: "Swarm",
+			kind: "sub",
+			parentId: "Main",
+			displayName: ORCHESTRATOR_AGENT,
+			status: "running",
+			session: orchSession,
+			sessionFile: null,
+			createdAt: 10,
+		});
+
+		const loaded = await loadExtension((pi) =>
+			installOrchestratorKb(pi, {
+				kbRoot,
+				idleCooldownMs: 0,
+				runSideTurnForSession: () => async (opts) => {
+					prompts.push(opts.promptText);
+					return {
+						replyText: JSON.stringify({
+							tipOps: [{ op: "add", scope: "global", topic: "工具边界", text: "flow 结束结果自动汇总" }],
+						}),
+					};
+				},
+			}),
+		);
+
+		const orchCtx = stubExtensionContext({
+			cwd,
+			model: undefined,
+			sessionManager: orchSession.sessionManager,
+			agent: { kind: "sub", id: "Swarm", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" },
+		});
+		await loaded.emit({ type: "session_start" }, orchCtx);
+
+		const doneJobId = jobManager.register("task", "flow", async () => "flow finished; it returned:\n[]", {
+			id: "flow",
+			ownerId: "Swarm",
+		});
+		await jobManager.getJob(doneJobId)?.promise;
+		await loaded.emit({ type: "agent_end", messages: [] }, orchCtx);
+		await Bun.sleep(20);
+		expect(prompts.length).toBe(1);
+		expect(prompts[0]).toContain('"flowCompleted": 1');
+		expect(prompts[0]).toContain('"flowFailed": 0');
+
+		const threwJobId = jobManager.register("task", "flow", async () => "flow THREW: boom", {
+			id: "flow",
+			ownerId: "Swarm",
+		});
+		await jobManager.getJob(threwJobId)?.promise;
+		await loaded.emit({ type: "agent_end", messages: [] }, orchCtx);
+		await Bun.sleep(20);
+		expect(prompts.length).toBe(2);
+		expect(prompts[1]).toContain('"flowFailed": 1');
+		expect(prompts[1]).toContain('"hasHighSignal": true');
+	});
+
+	test("session_before_compact respects timeout and abort signal even when reusing in-flight idle harvest, and leaf subagents trigger zero side turns", async () => {
+		const kbRoot = makeTempDir("kb-abort-");
+		const cwd = makeTempDir("kb-abort-repo-");
+		const txDir = makeTempDir("kb-abort-tx-");
+		const orchSession = sessions.create({ agentId: "Swarm" });
+		const leafSession = sessions.create({ agentId: "Swarm.Leaf" });
+		const sideTurnRelease = Promise.withResolvers<{ replyText: string }>();
+		const calledBy: string[] = [];
+
+		registerAgent({
+			id: "Swarm",
+			kind: "sub",
+			parentId: "Main",
+			displayName: ORCHESTRATOR_AGENT,
+			status: "running",
+			session: orchSession,
+			sessionFile: null,
+			createdAt: 10,
+		});
+		registerAgent({
+			id: "Swarm.Leaf",
+			kind: "sub",
+			parentId: "Swarm",
+			displayName: "task:low",
+			status: "running",
+			session: leafSession,
+			sessionFile: null,
+			createdAt: 15,
+		});
+		const childFile = makeChildTranscript(txDir, "Swarm.C1", {
+			agent: "task:low",
+			requestedModel: "deepseek-v4.1-flash",
+			actualModel: "claude-sonnet-5-6",
+			fallback: true,
+		});
+		registerAgent({
+			id: "Swarm.C1",
+			kind: "sub",
+			parentId: "Swarm",
+			displayName: "task:low",
+			status: "parked",
+			session: null,
+			sessionFile: childFile,
+			createdAt: 20,
+		});
+
+		const loaded = await loadExtension((pi) =>
+			installOrchestratorKb(pi, {
+				kbRoot,
+				idleCooldownMs: 0,
+				preCompactTimeoutMs: 40,
+				idleTimeoutMs: 5_000,
+				runSideTurnForSession: (session) => async () => {
+					calledBy.push(session.getAgentId() ?? "");
+					return sideTurnRelease.promise;
+				},
+			}),
+		);
+
+		const orchCtx = stubExtensionContext({
+			cwd,
+			model: undefined,
+			sessionManager: orchSession.sessionManager,
+			agent: { kind: "sub", id: "Swarm", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" },
+		});
+		const leafCtx = stubExtensionContext({
+			cwd,
+			model: undefined,
+			sessionManager: leafSession.sessionManager,
+			agent: { kind: "sub", id: "Swarm.Leaf", name: "task:low", depth: 2, parentId: "Swarm" },
+		});
+
+		await loaded.emit({ type: "session_start" }, orchCtx);
+		await loaded.emit({ type: "session_start" }, leafCtx);
+
+		await loaded.emit({ type: "agent_end", messages: [] }, leafCtx);
+		await loaded.emit(
+			{
+				type: "session_before_compact",
+				preparation: {
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					recentMessages: [],
+					fileOps: { read: new Set(), edited: new Set(), written: new Set() },
+					firstKeptEntryId: "k1",
+					tokensBefore: 1000,
+				},
+				branchEntries: [],
+				signal: new AbortController().signal,
+			} as unknown as Parameters<typeof loaded.emit>[0],
+			leafCtx,
+		);
+		expect(calledBy).toEqual([]);
+
+		await loaded.emit({ type: "agent_end", messages: [] }, orchCtx);
+		await Bun.sleep(10);
+		expect(calledBy).toEqual(["Swarm"]);
+
+		const startTimeout = Date.now();
+		await loaded.emit(
+			{
+				type: "session_before_compact",
+				preparation: {
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					recentMessages: [],
+					fileOps: { read: new Set(), edited: new Set(), written: new Set() },
+					firstKeptEntryId: "k1",
+					tokensBefore: 1000,
+				},
+				branchEntries: [],
+				signal: new AbortController().signal,
+			} as unknown as Parameters<typeof loaded.emit>[0],
+			orchCtx,
+		);
+		expect(Date.now() - startTimeout).toBeLessThan(500);
+
+		const aborted = new AbortController();
+		aborted.abort();
+		const startAbort = Date.now();
+		await loaded.emit(
+			{
+				type: "session_before_compact",
+				preparation: {
+					messagesToSummarize: [],
+					turnPrefixMessages: [],
+					recentMessages: [],
+					fileOps: { read: new Set(), edited: new Set(), written: new Set() },
+					firstKeptEntryId: "k1",
+					tokensBefore: 1000,
+				},
+				branchEntries: [],
+				signal: aborted.signal,
+			} as unknown as Parameters<typeof loaded.emit>[0],
+			orchCtx,
+		);
+		expect(Date.now() - startAbort).toBeLessThan(100);
+
+		sideTurnRelease.resolve({ replyText: "{}" });
+		await Bun.sleep(10);
 	});
 });

@@ -49,7 +49,9 @@ interface SessionRuntimeState {
 	isScheduler: boolean;
 	activeModels: ReadonlySet<string> | undefined;
 	readonly harvestedChildIds: Set<string>;
+	readonly seenFlowJobKeys: Set<string>;
 	readonly signals: SessionSignals;
+	unsubscribeJobs: (() => void) | undefined;
 	lastHarvestAt: number;
 	inFlight: { readonly controller: AbortController; readonly promise: Promise<HarvestOutcome> } | null;
 }
@@ -59,10 +61,42 @@ function createRuntimeState(): SessionRuntimeState {
 		isScheduler: false,
 		activeModels: undefined,
 		harvestedChildIds: new Set(),
+		seenFlowJobKeys: new Set(),
 		signals: createSessionSignals(),
+		unsubscribeJobs: undefined,
 		lastHarvestAt: 0,
 		inFlight: null,
 	};
+}
+
+function awaitBoundedOutcome(promise: Promise<HarvestOutcome>, timeoutMs: number, externalSignal?: AbortSignal): Promise<HarvestOutcome> {
+	const timeout = AbortSignal.timeout(timeoutMs);
+	const combined = externalSignal ? AbortSignal.any([externalSignal, timeout]) : timeout;
+	if (combined.aborted) return Promise.resolve({ kind: "skipped", reason: "aborted or timed out" });
+	const expired = Promise.withResolvers<HarvestOutcome>();
+	const onAbort = () => expired.resolve({ kind: "skipped", reason: "aborted or timed out" });
+	combined.addEventListener("abort", onAbort, { once: true });
+	return Promise.race([promise, expired.promise]).finally(() => {
+		combined.removeEventListener("abort", onAbort);
+	});
+}
+
+function observeSettledFlowJobs(session: AgentSession, schedulerId: string, state: SessionRuntimeState): void {
+	const manager = session.asyncJobManager;
+	if (manager === undefined) return;
+	for (const job of manager.getAllJobs()) {
+		if (job.type !== "task" || job.label !== "flow") continue;
+		if (job.ownerId !== undefined && job.ownerId !== schedulerId) continue;
+		if (job.status === "running") continue;
+		const key = `${job.id}#${job.generation}`;
+		if (state.seenFlowJobKeys.has(key)) continue;
+		state.seenFlowJobKeys.add(key);
+		if (job.status === "failed" || (job.resultText?.trimStart().startsWith("flow THREW:") ?? false)) {
+			state.signals.flowFailed += 1;
+		} else if (job.status === "completed") {
+			state.signals.flowCompleted += 1;
+		}
+	}
 }
 
 async function defaultIsDirectMain(ctx: ExtensionContext): Promise<boolean> {
@@ -100,10 +134,24 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 
 	const abortInFlight = (sessionManager: object): void => {
 		const state = states.get(sessionManager);
-		if (state?.inFlight !== null && state?.inFlight !== undefined) {
+		if (state === undefined) return;
+		state.unsubscribeJobs?.();
+		state.unsubscribeJobs = undefined;
+		if (state.inFlight !== null) {
 			state.inFlight.controller.abort();
 			state.inFlight = null;
 		}
+	};
+
+	const subscribeFlowJobs = (session: AgentSession, schedulerId: string, state: SessionRuntimeState): void => {
+		state.unsubscribeJobs?.();
+		state.unsubscribeJobs = undefined;
+		const manager = session.asyncJobManager;
+		if (manager === undefined) return;
+		observeSettledFlowJobs(session, schedulerId, state);
+		state.unsubscribeJobs = manager.onJobsChanged(() => {
+			observeSettledFlowJobs(session, schedulerId, state);
+		});
 	};
 
 	const detectScheduler = async (ctx: ExtensionContext): Promise<boolean> => {
@@ -138,7 +186,8 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 			if (session === undefined) return;
 			const cwd = ctx.cwd ?? session.sessionManager.getCwd();
 			const state = stateOf(ctx.sessionManager);
-			await detectScheduler(ctx);
+			const isScheduler = await detectScheduler(ctx);
+			if (isScheduler) subscribeFlowJobs(session, ctx.agent.id, state);
 			attachOrchestratorKbTopics(session, {
 				kbRoot,
 				cwd,
@@ -159,9 +208,12 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 	const triggerHarvest = (ctx: ExtensionContext, timeoutMs: number, externalSignal?: AbortSignal): Promise<HarvestOutcome> => {
 		const state = stateOf(ctx.sessionManager);
 		if (!state.isScheduler) return Promise.resolve({ kind: "skipped", reason: "not a scheduler" });
-		if (state.inFlight !== null) return state.inFlight.promise;
+		if (state.inFlight !== null) {
+			return awaitBoundedOutcome(state.inFlight.promise, timeoutMs, externalSignal);
+		}
 		const session = callerSession(ctx);
 		if (session === undefined) return Promise.resolve({ kind: "skipped", reason: "no live session" });
+		observeSettledFlowJobs(session, ctx.agent.id, state);
 		const runSideTurn = sideTurnOf(session);
 		if (runSideTurn === undefined) return Promise.resolve({ kind: "skipped", reason: "no side-turn runner" });
 
@@ -300,6 +352,8 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 	pi.on("agent_end", (_event, ctx) => {
 		const state = stateOf(ctx.sessionManager);
 		if (!state.isScheduler) return;
+		const session = callerSession(ctx);
+		if (session !== undefined) observeSettledFlowJobs(session, ctx.agent.id, state);
 		if (state.lastHarvestAt > 0 && now() - state.lastHarvestAt < idleCooldownMs) return;
 		const ledger = collectDispatchLedger(ctx.agent.id, state.harvestedChildIds, state.signals, registry);
 		if (!ledger.hasActivity) return;
