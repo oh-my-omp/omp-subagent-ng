@@ -3,8 +3,13 @@ import { existsSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { z } from "@oh-my-pi/omptype/zod";
-import type { AgentSession, ExtensionAPI, TaskItem } from "@oh-my-pi/pi-coding-agent";
+import type { AgentDefinition, AgentSession, ExtensionAPI, Settings, TaskItem } from "@oh-my-pi/pi-coding-agent";
 import { type AsyncJob, agentProgress } from "@oh-my-pi/pi-coding-agent/async/job-manager";
+import {
+	normalizeModelPatternList,
+	resolveConfiguredModelPatterns,
+	resolveExplicitModelRole,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { hasRestorableTurn } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
 import { loadEntriesFromFile } from "@oh-my-pi/pi-coding-agent/session/session-loader";
@@ -21,6 +26,68 @@ import type { Call, Json, Known, Schema } from "./kernel.ts";
 import { mismatch } from "./types.ts";
 
 export type Prepared = { readonly model: string | string[] | undefined; readonly prepare: string | undefined };
+
+export type FlowModelResolution =
+	| { readonly kind: "ok"; readonly model: string | string[] | undefined }
+	| { readonly kind: "error"; readonly message: string };
+
+const COLON_TASK_ROLE = /^@task:(low|mid|high|free|readonly)$/i;
+
+function colonTaskSuggestion(raw: string): string | undefined {
+	const match = COLON_TASK_ROLE.exec(raw);
+	if (match === null) return undefined;
+	const tier = (match[1] ?? "").toLowerCase();
+	const suggested = tier === "readonly" ? "@task-low" : `@task-${tier}`;
+	return `\`${raw}\` is parsed as built-in role \`@task\` with thinking suffix \`:${tier}\`, not the \`task:${tier}\` tier; use \`${suggested}\` (or agent name \`task:${tier}\`) instead`;
+}
+
+function isConfiguredSelector(selector: string | string[], settings: Settings): boolean {
+	const list = normalizeModelPatternList(selector);
+	if (list.length === 0) return false;
+	for (const entry of list) {
+		if (entry.startsWith("@")) {
+			if (resolveExplicitModelRole(entry, settings) === undefined) return false;
+			if (resolveConfiguredModelPatterns(entry, settings).length === 0) return false;
+		}
+	}
+	return resolveConfiguredModelPatterns(selector, settings).length > 0;
+}
+
+export function resolveFlowModel(
+	callModel: string | null,
+	callRole: string,
+	settings: Settings,
+	find: (name: string) => Pick<AgentDefinition, "model"> | undefined,
+): FlowModelResolution {
+	const overrides = cfgTaskAgentModelOverrides.get(settings);
+	if (callModel !== null) {
+		const trimmed = callModel.trim();
+		if (trimmed.startsWith("@")) {
+			const collision = colonTaskSuggestion(trimmed);
+			if (collision !== undefined) return { kind: "error", message: collision };
+			if (resolveExplicitModelRole(trimmed, settings) === undefined || resolveConfiguredModelPatterns(trimmed, settings).length === 0) {
+				return { kind: "error", message: `\`${trimmed}\` is not a configured model role in \`modelRoles\`` };
+			}
+			return { kind: "ok", model: trimmed };
+		}
+		const override = overrides[trimmed];
+		if (override !== undefined && isConfiguredSelector(override, settings)) return { kind: "ok", model: override };
+		const agentModel = find(trimmed)?.model;
+		if (agentModel !== undefined && isConfiguredSelector(agentModel, settings)) return { kind: "ok", model: agentModel };
+		return {
+			kind: "error",
+			message: `\`${callModel}\` is neither a configured \`@<role>\` in \`modelRoles\` nor an agent with a configured model setting`,
+		};
+	}
+	const override = overrides[callRole];
+	if (override !== undefined && isConfiguredSelector(override, settings)) return { kind: "ok", model: undefined };
+	const agentModel = find(callRole)?.model;
+	if (agentModel !== undefined && isConfiguredSelector(agentModel, settings)) return { kind: "ok", model: undefined };
+	return {
+		kind: "error",
+		message: `agent \`${callRole}\` has no configured model of its own; pass a model role or agent name: agent(${JSON.stringify(callRole)}, task, { model: "@task-low" })`,
+	};
+}
 
 export type Host = {
 	readonly pi: ExtensionAPI;
@@ -196,15 +263,8 @@ async function runAgent(
 	const find = (name: string) => (disabled.includes(name) ? undefined : getAgent(definitions, name));
 	const definition = find(call.role);
 	if (definition === undefined) return failed(`there is no agent named \`${call.role}\``);
-	const tier = call.model ?? call.role;
-	const model = cfgTaskAgentModelOverrides.get(parent.settings)[tier] ?? find(tier)?.model;
-	if (model === undefined) {
-		return failed(
-			call.model === null
-				? `agent \`${call.role}\` has no model of its own; name the agent whose model it uses: agent(${JSON.stringify(call.role)}, task, { model: "task:low" })`
-				: `\`${call.model}\` is no agent with a model setting to use`,
-		);
-	}
+	const resolvedModel = resolveFlowModel(call.model, call.role, parent.settings, find);
+	if (resolvedModel.kind === "error") return failed(resolvedModel.message);
 	const isolated = (await isolationAvailable(pi, cwd)) && !(await isReadOnlyRole(definition));
 	if (isolated && !cfgTaskIsolationApply.get(parent.settings)) {
 		return failed("`task.isolation.apply` is off, so what this agent changes would never reach the checkout the flow goes on with");
@@ -221,7 +281,7 @@ async function runAgent(
 		...(isolated ? { isolated: true } : {}),
 	};
 	const key = spawnKey(host.artifactsDir, name);
-	host.spawns.set(key, { model: call.model === null ? undefined : model, prepare: call.prepare ?? undefined });
+	host.spawns.set(key, { model: resolvedModel.model, prepare: call.prepare ?? undefined });
 	try {
 		const said = await task
 			.execute(`flow-${randomUUID()}`, { context: "One call of a flow. The assignment is complete in itself.", tasks: [item] })

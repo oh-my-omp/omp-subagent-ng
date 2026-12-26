@@ -35,21 +35,38 @@ export function bindAgent(session: AgentSession, agent: AgentDefinition): Bindin
 	const model = session.model;
 	const thinkingLevel = session.thinkingLevel;
 	const activeModelPattern = model ? `${model.provider}/${model.id}${thinkingLevel ? `:${thinkingLevel}` : ""}` : undefined;
-	const [pattern] = resolveAgentModelPatterns({
+	const patterns = resolveAgentModelPatterns({
 		settingsOverride: cfgTaskAgentModelOverrides.get(session.settings)[agent.name],
 		agentModel: agent.model,
 		settings: session.settings,
 		activeModelPattern,
 	});
-	if (pattern === undefined) return { kind: "unresolved", agent: agent.name, pattern };
-	const parsed = resolveModelOverride([pattern], session.modelRegistry, session.settings);
-	if (!parsed.model) return { kind: "unresolved", agent: agent.name, pattern };
-	const thinking = parsed.explicitThinkingLevel ? parsed.thinkingLevel : agent.thinkingLevel;
+	const firstPattern = patterns[0];
+	if (firstPattern === undefined) return { kind: "unresolved", agent: agent.name, pattern: undefined };
+	let matchedPattern: string | undefined;
+	let resolved: ReturnType<typeof resolveModelOverride> = { explicitThinkingLevel: false };
+	for (const candidate of patterns) {
+		const attempt = resolveModelOverride([candidate], session.modelRegistry, session.settings);
+		if (attempt.model) {
+			matchedPattern = candidate;
+			resolved = attempt;
+			break;
+		}
+	}
+	if (!resolved.model && activeModelPattern !== undefined) {
+		const fallback = resolveModelOverride([activeModelPattern], session.modelRegistry, session.settings);
+		if (fallback.model) {
+			matchedPattern = activeModelPattern;
+			resolved = fallback;
+		}
+	}
+	if (!resolved.model || matchedPattern === undefined) return { kind: "unresolved", agent: agent.name, pattern: firstPattern };
+	const thinking = resolved.explicitThinkingLevel ? resolved.thinkingLevel : agent.thinkingLevel;
 	return {
 		kind: "resolved",
 		agent: agent.name,
-		pattern,
-		model: parsed.model,
+		pattern: matchedPattern,
+		model: resolved.model,
 		thinking: thinking === "auto" || thinking === ThinkingLevel.Inherit ? undefined : thinking,
 	};
 }
