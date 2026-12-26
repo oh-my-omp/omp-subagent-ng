@@ -29,6 +29,7 @@ import { readGlobalTipsStore, readModelStore, readProjectTipsStore, resolveKbRoo
 import { attachOrchestratorKbTopics } from "./topics.ts";
 
 export const ORCHESTRATOR_KB_SOURCE = "omp-subagent-ng/orch-kb";
+const SHARED_STATES_SYMBOL = Symbol.for("omp-subagent-ng.orchestratorKb.states");
 
 export interface OrchestratorKbOptions {
 	readonly kbRoot?: string;
@@ -48,6 +49,8 @@ export interface OrchestratorKbOptions {
 interface SessionRuntimeState {
 	isScheduler: boolean;
 	activeModels: ReadonlySet<string> | undefined;
+	kbRoot: string;
+	maxInjectionChars: number | undefined;
 	readonly harvestedChildIds: Set<string>;
 	readonly seenFlowJobKeys: Set<string>;
 	readonly signals: SessionSignals;
@@ -56,10 +59,20 @@ interface SessionRuntimeState {
 	inFlight: { readonly controller: AbortController; readonly promise: Promise<HarvestOutcome> } | null;
 }
 
-function createRuntimeState(): SessionRuntimeState {
+function getSharedStates(): WeakMap<WeakKey, SessionRuntimeState> {
+	const existing: unknown = Reflect.get(globalThis, SHARED_STATES_SYMBOL);
+	if (existing instanceof WeakMap) return existing;
+	const created = new WeakMap<WeakKey, SessionRuntimeState>();
+	Reflect.set(globalThis, SHARED_STATES_SYMBOL, created);
+	return created;
+}
+
+function createRuntimeState(kbRoot: string, maxInjectionChars: number | undefined): SessionRuntimeState {
 	return {
 		isScheduler: false,
 		activeModels: undefined,
+		kbRoot,
+		maxInjectionChars,
 		harvestedChildIds: new Set(),
 		seenFlowJobKeys: new Set(),
 		signals: createSessionSignals(),
@@ -109,7 +122,7 @@ function defaultRunSideTurn(session: AgentSession): EphemeralTurnRunner {
 }
 
 export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbOptions = {}): void {
-	const states = new WeakMap<object, SessionRuntimeState>();
+	const states = getSharedStates();
 	const kbRoot = resolveKbRoot({ kbRoot: options.kbRoot });
 	const registry = options.registry ?? AgentRegistry.global();
 	const resolveActive = options.resolveActiveModels ?? resolveActiveBoundModels;
@@ -126,8 +139,11 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 	const stateOf = (sessionManager: object): SessionRuntimeState => {
 		let state = states.get(sessionManager);
 		if (state === undefined) {
-			state = createRuntimeState();
+			state = createRuntimeState(kbRoot, options.maxInjectionChars);
 			states.set(sessionManager, state);
+		} else {
+			state.kbRoot = kbRoot;
+			state.maxInjectionChars = options.maxInjectionChars;
 		}
 		return state;
 	};
@@ -169,14 +185,19 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 		return false;
 	};
 
-	const renderSnapshot = (cwd: string, activeModels?: ReadonlySet<string>): string | null => {
+	const renderSnapshot = (
+		cwd: string,
+		activeModels?: ReadonlySet<string>,
+		targetKbRoot: string = kbRoot,
+		targetMaxChars: number | undefined = options.maxInjectionChars,
+	): string | null => {
 		const projectRoot = resolveProjectRoot(cwd);
 		return renderInjectionContent({
-			modelStore: readModelStore(kbRoot),
-			globalTips: readGlobalTipsStore(kbRoot),
-			projectTips: readProjectTipsStore(projectRoot, kbRoot),
+			modelStore: readModelStore(targetKbRoot),
+			globalTips: readGlobalTipsStore(targetKbRoot),
+			projectTips: readProjectTipsStore(projectRoot, targetKbRoot),
 			activeModels,
-			maxChars: options.maxInjectionChars,
+			maxChars: targetMaxChars,
 		});
 	};
 
@@ -270,7 +291,12 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 				const state = states.get(extCtx.sessionManager);
 				const isScheduler = extCtx.agent.name === ORCHESTRATOR_AGENT || (extCtx.agent.kind === "main" && state?.isScheduler === true);
 				if (!isScheduler) return null;
-				const rendered = renderSnapshot(compactCtx.cwd, state?.activeModels);
+				const rendered = renderSnapshot(
+					compactCtx.cwd,
+					state?.activeModels,
+					state?.kbRoot ?? kbRoot,
+					state?.maxInjectionChars ?? options.maxInjectionChars,
+				);
 				return rendered === null ? null : { content: rendered };
 			},
 			renderCompactPromptClaim() {
