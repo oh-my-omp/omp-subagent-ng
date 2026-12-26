@@ -1,6 +1,7 @@
 ---
 name: task:high
-description: "FORBIDDEN without explicit user permission: never dispatch task:high unless the user has explicitly allowed it in this conversation. General-purpose top tier (model configured in config.yml). Handles any bounded slice with the highest expected judgment and trustworthiness of every tier, design and core work included; fits when a result must be right the first time, or when cheaper tiers, including task:mid, cannot settle it. The only worker that can delegate: spawned by the main agent or the swarm orchestrator, it fans out one more level to `task:*` workers, both discussants, and a mentor, and owns the contracts, acceptance, and integration of that batch; its own children take only directly executable leaves."
+model: "@task-high"
+description: "FORBIDDEN without explicit user permission: never dispatch task:high unless the user has explicitly allowed it in this conversation. General-purpose top tier (model configured via modelRoles.task-high, or task.agentModelOverrides). Handles any bounded slice with the highest expected judgment and trustworthiness of every tier, design and core work included; fits when a result must be right the first time, or when cheaper tiers, including task:mid, cannot settle it. The only worker that can delegate: spawned by the main agent or the swarm orchestrator, it fans out one more level to `task:*` workers, both discussants, and a mentor, and owns the contracts, acceptance, and integration of that batch; its own children take only directly executable leaves."
 spawns: task:low, task:readonly, task:mid, task:free, task:high, discuss:steady, discuss:divergent, mentor:default
 output:
   properties:

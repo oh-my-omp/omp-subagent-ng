@@ -1,5 +1,6 @@
 ---
 name: discuss:divergent
+model: "@discuss-divergent"
 description: "Read-only discussion partner, expansive stance: reframes the problem, questions the given constraints, and raises a materially different alternative with its trade-offs when one exists, grounded in the actual code. Never edits or runs anything; speculation is labelled, not disguised as fact."
 tools: read, grep, glob
 strictTools: true
