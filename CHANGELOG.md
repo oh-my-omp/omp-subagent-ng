@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added an `eval` `completion()` model guardrail in `swarm:orchestrator`'s boundary (`extensions/swarm/commands.ts`, `extensions/swarm/boundary.ts`) that allows only explicit string-literal low/mid roles (`"smol"`, `"@smol"`, `"@tiny"`, `"@task-free"`, `"@task-low"`, `"@task-mid"` with optional thinking suffix) or user-tagged `"m<N>"` models, blocking omitted, dynamic, colon-colliding (`@task:low`, etc.), and flagship/unlisted models before execution.
+
+### Changed
+
+- Bound the shipped roster agents (`task:high`, `task:mid`, `task:low`, `task:readonly`, `task:free`, `discuss:divergent`, `discuss:steady`, `mentor:default`, `reviewer`) to colon-free `modelRoles` aliases (`@task-high`, `@task-mid`, `@task-low`, `@task-free`, `@discuss-divergent`, `@discuss-steady`, `@mentor-default`, `@reviewer`) in frontmatter so subagents, `flow`, `fork_task`, and `eval` `completion()` share one authoritative model source while keeping `task.agentModelOverrides` as a per-agent override.
+- Updated `flow`'s `agent(..., { model })` option to resolve configured `@<role>` aliases in addition to agent names, rejecting colon-colliding `@task:low`-style forms and unbound roles instead of falling back to the caller model.
+
 ## [0.13.1] - 2026-12-26
 
 ### Changed

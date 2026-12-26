@@ -20,11 +20,12 @@ import {
 	formatKilledNotice,
 	parseConflictReply,
 } from "../extensions/swarm/conflict.ts";
+import swarm from "../extensions/swarm/index.ts";
 import { executeSwarmMessage, formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "../extensions/swarm/preflight.ts";
 import { mainToolSet, orchestratorToolSet } from "../extensions/swarm/tools.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { hostSessions, MAIN_AGENT } from "./extension-harness.ts";
+import { hostSessions, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
 
 const sessions = hostSessions();
 afterEach(() => sessions.disposeAll());
@@ -698,6 +699,186 @@ describe("hard boundaries", () => {
 			const verdict = await checkOrchestratorEval(input);
 			expect(verdict.kind).toBe("block");
 			if (verdict.kind === "block") expect(verdict.reason).toContain(offender);
+		}
+	});
+
+	test("orchestrator eval allows completion() only with explicit literal low/mid roles or user-tagged m<N>", async () => {
+		const allowed = [
+			{ language: "py", code: 'completion("check", model="smol")' },
+			{ language: "py", code: 'completion("check", model="@smol")' },
+			{ language: "py", code: 'completion("check", model="@tiny")' },
+			{ language: "py", code: 'completion("check", model="@task-free")' },
+			{ language: "py", code: 'completion("check", model="@task-low")' },
+			{ language: "py", code: 'completion("check", model="@task-mid")' },
+			{ language: "py", code: 'completion("check", model="@task-low:low")' },
+			{ language: "py", code: 'completion("check", model="@task-mid:medium")' },
+			{ language: "py", code: 'completion("check", model="@smol:min")' },
+			{ language: "py", code: 'completion("check", model="@tiny:off")' },
+			{ language: "py", code: 'completion("check", model="@task-free:auto")' },
+			{ language: "py", code: 'completion("check", model="@task-low:max")' },
+			{ language: "py", code: 'completion("check", model="m1")' },
+			{ language: "py", code: 'completion("check", system="s", model=("@task-low"), schema={"type": "object"})' },
+			{ language: "py", code: '(completion)("check", model="@task-low")' },
+			{ language: "py", code: '\uff43ompletion("check", model="@task-low")' },
+			{ language: "py", code: '%time completion("check", model="@task-low")' },
+			{ language: "py", code: '%%capture\ncompletion("check", model="@task-mid")' },
+			{ language: "py", code: 'obj.completion("check", model="default")' },
+			{ language: "py", code: 'await judge(state, {"ok": {"type": "bool"}})\nawait judge_batch(items)' },
+			{ language: "js", code: 'await completion("check", { model: "smol" })' },
+			{ language: "js", code: 'await completion("check", { model: "@smol" })' },
+			{ language: "js", code: 'await completion("check", { model: "@tiny" })' },
+			{ language: "js", code: 'await completion("check", { model: "@task-free" })' },
+			{ language: "js", code: 'await completion("check", { model: "@task-low", schema })' },
+			{ language: "js", code: 'await completion("check", { model: `@task-mid:low` })' },
+			{ language: "js", code: 'await completion("check", { model: "m12" })' },
+			{ language: "js", code: 'await globalThis.completion("check", { model: "@task-low" })' },
+			{ language: "js", code: 'await (globalThis.completion)("check", { ...base, model: "@task-mid" })' },
+			{ language: "js", code: 'await (completion)("check", { "model": "@task-low" as const })' },
+			{ language: "js", code: 'await obj.completion("check", { model: "default" })' },
+			{ language: "js", code: 'await judge(state, { ok: { type: "bool" } });\nawait judgeBatch(items);' },
+		];
+		for (const input of allowed) {
+			expect(await checkOrchestratorEval(input)).toEqual({ kind: "allow" });
+		}
+	});
+
+	test("orchestrator eval blocks colon-colliding @task:<tier> completion() models with actionable guidance", async () => {
+		const collisions = [
+			{ language: "py", code: 'completion("x", model="@task:low")', requested: "@task:low" },
+			{ language: "py", code: 'completion("x", model="@task:LOW")', requested: "@task:LOW" },
+			{ language: "py", code: 'completion("x", model="@task:mid")', requested: "@task:mid" },
+			{ language: "py", code: 'completion("x", model="@task:high")', requested: "@task:high" },
+			{ language: "py", code: 'completion("x", model="@task:free")', requested: "@task:free" },
+			{ language: "py", code: 'completion("x", model="@task:readonly")', requested: "@task:readonly" },
+			{ language: "py", code: '(completion)("x", model="@task:low")', requested: "@task:low" },
+			{ language: "py", code: '\uff43ompletion("x", model="@task:low")', requested: "@task:low" },
+			{ language: "js", code: 'await completion("x", { model: "@task:low" })', requested: "@task:low" },
+			{ language: "js", code: 'await globalThis.completion("x", { model: "@task:mid" })', requested: "@task:mid" },
+			{ language: "js", code: 'await (completion)("x", { model: "@task:readonly" })', requested: "@task:readonly" },
+		];
+		for (const item of collisions) {
+			const verdict = await checkOrchestratorEval({ language: item.language, code: item.code });
+			expect(verdict.kind).toBe("block");
+			if (verdict.kind === "block") {
+				expect(verdict.reason).toContain(item.requested);
+				expect(verdict.reason).toContain("@task");
+				expect(verdict.reason).toContain("thinking suffix");
+				expect(verdict.reason).toContain("@task-low");
+				expect(verdict.reason).toContain("@task-mid");
+				expect(verdict.reason).toContain("@task-free");
+				expect(verdict.reason).toContain("smol");
+			}
+		}
+	});
+
+	test("orchestrator eval blocks omitted, dynamic, and disallowed literal completion() models", async () => {
+		const omitted = [
+			{ language: "py", code: 'completion("x")' },
+			{ language: "py", code: 'completion("x", system="sys")' },
+			{ language: "py", code: 'completion("x", model=None)' },
+			{ language: "py", code: '%time completion("x")' },
+			{ language: "py", code: '%%capture\ncompletion("x")' },
+			{ language: "js", code: 'await completion("x")' },
+			{ language: "js", code: 'await completion("x", {})' },
+			{ language: "js", code: 'await completion("x", { system: "sys" })' },
+			{ language: "js", code: 'await completion("x", { model: undefined })' },
+			{ language: "js", code: 'await globalThis["completion"]("x")' },
+		];
+		for (const input of omitted) {
+			const verdict = await checkOrchestratorEval(input);
+			expect(verdict.kind).toBe("block");
+			if (verdict.kind === "block") {
+				expect(verdict.reason).toContain("omitted `model`");
+				expect(verdict.reason).toContain("@task-low");
+				expect(verdict.reason).toContain("m<N>");
+			}
+		}
+
+		const dynamic = [
+			{ language: "py", code: "for mod in ['smol','default','@task:low']:\n    completion('x', model=mod)" },
+			{ language: "py", code: "def rate(m, mod):\n    return completion(m, model=mod)" },
+			{ language: "py", code: "completion('x', **kwargs)" },
+			{ language: "py", code: "completion('x', model=f'@task-low')" },
+			{ language: "py", code: "completion('x', model='@task-' + tier)" },
+			{ language: "js", code: "await completion('x', { model })" },
+			{ language: "js", code: "await completion('x', { model: mod })" },
+			{ language: "js", code: "await completion('x', opts)" },
+			{ language: "js", code: "await completion('x', { model: '@task-low', ...override })" },
+			{ language: "js", code: ["await completion('x', { model: `@task-$", "{tier}` })"].join("") },
+		];
+		for (const input of dynamic) {
+			const verdict = await checkOrchestratorEval(input);
+			expect(verdict.kind).toBe("block");
+			if (verdict.kind === "block") {
+				expect(verdict.reason).toContain("dynamic `model`");
+				expect(verdict.reason).toContain("@task-low");
+				expect(verdict.reason).toContain("m<N>");
+			}
+		}
+
+		const disallowed = [
+			{ language: "py", code: 'completion("x", model="default")', model: "default" },
+			{ language: "py", code: 'completion("x", model="@default")', model: "@default" },
+			{ language: "py", code: 'completion("x", model="slow")', model: "slow" },
+			{ language: "py", code: 'completion("x", model="@slow")', model: "@slow" },
+			{ language: "py", code: 'completion("x", model="@task")', model: "@task" },
+			{ language: "py", code: 'completion("x", model="@task-high")', model: "@task-high" },
+			{ language: "py", code: 'completion("x", model="@plan")', model: "@plan" },
+			{ language: "py", code: 'completion("x", model="@advisor")', model: "@advisor" },
+			{ language: "py", code: 'completion("x", model="@task-low:bogus")', model: "@task-low:bogus" },
+			{ language: "py", code: 'completion("x", model="@task-low,@task-mid")', model: "@task-low,@task-mid" },
+			{ language: "js", code: 'await completion("x", { model: "default" })', model: "default" },
+			{ language: "js", code: 'await completion("x", { model: "@task-high" })', model: "@task-high" },
+			{ language: "js", code: 'await completion("x", { model: "anthropic/claude-opus-5-6" })', model: "anthropic/claude-opus-5-6" },
+		];
+		for (const item of disallowed) {
+			const verdict = await checkOrchestratorEval({ language: item.language, code: item.code });
+			expect(verdict.kind).toBe("block");
+			if (verdict.kind === "block") {
+				expect(verdict.reason).toContain(item.model);
+				expect(verdict.reason).toContain("disallowed model");
+				expect(verdict.reason).toContain("@task-low");
+				expect(verdict.reason).toContain("m<N>");
+			}
+		}
+	});
+
+	test("swarm tool_call hook enforces completion() model gate only in swarm:orchestrator sessions", async () => {
+		const loaded = await loadExtension(swarm);
+		const orchestratorCtx = stubExtensionContext({
+			agent: { kind: "sub", id: "Orch", name: "swarm:orchestrator", depth: 1, parentId: "Main" },
+		});
+		const mainCtx = stubExtensionContext({ agent: MAIN_AGENT });
+		const workerCtx = stubExtensionContext({
+			agent: { kind: "sub", id: "Orch.Worker", name: "task:mid", depth: 2, parentId: "Orch" },
+		});
+
+		const blocked = await loaded.toolCall(
+			{ type: "tool_call", toolCallId: "ev-1", toolName: "eval", input: { language: "py", code: 'completion("x", model="@task:low")' } },
+			orchestratorCtx,
+		);
+		expect(blocked?.block).toBe(true);
+		expect(blocked?.reason).toContain("@task:low");
+
+		const allowedOrch = await loaded.toolCall(
+			{ type: "tool_call", toolCallId: "ev-2", toolName: "eval", input: { language: "py", code: 'completion("x", model="@task-low")' } },
+			orchestratorCtx,
+		);
+		expect(allowedOrch).toBeUndefined();
+
+		const swarmCommands = readFileSync(join(import.meta.dir, "..", "extensions", "swarm", "commands.ts"), "utf8");
+		expect(swarmCommands).toContain("../_shared/eval-python.ts");
+		expect(swarmCommands).not.toContain("../flow/");
+
+		for (const ctx of [mainCtx, workerCtx]) {
+			for (const input of [
+				{ language: "py", code: 'completion("x")' },
+				{ language: "py", code: 'completion("x", model="default")' },
+				{ language: "js", code: 'await completion("x", { model: "@task-high" })' },
+			]) {
+				const outcome = await loaded.toolCall({ type: "tool_call", toolCallId: "ev-pass", toolName: "eval", input }, ctx);
+				expect(outcome).toBeUndefined();
+			}
 		}
 	});
 

@@ -1,11 +1,22 @@
+import { parseExpression } from "@babel/parser";
+import type { Expression, Node, SpreadElement } from "@babel/types";
 import { z } from "@oh-my-pi/omptype/zod";
+import { MAX_THINKING_SUFFIX_OPTIONS, splitThinkingSuffix } from "@oh-my-pi/pi-coding-agent/config/model-selector";
 import { isShellEnvironmentAssignment, lexShellCommand, type ShellToken } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
 import { astMatch } from "@oh-my-pi/pi-natives";
+import { normalizePython, pythonCallee } from "../_shared/eval-python.ts";
+
+export type CompletionRejection =
+	| { readonly kind: "colon_collision"; readonly requested: string; readonly tier: string }
+	| { readonly kind: "omitted" }
+	| { readonly kind: "dynamic"; readonly expression: string }
+	| { readonly kind: "disallowed_model"; readonly requested: string };
 
 export type CommandVerdict =
 	| { readonly kind: "inspect" }
 	| { readonly kind: "refuse"; readonly offender: string }
-	| { readonly kind: "wait"; readonly offender: string };
+	| { readonly kind: "wait"; readonly offender: string }
+	| { readonly kind: "completion_model"; readonly offender: string; readonly rejection: CompletionRejection };
 
 const INSPECT: CommandVerdict = { kind: "inspect" };
 
@@ -571,7 +582,410 @@ const EVAL_WAITS: Table<true> = {
 	"tool.wait": true,
 };
 
-type Call = { readonly callee: string; readonly args: string; readonly text: string };
+type Call = { readonly callee: string; readonly rawCallee: string; readonly args: string; readonly text: string };
+
+const ALLOWED_COMPLETION_ROLES: Table<true> = {
+	"@smol": true,
+	"@tiny": true,
+	"@task-free": true,
+	"@task-low": true,
+	"@task-mid": true,
+};
+
+const COLON_COLLIDING_TASK_ROLE = /^@task:(low|mid|high|free|readonly)(?::.*)?$/i;
+
+const USER_TAGGED_MODEL = /^m\d+$/;
+
+function checkCompletionModelLiteral(raw: string, offender: string): CommandVerdict {
+	const trimmed = raw.trim();
+	const collision = COLON_COLLIDING_TASK_ROLE.exec(trimmed);
+	if (collision !== null) {
+		return {
+			kind: "completion_model",
+			offender,
+			rejection: { kind: "colon_collision", requested: trimmed, tier: (collision[1] ?? "").toLowerCase() },
+		};
+	}
+	if (trimmed === "smol" || USER_TAGGED_MODEL.test(trimmed)) return INSPECT;
+	if (trimmed.startsWith("@") && !trimmed.includes(",")) {
+		const { base } = splitThinkingSuffix(trimmed, -1, MAX_THINKING_SUFFIX_OPTIONS);
+		if (lookup(ALLOWED_COMPLETION_ROLES, base) === true) return INSPECT;
+	}
+	return { kind: "completion_model", offender, rejection: { kind: "disallowed_model", requested: trimmed } };
+}
+
+type ParsedModelArg =
+	| { readonly kind: "omitted" }
+	| { readonly kind: "dynamic"; readonly expression: string }
+	| { readonly kind: "literal"; readonly value: string };
+
+function completionVerdictFor(offender: string, parsed: ParsedModelArg): CommandVerdict {
+	switch (parsed.kind) {
+		case "omitted":
+			return { kind: "completion_model", offender, rejection: { kind: "omitted" } };
+		case "dynamic":
+			return { kind: "completion_model", offender, rejection: { kind: "dynamic", expression: parsed.expression } };
+		case "literal":
+			return checkCompletionModelLiteral(parsed.value, offender);
+		default: {
+			const unreachable: never = parsed;
+			return unreachable;
+		}
+	}
+}
+
+function unwrapJsNode(node: Node): Node {
+	let current = node;
+	for (;;) {
+		if (
+			current.type === "ParenthesizedExpression" ||
+			current.type === "TSAsExpression" ||
+			current.type === "TSSatisfiesExpression" ||
+			current.type === "TSNonNullExpression" ||
+			current.type === "TSTypeAssertion"
+		) {
+			current = current.expression;
+			continue;
+		}
+		return current;
+	}
+}
+
+function jsStaticString(node: Node): string | undefined {
+	const unwrapped = unwrapJsNode(node);
+	if (unwrapped.type === "StringLiteral") return unwrapped.value;
+	if (unwrapped.type === "TemplateLiteral" && unwrapped.expressions.length === 0) {
+		return unwrapped.quasis[0]?.value.cooked ?? undefined;
+	}
+	return undefined;
+}
+
+function isJsCompletionCallee(node: Node): boolean {
+	const unwrapped = unwrapJsNode(node);
+	if (unwrapped.type === "Identifier") return unwrapped.name === "completion";
+	if (unwrapped.type === "MemberExpression" || unwrapped.type === "OptionalMemberExpression") {
+		const obj = unwrapJsNode(unwrapped.object);
+		if (obj.type !== "Identifier" || obj.name !== "globalThis") return false;
+		if (!unwrapped.computed) return unwrapped.property.type === "Identifier" && unwrapped.property.name === "completion";
+		return jsStaticString(unwrapped.property) === "completion";
+	}
+	return false;
+}
+
+function jsSlice(source: string, node: Node): string {
+	if (typeof node.start === "number" && typeof node.end === "number") {
+		return source.slice(node.start, node.end).trim().slice(0, 80);
+	}
+	return "<expression>";
+}
+
+function jsPropertyKeyName(key: Expression | Node, computed: boolean): string | undefined {
+	if (!computed && key.type === "Identifier") return key.name;
+	return jsStaticString(key);
+}
+
+function jsCompletionModelArg(source: string, args: readonly (Expression | SpreadElement | Node)[]): ParsedModelArg {
+	if (args.length === 0) return { kind: "omitted" };
+	if (args[0]?.type === "SpreadElement") return { kind: "dynamic", expression: jsSlice(source, args[0]) };
+	if (args.length < 2) return { kind: "omitted" };
+	const second = args[1];
+	if (second === undefined) return { kind: "omitted" };
+	if (second.type === "SpreadElement") return { kind: "dynamic", expression: jsSlice(source, second) };
+	const opts = unwrapJsNode(second);
+	if (opts.type === "NullLiteral" || (opts.type === "Identifier" && opts.name === "undefined")) return { kind: "omitted" };
+	if (opts.type !== "ObjectExpression") return { kind: "dynamic", expression: jsSlice(source, second) };
+
+	let state: ParsedModelArg = { kind: "omitted" };
+	for (const prop of opts.properties) {
+		if (prop.type === "SpreadElement") {
+			state = { kind: "dynamic", expression: jsSlice(source, prop) };
+			continue;
+		}
+		if (prop.type === "ObjectMethod") {
+			const keyName = jsPropertyKeyName(prop.key, prop.computed);
+			if (keyName === "model" || (prop.computed && keyName === undefined)) {
+				state = { kind: "dynamic", expression: jsSlice(source, prop) };
+			}
+			continue;
+		}
+		if (prop.type === "ObjectProperty") {
+			const keyName = jsPropertyKeyName(prop.key, prop.computed);
+			if (prop.computed && keyName === undefined) {
+				state = { kind: "dynamic", expression: jsSlice(source, prop) };
+				continue;
+			}
+			if (keyName !== "model") continue;
+			const value = unwrapJsNode(prop.value);
+			if (value.type === "NullLiteral" || (value.type === "Identifier" && value.name === "undefined")) {
+				state = { kind: "omitted" };
+				continue;
+			}
+			const str = jsStaticString(value);
+			state = str !== undefined ? { kind: "literal", value: str } : { kind: "dynamic", expression: jsSlice(source, prop.value) };
+		}
+	}
+	return state;
+}
+
+function checkJsCompletionCall(call: Call): CommandVerdict | undefined {
+	if (!call.callee.includes("completion")) return undefined;
+	const offender = `\`${call.text.slice(0, 120)}\``;
+	let parsed: Node;
+	try {
+		parsed = parseExpression(call.text, { plugins: ["typescript"], allowAwaitOutsideFunction: true });
+	} catch {
+		if (call.callee === "completion" || call.callee === "globalThis.completion") {
+			return completionVerdictFor(offender, { kind: "dynamic", expression: call.args.trim().slice(0, 80) || "<unparsed>" });
+		}
+		return undefined;
+	}
+	const expr = unwrapJsNode(parsed);
+	if (expr.type !== "CallExpression" && expr.type !== "OptionalCallExpression") return undefined;
+	if (!isJsCompletionCallee(expr.callee)) return undefined;
+	return completionVerdictFor(offender, jsCompletionModelArg(call.text, expr.arguments));
+}
+
+function matchPyStringToken(
+	source: string,
+	index: number,
+): { readonly end: number; readonly prefix: string; readonly quote: string; readonly body: string } | undefined {
+	const head = /^([rRbBfFuU]{0,2})('''|"""|'|")/.exec(source.slice(index));
+	if (head === null) return undefined;
+	const prefix = head[1] ?? "";
+	const quote = head[2] ?? "";
+	const raw = prefix.toLowerCase().includes("r");
+	const bodyStart = index + prefix.length + quote.length;
+	let i = bodyStart;
+	while (i < source.length) {
+		if (!raw && source[i] === "\\") {
+			i += 2;
+			continue;
+		}
+		if (source.startsWith(quote, i)) {
+			return { end: i + quote.length, prefix, quote, body: source.slice(bodyStart, i) };
+		}
+		i += 1;
+	}
+	return undefined;
+}
+
+function skipPyWsAndComments(source: string, index: number): number {
+	let i = index;
+	while (i < source.length) {
+		const ch = source[i] ?? "";
+		if (/\s/.test(ch)) {
+			i += 1;
+		} else if (ch === "\\" && (source[i + 1] === "\n" || (source[i + 1] === "\r" && source[i + 2] === "\n"))) {
+			i += source[i + 1] === "\r" ? 3 : 2;
+		} else if (ch === "#") {
+			const nl = source.indexOf("\n", i);
+			i = nl === -1 ? source.length : nl + 1;
+		} else {
+			break;
+		}
+	}
+	return i;
+}
+
+function trimPyExpr(source: string): string {
+	const start = skipPyWsAndComments(source, 0);
+	let end = source.length;
+	let i = start;
+	let lastCodeEnd = start;
+	while (i < end) {
+		const str = matchPyStringToken(source, i);
+		if (str !== undefined) {
+			i = str.end;
+			lastCodeEnd = i;
+			continue;
+		}
+		const ch = source[i] ?? "";
+		if (ch === "#") {
+			const nl = source.indexOf("\n", i);
+			i = nl === -1 ? end : nl + 1;
+			continue;
+		}
+		if (/\s/.test(ch)) {
+			i += 1;
+			continue;
+		}
+		i += 1;
+		lastCodeEnd = i;
+	}
+	end = lastCodeEnd;
+	return source.slice(start, end);
+}
+
+function unwrapPyParens(expr: string): string {
+	let current = trimPyExpr(expr);
+	for (;;) {
+		if (!current.startsWith("(") || !current.endsWith(")")) return current;
+		let depth = 0;
+		let wrapsWhole = true;
+		let i = 0;
+		while (i < current.length) {
+			const str = matchPyStringToken(current, i);
+			if (str !== undefined) {
+				i = str.end;
+				continue;
+			}
+			const ch = current[i] ?? "";
+			if (ch === "#") {
+				const nl = current.indexOf("\n", i);
+				i = nl === -1 ? current.length : nl + 1;
+				continue;
+			}
+			if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+			else if (ch === ")" || ch === "]" || ch === "}") {
+				depth -= 1;
+				if (depth === 0 && i < current.length - 1) {
+					wrapsWhole = false;
+					break;
+				}
+			}
+			i += 1;
+		}
+		if (!wrapsWhole || depth !== 0) return current;
+		current = trimPyExpr(current.slice(1, -1));
+	}
+}
+
+function unescapePyString(body: string): string | undefined {
+	let out = "";
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i] ?? "";
+		if (ch !== "\\") {
+			out += ch;
+			continue;
+		}
+		const next = body[i + 1];
+		if (next === undefined) return undefined;
+		i += 1;
+		if (next === "\n") continue;
+		if (next === "\r" && body[i + 1] === "\n") {
+			i += 1;
+			continue;
+		}
+		if (next === "\\" || next === "'" || next === '"') out += next;
+		else if (next === "n") out += "\n";
+		else if (next === "r") out += "\r";
+		else if (next === "t") out += "\t";
+		else if (next === "x") {
+			const hex = body.slice(i + 1, i + 3);
+			if (!/^[0-9a-fA-F]{2}$/.test(hex)) return undefined;
+			out += String.fromCharCode(Number.parseInt(hex, 16));
+			i += 2;
+		} else if (next === "u") {
+			const hex = body.slice(i + 1, i + 5);
+			if (!/^[0-9a-fA-F]{4}$/.test(hex)) return undefined;
+			out += String.fromCharCode(Number.parseInt(hex, 16));
+			i += 4;
+		} else {
+			out += `\\${next}`;
+		}
+	}
+	return out;
+}
+
+function parsePyStringLiteral(expr: string): string | undefined {
+	const unwrapped = unwrapPyParens(expr);
+	const token = matchPyStringToken(unwrapped, 0);
+	if (token === undefined || token.end !== unwrapped.length) return undefined;
+	const lowerPrefix = token.prefix.toLowerCase();
+	if (lowerPrefix.includes("f") || lowerPrefix.includes("b")) return undefined;
+	return lowerPrefix.includes("r") ? token.body : unescapePyString(token.body);
+}
+
+function splitPyTopLevelArgs(args: string): readonly string[] {
+	const items: string[] = [];
+	let start = 0;
+	let depth = 0;
+	let i = 0;
+	while (i < args.length) {
+		const str = matchPyStringToken(args, i);
+		if (str !== undefined) {
+			i = str.end;
+			continue;
+		}
+		const ch = args[i] ?? "";
+		if (ch === "#") {
+			const nl = args.indexOf("\n", i);
+			i = nl === -1 ? args.length : nl + 1;
+			continue;
+		}
+		if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+		else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
+		else if (ch === "," && depth === 0) {
+			items.push(args.slice(start, i));
+			start = i + 1;
+		}
+		i += 1;
+	}
+	items.push(args.slice(start));
+	return items.map(trimPyExpr).filter((item) => item !== "");
+}
+
+function splitPyKeywordArg(arg: string): { readonly name: string; readonly value: string } | undefined {
+	let depth = 0;
+	let i = 0;
+	while (i < arg.length) {
+		const str = matchPyStringToken(arg, i);
+		if (str !== undefined) {
+			i = str.end;
+			continue;
+		}
+		const ch = arg[i] ?? "";
+		if (ch === "#") {
+			const nl = arg.indexOf("\n", i);
+			i = nl === -1 ? arg.length : nl + 1;
+			continue;
+		}
+		if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+		else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
+		else if (ch === "=" && depth === 0) {
+			const prev = arg[i - 1] ?? "";
+			const next = arg[i + 1] ?? "";
+			if (next === "=" || prev === "!" || prev === "<" || prev === ">" || prev === ":") {
+				i += next === "=" ? 2 : 1;
+				continue;
+			}
+			const lhs = trimPyExpr(arg.slice(0, i)).normalize("NFKC");
+			if (!/^[A-Za-z_]\w*$/.test(lhs)) return undefined;
+			return { name: lhs, value: trimPyExpr(arg.slice(i + 1)) };
+		}
+		i += 1;
+	}
+	return undefined;
+}
+
+function checkPyCompletionCall(call: Call): CommandVerdict | undefined {
+	if (pythonCallee(call.rawCallee) !== "completion") return undefined;
+	const offender = `\`${call.text.slice(0, 120)}\``;
+	const args = splitPyTopLevelArgs(call.args);
+	let kwargsUnpack: string | undefined;
+	const modelValues: string[] = [];
+	for (const arg of args) {
+		if (arg.startsWith("**")) {
+			kwargsUnpack = arg.slice(0, 80);
+			continue;
+		}
+		const kw = splitPyKeywordArg(arg);
+		if (kw?.name === "model") modelValues.push(kw.value);
+	}
+	if (modelValues.length === 0) {
+		return completionVerdictFor(offender, kwargsUnpack !== undefined ? { kind: "dynamic", expression: kwargsUnpack } : { kind: "omitted" });
+	}
+	if (modelValues.length > 1) {
+		return completionVerdictFor(offender, { kind: "dynamic", expression: modelValues.join(", ").slice(0, 80) });
+	}
+	const rhs = modelValues[0] ?? "";
+	if (unwrapPyParens(rhs) === "None") return completionVerdictFor(offender, { kind: "omitted" });
+	const str = parsePyStringLiteral(rhs);
+	return completionVerdictFor(
+		offender,
+		str !== undefined ? { kind: "literal", value: str } : { kind: "dynamic", expression: rhs.slice(0, 80) },
+	);
+}
 
 const literal = (source: string): string | undefined => {
 	const trimmed = source.trim();
@@ -607,9 +1021,12 @@ async function callsIn(language: "py" | "js", code: string): Promise<readonly Ca
 		limit: Number.MAX_SAFE_INTEGER,
 	});
 	return result.matches.map((match) => {
-		const callee = (match.metaVariables?.CALLEE ?? "").replace(/\s/g, "");
-		const args = match.text.slice(match.text.indexOf("(") + 1, match.text.lastIndexOf(")"));
-		return { callee, args, text: match.text };
+		const rawCallee = match.metaVariables?.CALLEE ?? "";
+		const callee = rawCallee.replace(/\s/g, "");
+		const calleeAt = rawCallee === "" ? -1 : match.text.indexOf(rawCallee);
+		const openParen = match.text.indexOf("(", calleeAt === -1 ? 0 : calleeAt + rawCallee.length);
+		const args = openParen === -1 ? "" : match.text.slice(openParen + 1, match.text.lastIndexOf(")"));
+		return { callee, rawCallee, args, text: match.text };
 	});
 }
 
@@ -641,6 +1058,8 @@ function preludeWrite(call: Call): CommandVerdict {
 }
 
 function jsCall(call: Call): CommandVerdict {
+	const completion = checkJsCompletionCall(call);
+	if (completion !== undefined) return completion;
 	if (call.callee === "sh") return shellArgument(call);
 	if (call.callee === "write") return preludeWrite(call);
 	if (lookup(EVAL_WAITS, call.callee)) return { kind: "wait", offender: `\`${call.text.slice(0, 120)}\`` };
@@ -657,6 +1076,8 @@ function jsCall(call: Call): CommandVerdict {
 const PY_OPEN_WRITE = /,\s*(?:mode\s*=\s*)?[rRbBuU]?['"][^'"]*[wax+]/;
 
 function pyCall(call: Call): CommandVerdict {
+	const completion = checkPyCompletionCall(call);
+	if (completion !== undefined) return completion;
 	if (call.callee === "sh") return shellArgument(call);
 	if (call.callee === "write") return preludeWrite(call);
 	if (lookup(EVAL_WAITS, call.callee)) return { kind: "wait", offender: `\`${call.text.slice(0, 120)}\`` };
@@ -705,10 +1126,7 @@ export async function classifyEvalCell(input: unknown): Promise<CommandVerdict> 
 	if (language === "py") {
 		const magic = pythonMagics(code);
 		if (magic !== undefined) return magic;
-		const pyCode = code
-			.split(/\r?\n/)
-			.map((line) => (PY_SHELL_LINE.test(line) || /^\s*%/.test(line) ? "" : line))
-			.join("\n");
+		const pyCode = normalizePython(code).code;
 		return (await callsIn("py", pyCode)).map(pyCall).find((verdict) => verdict.kind !== "inspect") ?? INSPECT;
 	}
 	const magic = code.split(/\r?\n/).find((line) => JS_EFFECT_MAGIC.test(line));

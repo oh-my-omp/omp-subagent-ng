@@ -20,12 +20,17 @@ export type RoleResolver = (agent: string | undefined) => Promise<RoleResolution
 
 function resolvedModelId(parent: AgentSession, model: string | string[] | undefined): string | undefined {
 	const active = parent.model;
+	const activeModelPattern = active && `${active.provider}/${active.id}`;
 	const patterns = resolveAgentModelPatterns({
 		agentModel: model,
 		settings: parent.settings,
-		activeModelPattern: active && `${active.provider}/${active.id}`,
+		activeModelPattern,
 	});
-	return resolveModelOverride(patterns, parent.modelRegistry, parent.settings).model?.id;
+	const resolved = resolveModelOverride(patterns, parent.modelRegistry, parent.settings).model?.id;
+	if (resolved !== undefined) return resolved;
+	return activeModelPattern === undefined
+		? undefined
+		: resolveModelOverride([activeModelPattern], parent.modelRegistry, parent.settings).model?.id;
 }
 
 export function roleResolver(parent: AgentSession): RoleResolver {

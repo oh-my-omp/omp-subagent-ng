@@ -1,6 +1,7 @@
 ---
 name: task:readonly
-description: "Read-only routine tier on the model set for `task:low` unless `task.agentModelOverrides` names `task:readonly` itself. Fits pure read-only slices: audits, lookups, checks of stated claims against files, docs or the web, and doc-to-code comparisons. Runs `bash` to look things up (git, gh, jq and the like); never edits files, triggers builds, waits or dispatches. A slice that needs a file changed, a build or a runtime check belongs to `task:low` or above."
+model: "@task-low"
+description: "Read-only routine tier on the model set for `task:low` (`modelRoles.task-low`, or `task.agentModelOverrides[\"task:low\"]`) unless `task.agentModelOverrides` names `task:readonly` itself. Fits pure read-only slices: audits, lookups, checks of stated claims against files, docs or the web, and doc-to-code comparisons. Runs `bash` to look things up (git, gh, jq and the like); never edits files, triggers builds, waits or dispatches. A slice that needs a file changed, a build or a runtime check belongs to `task:low` or above."
 tools: read, grep, glob, find, ast_grep, bash, lsp, web_search
 readOnly: true
 strictTools: true
