@@ -4,7 +4,7 @@ import { z } from "@oh-my-pi/omptype/zod";
 import { MAX_THINKING_SUFFIX_OPTIONS, splitThinkingSuffix } from "@oh-my-pi/pi-coding-agent/config/model-selector";
 import { isShellEnvironmentAssignment, lexShellCommand, type ShellToken } from "@oh-my-pi/pi-coding-agent/tools/shell-tokenize";
 import { astMatch } from "@oh-my-pi/pi-natives";
-import { normalizePython, pythonCallee } from "../flow/eval-guard.ts";
+import { normalizePython, pythonCallee } from "../_shared/eval-python.ts";
 
 export type CompletionRejection =
 	| { readonly kind: "colon_collision"; readonly requested: string; readonly tier: string }
