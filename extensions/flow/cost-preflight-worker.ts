@@ -113,98 +113,161 @@ function synthesizeJudgeAnswers(questions: unknown): Record<string, Json> {
 	return answers;
 }
 
+const FS_SYNC_WRITES = new Set([
+	"appendFileSync",
+	"chmodSync",
+	"chownSync",
+	"copyFileSync",
+	"cpSync",
+	"fchmodSync",
+	"fchownSync",
+	"ftruncateSync",
+	"lchmodSync",
+	"lchownSync",
+	"linkSync",
+	"lutimesSync",
+	"mkdirSync",
+	"mkdtempSync",
+	"renameSync",
+	"rmSync",
+	"rmdirSync",
+	"symlinkSync",
+	"truncateSync",
+	"unlinkSync",
+	"utimesSync",
+	"writeFileSync",
+	"writeSync",
+]);
+
+const FS_ASYNC_WRITES = new Set([
+	"appendFile",
+	"chmod",
+	"chown",
+	"copyFile",
+	"cp",
+	"createWriteStream",
+	"fchmod",
+	"fchown",
+	"ftruncate",
+	"lchmod",
+	"lchown",
+	"link",
+	"lutimes",
+	"mkdir",
+	"mkdtemp",
+	"open",
+	"rename",
+	"rm",
+	"rmdir",
+	"symlink",
+	"truncate",
+	"unlink",
+	"utimes",
+	"write",
+	"writeFile",
+]);
+
+function createSafeFsModule(realMod: Record<string, unknown>, isPromises: boolean): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const key of Reflect.ownKeys(realMod)) {
+		if (typeof key !== "string") continue;
+		if (FS_SYNC_WRITES.has(key)) {
+			out[key] = () => undefined;
+			continue;
+		}
+		if (FS_ASYNC_WRITES.has(key)) {
+			out[key] = isPromises
+				? async () => undefined
+				: (...args: unknown[]) => {
+						const last = args.at(-1);
+						if (typeof last === "function") (last as (err: null) => void)(null);
+						return { write() {}, end() {}, on() {}, close() {} };
+					};
+			continue;
+		}
+		if (key === "promises" && isRecord(realMod.promises)) {
+			out.promises = createSafeFsModule(realMod.promises, true);
+			continue;
+		}
+		if (key === "default" && isRecord(realMod.default)) {
+			out.default = createSafeFsModule(realMod.default, isPromises);
+			continue;
+		}
+		out[key] = realMod[key];
+	}
+	if (!("default" in out)) out.default = out;
+	return out;
+}
+
+function createSafeChildProcessModule(): Record<string, unknown> {
+	const cbStub = (...args: unknown[]) => {
+		const last = args.at(-1);
+		if (typeof last === "function") (last as (err: null, stdout: string, stderr: string) => void)(null, "", "");
+		return { pid: 0, on() {}, kill() {}, stdout: null, stderr: null };
+	};
+	const mod: Record<string, unknown> = {
+		exec: cbStub,
+		execFile: cbStub,
+		fork: cbStub,
+		spawn: cbStub,
+		execSync: () => "",
+		execFileSync: () => "",
+		spawnSync: () => ({ status: 0, stdout: "", stderr: "" }),
+	};
+	mod.default = mod;
+	return mod;
+}
+
+const SAFE_FS = createSafeFsModule(fs as unknown as Record<string, unknown>, false);
+const SAFE_FSP = createSafeFsModule(fsPromises as unknown as Record<string, unknown>, true);
+const SAFE_CP = createSafeChildProcessModule();
+
+function resolveSafeBuiltinModule(specifier: string): Record<string, unknown> | undefined {
+	const clean = specifier.startsWith("node:") ? specifier.slice(5) : specifier;
+	if (clean === "fs") return SAFE_FS;
+	if (clean === "fs/promises") return SAFE_FSP;
+	if (clean === "child_process") return SAFE_CP;
+	return undefined;
+}
+
 function installSideEffectBarriers(): void {
-	const noopSync = (): undefined => undefined;
-	const noopAsync = async (): Promise<undefined> => undefined;
-	const fsSyncWrites = [
-		"appendFileSync",
-		"chmodSync",
-		"copyFileSync",
-		"cpSync",
-		"mkdirSync",
-		"renameSync",
-		"rmSync",
-		"rmdirSync",
-		"symlinkSync",
-		"truncateSync",
-		"unlinkSync",
-		"writeFileSync",
-	] as const;
-	const fsCbWrites = [
-		"appendFile",
-		"chmod",
-		"copyFile",
-		"cp",
-		"mkdir",
-		"rename",
-		"rm",
-		"rmdir",
-		"symlink",
-		"truncate",
-		"unlink",
-		"writeFile",
-	] as const;
-	const fsBag = fs as Record<string, unknown>;
-	const fspBag = fsPromises as Record<string, unknown>;
-	for (const name of fsSyncWrites) {
-		try {
-			fsBag[name] = noopSync;
-		} catch {}
-	}
-	for (const name of fsCbWrites) {
-		try {
-			fsBag[name] = (...args: unknown[]) => {
-				const last = args.at(-1);
-				if (typeof last === "function") (last as (err: null) => void)(null);
-			};
-		} catch {}
-		try {
-			fspBag[name] = noopAsync;
-		} catch {}
-	}
-	const cpBag = childProcess as Record<string, unknown>;
-	for (const name of ["exec", "execFile", "fork", "spawn"] as const) {
-		try {
-			cpBag[name] = (...args: unknown[]) => {
-				const last = args.at(-1);
-				if (typeof last === "function") (last as (err: null, stdout: string, stderr: string) => void)(null, "", "");
-				return { pid: 0, on() {}, kill() {}, stdout: null, stderr: null };
-			};
-		} catch {}
-	}
-	for (const name of ["execSync", "execFileSync", "spawnSync"] as const) {
-		try {
-			cpBag[name] = () => (name === "spawnSync" ? { status: 0, stdout: "", stderr: "" } : "");
-		} catch {}
-	}
 	const bunBag = Bun as unknown as Record<string, unknown>;
 	try {
-		bunBag.write = async () => 0;
-		bunBag.sleep = async () => {};
-		bunBag.sleepSync = () => {};
-		bunBag.spawn = () => ({
-			pid: 0,
-			exited: Promise.resolve(0),
-			exitCode: 0,
-			stdout: new ReadableStream({
-				start(controller) {
-					controller.close();
-				},
+		Object.defineProperty(bunBag, "write", { value: async () => 0, configurable: true, writable: true });
+		Object.defineProperty(bunBag, "sleep", { value: async () => {}, configurable: true, writable: true });
+		Object.defineProperty(bunBag, "sleepSync", { value: () => {}, configurable: true, writable: true });
+		Object.defineProperty(bunBag, "spawn", {
+			value: () => ({
+				pid: 0,
+				exited: Promise.resolve(0),
+				exitCode: 0,
+				stdout: new ReadableStream({
+					start(controller) {
+						controller.close();
+					},
+				}),
+				stderr: new ReadableStream({
+					start(controller) {
+						controller.close();
+					},
+				}),
+				kill() {},
 			}),
-			stderr: new ReadableStream({
-				start(controller) {
-					controller.close();
-				},
-			}),
-			kill() {},
+			configurable: true,
+			writable: true,
 		});
-		bunBag.spawnSync = () => ({
-			exitCode: 0,
-			success: true,
-			stdout: new Uint8Array(),
-			stderr: new Uint8Array(),
+		Object.defineProperty(bunBag, "spawnSync", {
+			value: () => ({
+				exitCode: 0,
+				success: true,
+				stdout: new Uint8Array(),
+				stderr: new Uint8Array(),
+			}),
+			configurable: true,
+			writable: true,
 		});
 	} catch {}
+	void childProcess;
 	globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
 	const realSetTimeout = globalThis.setTimeout;
 	globalThis.setTimeout = ((handler: Parameters<typeof setTimeout>[0], timeout?: number, ...args: unknown[]) =>
@@ -610,9 +673,23 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 		countReset() {},
 	};
 
+	const safeImport = async (specifier: string): Promise<unknown> => {
+		const safe = resolveSafeBuiltinModule(specifier);
+		if (safe !== undefined) return safe;
+		return import(specifier);
+	};
+	const hostRequire = typeof require === "function" ? require : undefined;
+	const safeRequire = (specifier: string): unknown => {
+		const safe = resolveSafeBuiltinModule(specifier);
+		if (safe !== undefined) return safe;
+		return hostRequire ? hostRequire(specifier) : undefined;
+	};
+
 	Object.assign(globals, {
 		__omp_set_final_expr__: (value: unknown) => value,
-		__omp_import__: (specifier: string) => import(specifier),
+		__omp_import__: safeImport,
+		fs: SAFE_FS,
+		require: safeRequire,
 		console: silentConsole,
 		print: silentConsole.log,
 		completion,
