@@ -12,6 +12,7 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { normalizePython, pythonCallee } from "../_shared/eval-python.ts";
 import { SWARM_TOOL } from "../_shared/orchestrator.ts";
+import { preflightEvalCost } from "./cost-preflight-runner.ts";
 
 export { normalizePython, pythonCallee };
 
@@ -187,11 +188,24 @@ const loader =
 		}
 	};
 
+const preflightInputSchema = z.object({ language: z.enum(["py", "js"]).optional(), code: z.string() }).passthrough();
+
 export function registerEvalGuard(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		try {
-			const reason = await inspectEval(event.toolName, event.input, loader(ctx), delegatorOf(pi.getActiveTools()));
-			return reason === null ? undefined : { block: true, reason };
+			const load = loader(ctx);
+			const reason = await inspectEval(event.toolName, event.input, load, delegatorOf(pi.getActiveTools()));
+			if (reason !== null) return { block: true, reason };
+			if (event.toolName !== "eval") return undefined;
+			const parsed = preflightInputSchema.safeParse(event.input);
+			if (!parsed.success) return undefined;
+			const verdict = await preflightEvalCost({
+				language: parsed.data.language ?? "py",
+				code: parsed.data.code,
+				load,
+				ctx,
+			});
+			return verdict?.kind === "block" ? { block: true, reason: verdict.reason } : undefined;
 		} catch (error) {
 			pi.logger.warn("flow: the eval guard skipped a cell", { error: errorText(error) });
 			return undefined;

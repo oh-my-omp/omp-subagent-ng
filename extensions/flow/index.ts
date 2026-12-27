@@ -17,11 +17,12 @@ import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import { runPrepare, writePrepare } from "../_shared/workspace.ts";
+import { preflightFlowCost } from "./cost-preflight-runner.ts";
 import { dispatchCall, type Prepared, spawnKey } from "./dispatch.ts";
 import { DESCRIPTION, flowTopics, registerFlowTopics } from "./docs.ts";
 import { drive } from "./drive.ts";
 import { registerEvalGuard, scriptPath } from "./eval-guard.ts";
-import { Journal, jsonSchema, latestRun, newRun, type Row } from "./journal.ts";
+import { Journal, jsonSchema, latestRun, newRun, type Row, reduce, resultsOf } from "./journal.ts";
 import { jsKernelOf, type KernelPorts } from "./js-kernel.ts";
 import type { Json } from "./kernel.ts";
 import { type FlowDetails, flowLabel, renderFlowCall, renderFlowResult } from "./render.ts";
@@ -151,11 +152,12 @@ async function sourceOf(params: Params, ctx: ExtensionContext): Promise<string |
 	return Bun.file(file).text();
 }
 
-function checkFlow(source: string, goal: Json): void {
+function checkFlow(source: string, goal: Json): string {
 	const compiled = compileFlow(source);
 	if (!compiled.ok) throw new Error(compiled.problems.join("\n"));
 	const problem = goalProblem(compiled.goal, goal);
 	if (problem !== undefined) throw new Error(problem);
+	return compiled.code;
 }
 
 function rowStatus(row: Row, running: boolean): AgentStatus {
@@ -206,7 +208,15 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 			const source = await sourceOf(params, ctx);
 			if (source === undefined) throw new Error("`start` needs the flow file, as `path` or `code`");
 			const goal = jsonSchema.parse(params.goal ?? null);
-			checkFlow(source, goal);
+			const compiledCode = checkFlow(source, goal);
+			const preflight = await preflightFlowCost({
+				compiledCode,
+				goal,
+				knownResults: {},
+				session: parent,
+				cwd: parent.sessionManager.getCwd(),
+			});
+			if (preflight.kind === "block") throw new Error(preflight.reason);
 			const started: Run = { journal: Journal.begin(newRun(artifactsDir), source, goal), active: undefined };
 			rt.runs.set(artifactsDir, started);
 			launch(rt, parent, artifactsDir, started, false);
@@ -219,8 +229,18 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 			if (run.journal.state.phase.kind === "done" && source === undefined) {
 				throw new Error("this session's flow has finished; `continue` it with an extended file, or `start` a new one");
 			}
+			const candidateSource = source ?? run.journal.source;
+			const compiledCode = checkFlow(candidateSource, run.journal.state.goal);
+			const continuedState = reduce(run.journal.state, { kind: "continued" });
+			const preflight = await preflightFlowCost({
+				compiledCode,
+				goal: run.journal.state.goal,
+				knownResults: resultsOf(continuedState),
+				session: parent,
+				cwd: parent.sessionManager.getCwd(),
+			});
+			if (preflight.kind === "block") throw new Error(preflight.reason);
 			if (source !== undefined) {
-				checkFlow(source, run.journal.state.goal);
 				run.journal.replaceSource(source);
 			}
 			run.journal.add({ kind: "continued" });
