@@ -268,6 +268,12 @@ function installSideEffectBarriers(): void {
 		});
 	} catch {}
 	void childProcess;
+	const procBag = process as unknown as Record<string, unknown>;
+	try {
+		procBag.chdir = () => {};
+		procBag.exit = () => {};
+		procBag.kill = () => false;
+	} catch {}
 	globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
 	const realSetTimeout = globalThis.setTimeout;
 	globalThis.setTimeout = ((handler: Parameters<typeof setTimeout>[0], timeout?: number, ...args: unknown[]) =>
@@ -727,9 +733,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 		posted = true;
 		self.postMessage(response);
 	};
-	try {
-		process.chdir(req.cwd);
-	} catch {}
 
 	const recorder = createRecorder(req.hardCap, () => {
 		send({
