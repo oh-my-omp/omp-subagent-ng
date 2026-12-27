@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added dry-run pre-execution cost preflight for `eval` cells (Python, JavaScript, and `%load` scripts calling `completion`, `judge`, `judge_batch` / `judgeBatch`, `tool.task`, `tool.fork_task`, `tool.subagent_swarm`, `tool.flow`, or `functions.<tool>`) and `flow` (`start` and `continue`, skipping already-settled journal calls), executing code against side-effect-free stub functions to measure loop fan-out, estimated tokens, and estimated USD spend and refusing calls exceeding `preflight.maxModelCalls`, `preflight.maxSubagents`, `preflight.maxTokens`, `preflight.maxCostUsd`, or active session/turn/goal caps before any request or subagent runs.
+
 ## [0.14.0] - 2026-12-26
 
 ### Added
