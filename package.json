@@ -48,6 +48,26 @@
 				"type": "boolean",
 				"default": false,
 				"description": "Consent to read this machine's session transcripts for subagent_usage; machine-wide only"
+			},
+			"preflight.maxModelCalls": {
+				"type": "number",
+				"default": 64,
+				"description": "Maximum eval completion/judge model requests allowed by dry-run cost preflight before execution"
+			},
+			"preflight.maxSubagents": {
+				"type": "number",
+				"default": 32,
+				"description": "Maximum subagent dispatches allowed in a single eval cell or flow dry-run cost preflight before execution"
+			},
+			"preflight.maxTokens": {
+				"type": "number",
+				"default": 1500000,
+				"description": "Maximum estimated total tokens allowed in a single eval cell or flow dry-run cost preflight before execution"
+			},
+			"preflight.maxCostUsd": {
+				"type": "number",
+				"default": 5,
+				"description": "Maximum estimated USD spend allowed in a single eval cell or flow dry-run cost preflight before execution"
 			}
 		}
 	},
