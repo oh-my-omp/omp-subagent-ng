@@ -103,7 +103,7 @@ type Fault = { readonly text: string; readonly shown: string };
 function faultOf(unchecked: Unchecked): Fault {
 	const [en, zh] =
 		unchecked === "completion"
-			? ["`completion()` calls", "`completion()` 调用"]
+			? ["`completion()` calls", " `completion()` 调用"]
 			: ["subagent and `completion()` calls", "子代理与 `completion()` 调用"];
 	const text = `omp-subagent-ng: this omp version does not load the call cost check into \`eval\` cells, so \`${BUDGET_SETTING}\` does not limit ${en} made there. Upgrade the plugin (\`omp plugin upgrade omp-subagent-ng\`) and restart omp.`;
 	return {
