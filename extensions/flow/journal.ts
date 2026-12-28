@@ -128,6 +128,19 @@ export function reduce(state: State, entry: Entry): State {
 export const resultsOf = (state: State): Record<string, Known> =>
 	Object.fromEntries([...state.rows.values()].flatMap((row) => (row.known === undefined ? [] : [[row.key, row.known]])));
 
+function readLog(dir: string): { readonly state: State; readonly whole: string; readonly cut: boolean } {
+	const lines = fs.readFileSync(path.join(dir, "log.jsonl"), "utf8").split("\n");
+	const cut = lines.pop() !== "";
+	let state = EMPTY;
+	for (const line of lines) state = reduce(state, entrySchema.parse(JSON.parse(line)));
+	return { state, whole: lines.map((line) => `${line}\n`).join(""), cut };
+}
+
+export const peekRun = (dir: string): { readonly state: State; readonly source: string } => ({
+	state: readLog(dir).state,
+	source: fs.readFileSync(path.join(dir, "flow.ts"), "utf8"),
+});
+
 export class Journal {
 	#state: State;
 	readonly dir: string;
@@ -146,12 +159,8 @@ export class Journal {
 	}
 
 	static open(dir: string): Journal {
-		const file = path.join(dir, "log.jsonl");
-		const lines = fs.readFileSync(file, "utf8").split("\n");
-		const cut = lines.pop();
-		if (cut !== "") fs.writeFileSync(file, lines.map((line) => `${line}\n`).join(""));
-		let state = EMPTY;
-		for (const line of lines) state = reduce(state, entrySchema.parse(JSON.parse(line)));
+		const { state, whole, cut } = readLog(dir);
+		if (cut) fs.writeFileSync(path.join(dir, "log.jsonl"), whole);
 		return new Journal(dir, state);
 	}
 

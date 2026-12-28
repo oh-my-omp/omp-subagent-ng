@@ -35,6 +35,7 @@ export const recordedCallSchema = z.union([
 	}),
 	z.object({
 		kind: z.literal("nested_flow"),
+		op: z.enum(["start", "continue"]),
 		path: z.string().nullable(),
 		code: z.string().nullable(),
 		goal: preflightJsonSchema,

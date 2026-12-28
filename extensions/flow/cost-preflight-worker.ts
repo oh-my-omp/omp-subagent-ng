@@ -16,7 +16,6 @@ declare var self: Worker;
 
 export type WorkerRequest =
 	| {
-			readonly id: string;
 			readonly kind: "flow";
 			readonly compiledCode: string;
 			readonly goal: PreflightJson;
@@ -25,7 +24,6 @@ export type WorkerRequest =
 			readonly cwd: string;
 	  }
 	| {
-			readonly id: string;
 			readonly kind: "eval_js";
 			readonly wrappedCode: string;
 			readonly hardCap: number;
@@ -33,14 +31,16 @@ export type WorkerRequest =
 			readonly injectedGlobals: Readonly<Record<string, PreflightJson>>;
 	  };
 
-export type WorkerResponse = {
-	readonly ok: boolean;
-	readonly calls: readonly RecordedCall[];
-	readonly capped: boolean;
-	readonly gaps: readonly string[];
-	readonly missingGlobal: string | null;
-	readonly error: string | null;
-};
+export type WorkerMessage =
+	| { readonly kind: "call"; readonly call: RecordedCall }
+	| {
+			readonly kind: "end";
+			readonly ok: boolean;
+			readonly capped: boolean;
+			readonly gaps: readonly string[];
+			readonly missingGlobal: string | null;
+			readonly error: string | null;
+	  };
 
 const CELL_FILE = "omp-preflight-cell.js";
 const CELL_FRAME = /omp-preflight-cell\.js:(\d+:\d+)/;
@@ -51,7 +51,7 @@ const hostProcess = process;
 const hostSetTimeout = globalThis.setTimeout;
 // biome-ignore lint/security/noGlobalEval: the cell must run in the worker's global scope, as the host's own eval kernel does
 const hostEval = globalThis.eval;
-const post = self.postMessage.bind(self);
+const post: (message: WorkerMessage) => void = self.postMessage.bind(self);
 
 class CapReached extends Error {
 	constructor() {
@@ -368,18 +368,16 @@ function sealGlobals(cwd: string): Shadowed {
 }
 
 type Recorder = {
-	readonly calls: RecordedCall[];
 	readonly record: (call: RecordedCall) => void;
 	readonly isCapped: () => boolean;
 };
 
 function createRecorder(hardCap: number, onCap: () => void): Recorder {
-	const calls: RecordedCall[] = [];
 	let billable = 0;
 	let capped = false;
 	const record = (call: RecordedCall): void => {
 		if (capped) throw new CapReached();
-		calls.push(call);
+		post({ kind: "call", call });
 		if (call.kind !== "nested_flow") billable += 1;
 		if (billable >= hardCap) {
 			capped = true;
@@ -387,7 +385,7 @@ function createRecorder(hardCap: number, onCap: () => void): Recorder {
 			throw new CapReached();
 		}
 	};
-	return { calls, record, isCapped: () => capped };
+	return { record, isCapped: () => capped };
 }
 
 async function runFlowDry(req: Extract<WorkerRequest, { readonly kind: "flow" }>, recorder: Recorder, shadowed: Shadowed): Promise<void> {
@@ -717,10 +715,14 @@ async function runEvalJsDry(
 			return { text: "ok", details: {} };
 		}
 		if (prop === "flow") {
-			const filePath = typeof args.path === "string" ? args.path : null;
-			const code = typeof args.code === "string" ? args.code : null;
-			if (args.op === "start" || (args.op === "continue" && (filePath !== null || code !== null))) {
-				recorder.record({ kind: "nested_flow", path: filePath, code, goal: toPreflightJson(args.goal) });
+			if (args.op === "start" || args.op === "continue") {
+				recorder.record({
+					kind: "nested_flow",
+					op: args.op,
+					path: typeof args.path === "string" ? args.path : null,
+					code: typeof args.code === "string" ? args.code : null,
+					goal: toPreflightJson(args.goal),
+				});
 			}
 			return { text: "ok", details: {} };
 		}
@@ -785,10 +787,10 @@ async function runEvalJsDry(
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 	const req = event.data;
 	let posted = false;
-	const send = (response: Omit<WorkerResponse, "calls" | "gaps">): void => {
+	const send = (end: Omit<Extract<WorkerMessage, { readonly kind: "end" }>, "kind" | "gaps">): void => {
 		if (posted) return;
 		posted = true;
-		post({ ...response, calls: recorder.calls, gaps: [...gaps] } satisfies WorkerResponse);
+		post({ kind: "end", ...end, gaps: [...gaps] });
 	};
 	const capped = { ok: true, capped: true, missingGlobal: null, error: null } as const;
 	const recorder = createRecorder(req.hardCap, () => send(capped));

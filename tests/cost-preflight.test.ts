@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import jsBackend, { resolveJsKernelIdentity } from "@oh-my-pi/pi-coding-agent/eval/js/index";
+import { executePython } from "@oh-my-pi/pi-coding-agent/eval/py/executor";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
@@ -118,7 +120,7 @@ async function evalGuard(
 	options: { readonly cwd?: string; readonly agent?: Parameters<typeof setupSession>[0]["agent"] } = {},
 ) {
 	const cwd = options.cwd ?? workspace();
-	const { ctx, session } = setupSession({ cwd, agent: options.agent });
+	const { ctx, session, manager } = setupSession({ cwd, agent: options.agent });
 	const loaded = await loadExtension((pi) => registerEvalGuard(pi, judge.ask), { cwd });
 	loaded.runtime.getActiveTools = () => ["read", "bash", "eval", "task", "fork_task", "flow"];
 	let calls = 0;
@@ -136,7 +138,34 @@ async function evalGuard(
 		)[0];
 		return { blocked: undefined, note };
 	};
-	return { run, cwd, session };
+	return { run, cwd, session, artifactsDir: artifactsOf(manager) };
+}
+
+function artifactsOf(manager: SessionManager): string {
+	const file = manager.getSessionFile();
+	if (!file) throw new Error("expected persisted session file");
+	return sessionArtifactsDir(file);
+}
+
+const flowLoop = (count: number, prefix = "item"): string =>
+	`function flow() {\n  const work = agent("flow:worker", "Do the step", { model: "@task-low" });\n  for (let i = 0; i < ${count}; i++) work("${prefix}-" + String(i));\n  return "ok";\n}`;
+
+function finishedRun(artifactsDir: string, count: number): void {
+	const journal = Journal.begin(newRun(artifactsDir), flowLoop(count), null);
+	for (let i = 0; i < count; i++) {
+		const call = {
+			kind: "agent" as const,
+			role: "flow:worker",
+			task: "Do the step",
+			model: "@task-low",
+			prepare: null,
+			inputs: [`item-${i}`],
+			types: null,
+		};
+		journal.add({ kind: "called", n: i + 1, key: `:${Bun.hash(JSON.stringify(call)).toString(36)}#1`, call });
+		journal.add({ kind: "settled", n: i + 1, known: { kind: "value", value: "done" } });
+	}
+	journal.add({ kind: "done", value: "ok" });
 }
 
 const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
@@ -267,9 +296,25 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		["pathlib", "py", "from pathlib import Path\nPath('made').write_text('x')"],
 		["os.open", "py", "import os\nos.write(os.open('made', os.O_CREAT | os.O_WRONLY), b'x')"],
 		["os.posix_spawn", "py", "import os\nos.waitpid(os.posix_spawn('/usr/bin/touch', ['touch', 'made'], {}), 0)"],
-		["os.fork", "py", "import os\npid = os.fork()"],
 		["subprocess", "py", "import subprocess\nsubprocess.run(['touch', 'made'])"],
+		[
+			"multiprocessing",
+			"py",
+			"import multiprocessing\nfrom step import step\np = multiprocessing.Process(target=step)\np.start()\np.join()",
+		],
+		[
+			"ProcessPoolExecutor",
+			"py",
+			"from concurrent.futures import ProcessPoolExecutor\nfrom step import step\nwith ProcessPoolExecutor(1) as pool:\n    pool.submit(step).result()",
+		],
+		["ctypes", "py", "import ctypes\nctypes.CDLL(None).system(b'touch made')"],
 		["sqlite3", "py", "import sqlite3\nsqlite3.connect('made').execute('create table t(x)')"],
+		[
+			"sqlite3 attach",
+			"py",
+			"import sqlite3\nc = sqlite3.connect(':memory:')\nc.execute(\"attach 'made' as d\")\nc.execute('create table d.t(x)')",
+		],
+		["dbm.ndbm", "py", "import dbm.ndbm\ndbm.ndbm.open('made', 'c').close()"],
 		[
 			"http.client",
 			"py",
@@ -294,6 +339,7 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 	];
 	test.each(effects)("%s in a %s cell", async (_name, language, code) => {
 		const guard = await evalGuard(judgeSaying("1: C"));
+		writeFileSync(join(guard.cwd, "step.py"), "def step():\n    with open('made', 'w') as f:\n        f.write('x')\n");
 		const before = readdirSync(guard.cwd);
 		const cell =
 			language === "py"
@@ -304,6 +350,11 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		expect(readdirSync(guard.cwd)).toEqual(before);
 		expect(existsSync("made")).toBe(false);
 		expect(hits).toEqual([]);
+	});
+
+	test("a cell that forks is stopped at the fork", async () => {
+		const { note } = await (await evalGuard(judgeSaying("1: C"))).run("py", "completion('x')\nimport os\npid = os.fork()");
+		expect(note).toContain("does not allow os.fork");
 	});
 
 	test("local files stay readable, so a loop over their content is counted", async () => {
@@ -343,38 +394,108 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		expect(note).toContain(cause);
 	});
 
-	test("calls made before the failure still count", async () => {
-		const { blocked } = await (await evalGuard(judgeSaying("1: C"))).run(
+	test.each([
+		["raises", "py", "for i in range(400):\n    completion(str(i))\nraise ValueError('later')"],
+		[
+			"polls for a file",
 			"py",
-			"for i in range(400):\n    completion(str(i))\nraise ValueError('later')",
+			"import os, time\nfor i in range(400):\n    completion(str(i))\nwhile not os.path.exists('done'):\n    time.sleep(1)",
+		],
+		[
+			"polls for a file",
+			"js",
+			"for (let i = 0; i < 400; i++) completion(String(i));\nwhile (!(await Bun.file('done').exists())) await Bun.sleep(1000);",
+		],
+		["never yields", "js", "for (let i = 0; i < 400; i++) completion(String(i));\nwhile (true) {}"],
+	] as const)("calls made before a cell that %s still count in %s", async (_name, language, code) => {
+		expect((await (await evalGuard(judgeSaying("1: C"))).run(language, code)).blocked).toContain("completion() x 400");
+	});
+
+	test("a generator of an earlier Python cell is left for the cell itself, a list is counted", async () => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		const owner = `preflight-py-${guard.cwd}`;
+		Object.assign(guard.session, { getEvalKernelOwnerId: () => owner });
+		const kernel = (code: string) => executePython(code, { cwd: guard.cwd, sessionId: owner, kernelOwnerId: owner, kernelMode: "session" });
+		await kernel("rows = [str(i) for i in range(400)]\nitems = (r for r in rows[:3])\nboxed = {'items': items}");
+		expect((await guard.run("py", "for row in rows:\n    completion(row)")).blocked).toContain("completion() x 400");
+		expect((await guard.run("py", "for item in items:\n    completion(item)")).note).toContain("items");
+		expect((await guard.run("py", "for item in boxed['items']:\n    completion(item)")).note).toContain("boxed");
+		expect((await kernel("print(list(items))")).output).toContain("['0', '1', '2']");
+	}, 30_000);
+
+	test("a generator of an earlier JS cell is left for the cell itself, an array is counted", async () => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		const id = `preflight-js-${guard.cwd}`;
+		const toolSession: Parameters<typeof resolveJsKernelIdentity>[0] = Object.assign(Object.create(null), {
+			cwd: guard.cwd,
+			settings: Settings.isolated(),
+			getSessionFile: () => null,
+			getSessionId: () => id,
+			getEvalSessionId: () => id,
+			getEvalKernelOwnerId: () => id,
+		});
+		Object.assign(guard.session, {
+			getToolByName: (name: string) => (name === "eval" ? { session: toolSession } : undefined),
+			getEvalSessionId: () => id,
+		});
+		const kernel = (code: string) =>
+			jsBackend.execute(code, {
+				cwd: guard.cwd,
+				sessionId: id,
+				sessionFile: undefined,
+				kernelOwnerId: resolveJsKernelIdentity(toolSession).ownerId,
+				session: toolSession,
+				reset: false,
+				onChunk: () => {},
+			});
+		await kernel(
+			"globalThis.rows = Array.from({ length: 400 }, (_, i) => ({ id: String(i), note: undefined }));\nglobalThis.items = (function* () { yield 'a'; yield 'b'; })();",
 		);
-		expect(blocked).toContain("completion() x ");
+		expect((await guard.run("js", "for (const row of rows) completion(row.id);")).blocked).toContain("completion() x 400");
+		expect((await guard.run("js", "for (const item of items) completion(item);")).note).toContain("items");
+		expect((await kernel("console.log(JSON.stringify([...items]))")).output).toContain('["a","b"]');
+	}, 30_000);
+
+	test("tool.flow continue in a cell counts only calls without a result, also without a new file", async () => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		expect((await guard.run("js", 'await tool.flow({ op: "continue" });')).note).toContain("does not have yet");
+		finishedRun(guard.artifactsDir, 400);
+		const withCode = (code: string) => `await tool.flow({ op: "continue", code: ${JSON.stringify(code)} });`;
+		expect(await guard.run("js", 'await tool.flow({ op: "continue" });')).toEqual({ blocked: undefined, note: undefined });
+		expect(await guard.run("py", "await tool.flow(op='continue')")).toEqual({ blocked: undefined, note: undefined });
+		expect(await guard.run("js", withCode(flowLoop(400)))).toEqual({ blocked: undefined, note: undefined });
+		expect((await guard.run("js", withCode(flowLoop(400, "new")))).blocked).toContain('agent("flow:worker") x ');
+		Journal.begin(newRun(guard.artifactsDir), flowLoop(400), null).add({ kind: "stopped", reason: "stopped by the model" });
+		expect((await guard.run("py", "await tool.flow(op='continue')")).blocked).toContain('agent("flow:worker") x ');
 	});
 });
 
 describe("flow cost preflight", () => {
-	const loop = (count: number, prefix = "item"): string =>
-		`function flow() {\n  const work = agent("flow:worker", "Do the step", { model: "@task-low" });\n  for (let i = 0; i < ${count}; i++) work("${prefix}-" + String(i));\n  return "ok";\n}`;
-
 	async function flowSession(judge: Judge) {
 		const cwd = workspace();
 		const { manager, jobs, ctx } = setupSession({ cwd });
 		const loaded = await loadExtension((pi) => registerFlow(pi, inProcessKernel, judge.ask), { cwd });
-		const file = manager.getSessionFile();
-		if (!file) throw new Error("expected persisted session file");
 		const flow = (params: Record<string, unknown>) => loaded.tool("flow").execute("flow-1", params, undefined, undefined, ctx);
-		return { flow, jobs, artifactsDir: sessionArtifactsDir(file) };
+		return { flow, jobs, artifactsDir: artifactsOf(manager) };
 	}
 
 	test("start refuses a large loop without a run directory or a job", async () => {
 		const { flow, jobs, artifactsDir } = await flowSession(judgeSaying("1: C"));
-		const refused = await flow({ op: "start", code: loop(400) });
+		const refused = await flow({ op: "start", code: flowLoop(400) });
 		expect(refused.isError).toBe(true);
 		expect(refused.details).toMatchObject({ accepted: false });
 		expect(textOf(refused)).toContain("This flow was not started: the dry-run cost preflight scored it at least ");
 		expect(textOf(refused)).toContain('- agent("flow:worker") x ');
 		expect(jobs.getAllJobs()).toHaveLength(0);
 		expect(existsSync(join(artifactsDir, "flow-1"))).toBe(false);
+	});
+
+	test("start refuses a large loop followed by polling a command", async () => {
+		const { flow, jobs } = await flowSession(judgeSaying("1: C"));
+		const code = flowLoop(400).replace('return "ok"', 'while (sh("cat status") !== "ready") {}');
+		const refused = await flow({ op: "start", code });
+		expect(textOf(refused)).toContain('- agent("flow:worker") x 400');
+		expect(jobs.getAllJobs()).toHaveLength(0);
 	});
 
 	test("start runs a flow without agent calls, and says when sh() output was missing from the check", async () => {
@@ -386,29 +507,14 @@ describe("flow cost preflight", () => {
 	});
 
 	test("continue counts only calls without a result", async () => {
-		const settled = 400;
 		const { flow, jobs, artifactsDir } = await flowSession(judgeSaying("1: C"));
-		const journal = Journal.begin(newRun(artifactsDir), loop(settled), null);
-		for (let i = 0; i < settled; i++) {
-			const call = {
-				kind: "agent" as const,
-				role: "flow:worker",
-				task: "Do the step",
-				model: "@task-low",
-				prepare: null,
-				inputs: [`item-${i}`],
-				types: null,
-			};
-			journal.add({ kind: "called", n: i + 1, key: `:${Bun.hash(JSON.stringify(call)).toString(36)}#1`, call });
-			journal.add({ kind: "settled", n: i + 1, known: { kind: "value", value: "done" } });
-		}
-		journal.add({ kind: "done", value: "ok" });
+		finishedRun(artifactsDir, 400);
 
-		const refused = await flow({ op: "continue", code: loop(400, "new") });
+		const refused = await flow({ op: "continue", code: flowLoop(400, "new") });
 		expect(refused.isError).toBe(true);
 		expect(jobs.getAllJobs()).toHaveLength(0);
 
-		const accepted = await flow({ op: "continue", code: loop(settled) });
+		const accepted = await flow({ op: "continue", code: flowLoop(400) });
 		expect(accepted.isError).not.toBe(true);
 		await Promise.all(jobs.getAllJobs().map((job) => job.promise));
 	});

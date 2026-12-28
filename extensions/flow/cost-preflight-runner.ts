@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { z } from "@oh-my-pi/omptype/zod";
 import type { AgentSession, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { hasLiveVmContext, wrapCode } from "@oh-my-pi/pi-coding-agent/eval/js/context-manager";
@@ -22,12 +21,15 @@ import {
 } from "../_shared/cost-preflight.ts";
 import { errorText } from "../_shared/errors.ts";
 import { normalizePython } from "../_shared/eval-python.ts";
-import type { WorkerRequest, WorkerResponse } from "./cost-preflight-worker.ts";
+import { sessionArtifactsDir } from "../_shared/session-files.ts";
+import type { WorkerRequest } from "./cost-preflight-worker.ts";
 import type { Load, LoadTarget } from "./eval-guard.ts";
+import { latestRun, peekRun, reduce, resultsOf } from "./journal.ts";
 import type { Json, Known } from "./kernel.ts";
 import { compileFlow } from "./types.ts";
 
 const DRY_RUN_TIMEOUT_MS = 2_500;
+const PYTHON_REPORT_GRACE_MS = 1_000;
 const MAX_MISSING_GLOBAL_RETRIES = 3;
 const PY_MARKER = "__OMP_PREFLIGHT_JSON__";
 
@@ -38,18 +40,31 @@ const CONTROLLED_CALL = /\b(?:completion|task|fork_task|subagent_swarm|flow)\s*\
 
 const STANDALONE_LOAD = /^%load(?:[ \t]+([^\r\n]*))?$/;
 
-const pyReplySchema = z.object({
+const outcomeShape = {
 	ok: z.boolean(),
-	calls: z.array(recordedCallSchema),
 	capped: z.boolean(),
 	gaps: z.array(z.string()),
 	missingGlobal: z.string().nullable(),
 	error: z.string().nullable(),
-});
+};
+
+const pyReplySchema = z.object({ ...outcomeShape, calls: z.array(recordedCallSchema) });
+
+const workerMessageSchema = z.union([
+	z.object({ kind: z.literal("call"), call: recordedCallSchema }),
+	z.object({ kind: z.literal("end"), ...outcomeShape }),
+]);
 
 type DryRunResult = z.infer<typeof pyReplySchema>;
 
-const failedRun = (error: string): DryRunResult => ({ ok: false, calls: [], capped: false, gaps: [], missingGlobal: null, error });
+const failedRun = (error: string, calls: RecordedCall[] = []): DryRunResult => ({
+	ok: false,
+	calls,
+	capped: false,
+	gaps: [],
+	missingGlobal: null,
+	error,
+});
 
 const PY_DRIVER = `
 import ast
@@ -62,12 +77,12 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
 _REAL_STDOUT = sys.__stdout__
 _REAL_OPEN = builtins.open
-_REAL_IO_OPEN = io.open
 _REAL_OS_OPEN = os.open
 _MARKER = ${JSON.stringify(PY_MARKER)}
 
@@ -105,23 +120,33 @@ def _run_preflight():
         return _REAL_OS_OPEN(path, flags, mode, *args, **kwargs)
 
     denied_events = frozenset((
-        "os.chflags", "os.chmod", "os.chown", "os.exec", "os.fork", "os.forkpty", "os.kill", "os.killpg", "os.link",
+        "ctypes.dlopen", "ctypes.dlsym", "os.chflags", "os.chmod", "os.chown", "os.exec", "os.fork", "os.forkpty", "os.kill", "os.killpg", "os.link",
         "os.lockf", "os.mkdir", "os.posix_spawn", "os.remove", "os.removexattr", "os.rename", "os.rmdir", "os.setxattr",
         "os.spawn", "os.startfile", "os.symlink", "os.system", "os.truncate", "os.utime", "pty.spawn",
         "socket.bind", "socket.connect", "socket.getaddrinfo", "socket.gethostbyaddr", "socket.gethostbyname",
         "socket.sendmsg", "socket.sendto", "subprocess.Popen", "webbrowser.open",
-        "winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue", "winreg.SetValue",
+        "winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue", "winreg.SetValue", "_winapi.CreateProcess",
     ))
+    denied_modules = frozenset(("_dbm", "_gdbm", "_multiprocessing", "_posixshmem", "_sqlite3"))
+    stdlib = getattr(sys, "stdlib_module_names", None)
+
+    def _native_outside_stdlib(name, filename):
+        top = name.partition(".")[0]
+        if filename is None or top in ("numpy", "pandas"):
+            return False
+        return "lib-dynload" not in filename if stdlib is None else top not in stdlib
 
     def _audit(event, args):
         if event == "open":
             flags = args[2]
             denied = isinstance(flags, int) and flags & write_mask and args[0] != os.devnull
-        elif event == "sqlite3.connect":
-            database = os.fsdecode(args[0]) if isinstance(args[0], (str, bytes, os.PathLike)) else ""
-            denied = database not in ("", ":memory:") and "mode=ro" not in database
+        elif event == "import":
+            if args[0] in denied_modules or _native_outside_stdlib(args[0], args[1]):
+                gaps.add(f"import {args[0]}")
+                raise ImportError(f"the cost preflight dry run does not load {args[0]}")
+            denied = False
         else:
-            denied = event in denied_events
+            denied = event in denied_events and not (event == "ctypes.dlopen" and args[0] is None)
         if denied:
             gaps.add(event)
             raise PermissionError(f"the cost preflight dry run does not allow {event}")
@@ -193,6 +218,11 @@ def _run_preflight():
     subprocess.check_output = _skipped("subprocess", str)
     subprocess.getoutput = _skipped("subprocess", str)
     subprocess.getstatusoutput = _skipped("subprocess", lambda: (0, ""))
+    if "_posixsubprocess" in sys.modules:
+        def _no_fork_exec(*_a, **_kw):
+            gaps.add("subprocess")
+            raise PermissionError("the cost preflight dry run does not start processes")
+        sys.modules["_posixsubprocess"].fork_exec = _no_fork_exec
     urllib.request.urlopen = _skipped("urlopen()", io.BytesIO)
     time.sleep = _noop
 
@@ -453,9 +483,10 @@ def _run_preflight():
                     return _AwaitableDict({"text": "ok", "details": {}})
                 if prop == "flow":
                     op = args.get("op")
-                    if op == "start" or (op == "continue" and (isinstance(args.get("path"), str) or isinstance(args.get("code"), str))):
+                    if op in ("start", "continue"):
                         _record({
                             "kind": "nested_flow",
+                            "op": op,
                             "path": args.get("path") if isinstance(args.get("path"), str) else None,
                             "code": args.get("code") if isinstance(args.get("code"), str) else None,
                             "goal": _safe_json(args.get("goal")),
@@ -499,6 +530,26 @@ def _run_preflight():
         "budget": _Budget(),
     })
 
+    report_lock = threading.Lock()
+
+    def _report(ok, missing_global, err_text):
+        report_lock.acquire()
+        report = {
+            "ok": ok,
+            "calls": list(calls),
+            "capped": bool(state["capped"]),
+            "gaps": sorted(gaps),
+            "missingGlobal": missing_global,
+            "error": err_text,
+        }
+        _REAL_STDOUT.write("\\n" + _MARKER + json.dumps(report) + "\\n")
+        _REAL_STDOUT.flush()
+        os._exit(0)
+
+    watchdog = threading.Timer(float(payload["deadline"]), _report, (False, None, "the dry run timed out"))
+    watchdog.daemon = True
+    watchdog.start()
+
     missing_global = None
     err_text = None
     ok = True
@@ -526,16 +577,7 @@ def _run_preflight():
             ok = False
             err_text = f"{type(exc).__name__}: {exc}"
 
-    report = {
-        "ok": ok,
-        "calls": calls,
-        "capped": bool(state["capped"]),
-        "gaps": sorted(gaps),
-        "missingGlobal": missing_global,
-        "error": err_text,
-    }
-    _REAL_STDOUT.write("\\n" + _MARKER + json.dumps(report) + "\\n")
-    _REAL_STDOUT.flush()
+    _report(ok, missing_global, err_text)
 
 _run_preflight()
 `;
@@ -543,6 +585,7 @@ _run_preflight()
 function runWorkerRequest(req: WorkerRequest, timeoutMs = DRY_RUN_TIMEOUT_MS): Promise<DryRunResult> {
 	const worker = new Worker(new URL("./cost-preflight-worker.ts", import.meta.url).href, { smol: true });
 	const { promise, resolve } = Promise.withResolvers<DryRunResult>();
+	const calls: RecordedCall[] = [];
 	let settled = false;
 	const finish = (result: DryRunResult): void => {
 		if (settled) return;
@@ -552,18 +595,16 @@ function runWorkerRequest(req: WorkerRequest, timeoutMs = DRY_RUN_TIMEOUT_MS): P
 		resolve(result);
 	};
 	const timer = setTimeout(() => {
-		finish(failedRun("the dry run timed out"));
+		finish(failedRun("the dry run timed out", calls));
 	}, timeoutMs);
-	worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-		const parsed = pyReplySchema.safeParse(event.data);
-		if (!parsed.success) {
-			finish(failedRun(parsed.error.message));
-			return;
-		}
-		finish(parsed.data);
+	worker.onmessage = (event: MessageEvent<unknown>) => {
+		const parsed = workerMessageSchema.safeParse(event.data);
+		if (!parsed.success) finish(failedRun(parsed.error.message, calls));
+		else if (parsed.data.kind === "call") calls.push(parsed.data.call);
+		else finish({ ...parsed.data, calls });
 	};
 	worker.onerror = (event) => {
-		finish(failedRun(event.message || "the dry-run worker failed"));
+		finish(failedRun(event.message || "the dry-run worker failed", calls));
 	};
 	worker.postMessage(req);
 	return promise;
@@ -593,7 +634,7 @@ async function runPythonDry(
 	injectedGlobals: Readonly<Record<string, PreflightJson>>,
 	timeoutMs = DRY_RUN_TIMEOUT_MS,
 ): Promise<DryRunResult> {
-	const payload = JSON.stringify({ code, cwd, hardCap, injectedGlobals });
+	const payload = JSON.stringify({ code, cwd, hardCap, injectedGlobals, deadline: timeoutMs / 1_000 });
 	let proc: ReturnType<typeof Bun.spawn>;
 	try {
 		proc = Bun.spawn([pythonPath, "-I", "-c", PY_DRIVER], {
@@ -612,7 +653,7 @@ async function runPythonDry(
 		try {
 			proc.kill();
 		} catch {}
-	}, timeoutMs);
+	}, timeoutMs + PYTHON_REPORT_GRACE_MS);
 
 	try {
 		const stdout = proc.stdout && typeof proc.stdout !== "number" ? await new Response(proc.stdout).text() : "";
@@ -673,15 +714,21 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 	const kernel = kernels[0];
 	if (!kernel?.isAlive()) return undefined;
 	const probe = [
-		"import json as __omp_json",
-		`def __omp_snap(v, d=0):`,
-		"    if d > 4 or v is None or isinstance(v, (bool, int, float, str)): return v if d <= 4 else None",
-		"    if isinstance(v, dict): return {str(k): __omp_snap(val, d+1) for k, val in list(v.items())[:5000]}",
-		"    if hasattr(v, '__iter__'): return [__omp_snap(x, d+1) for _, x in zip(range(5000), v)]",
-		"    return str(v)",
-		`__omp_val = globals().get(${JSON.stringify(ident)}, Ellipsis)`,
-		`print(${JSON.stringify(PY_MARKER)} + ("MISS" if __omp_val is Ellipsis else __omp_json.dumps({"v": __omp_snap(__omp_val)})))`,
-		"del __omp_json, __omp_snap, __omp_val",
+		"def __omp_probe(name):",
+		"    import collections, json",
+		"    dicts = (dict, collections.defaultdict, collections.OrderedDict, collections.Counter)",
+		"    rows = (list, tuple, set, frozenset, range, collections.deque)",
+		"    def snap(v, d=0):",
+		"        if v is None or type(v) in (bool, int, float, str): return v",
+		"        if d < 8 and type(v) in dicts: return {str(k): snap(val, d + 1) for k, val in v.items()}",
+		"        if d < 8 and type(v) in rows: return [snap(x, d + 1) for x in v]",
+		"        raise TypeError(type(v).__name__)",
+		"    try:",
+		'        return json.dumps({"v": snap(globals()[name])})',
+		"    except Exception:",
+		'        return "MISS"',
+		`print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}))`,
+		"del __omp_probe",
 	].join("\n");
 	try {
 		let text = "";
@@ -713,30 +760,36 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 	if (!hasLiveVmContext(sessionKey)) return undefined;
 	const probe = [
 		`(() => {`,
-		`  if (!(${JSON.stringify(ident)} in globalThis)) { console.log(${JSON.stringify(`${PY_MARKER}MISS`)}); return; }`,
 		`  const norm = (x, d = 0) => {`,
-		`    if (d > 4 || x === null || typeof x === "boolean" || typeof x === "number" || typeof x === "string") return x ?? null;`,
-		`    if (Array.isArray(x)) return x.slice(0, 5000).map((item) => norm(item, d + 1));`,
-		`    if (typeof x === "object" && Symbol.iterator in x) return Array.from(x).slice(0, 5000).map((item) => norm(item, d + 1));`,
-		`    if (typeof x === "object") return Object.fromEntries(Object.entries(x).slice(0, 5000).map(([k, val]) => [k, norm(val, d + 1)]));`,
-		`    return String(x);`,
+		`    if (x === undefined && d > 0) return null;`,
+		`    if (x === null || typeof x === "boolean" || typeof x === "number" || typeof x === "string") return x;`,
+		`    const proto = typeof x === "object" && d < 8 ? Object.getPrototypeOf(x) : undefined;`,
+		`    if (proto === Array.prototype || proto === Set.prototype || proto === Map.prototype) return Array.from(x, (item) => norm(item, d + 1));`,
+		`    const props = proto === Object.prototype || proto === null ? Object.entries(Object.getOwnPropertyDescriptors(x)) : undefined;`,
+		`    if (!props?.every(([, p]) => "value" in p)) throw new TypeError("not plain data");`,
+		`    return Object.fromEntries(props.map(([k, p]) => [k, norm(p.value, d + 1)]));`,
 		`  };`,
-		`  console.log(${JSON.stringify(PY_MARKER)} + JSON.stringify({ v: norm(globalThis[${JSON.stringify(ident)}]) }));`,
+		`  let found = "MISS";`,
+		`  try { found = JSON.stringify({ v: norm(globalThis[${JSON.stringify(ident)}]) }); } catch {}`,
+		`  console.log(${JSON.stringify(PY_MARKER)} + found);`,
 		`})();`,
 	].join("\n");
 	try {
-		const res = await jsBackend.execute(probe, {
+		let text = "";
+		await jsBackend.execute(probe, {
 			cwd: session.sessionManager.getCwd(),
 			sessionId: session.getEvalSessionId(),
 			sessionFile: session.sessionManager.getSessionFile(),
 			kernelOwnerId: ownerId,
 			session: toolSession,
 			reset: false,
-			onChunk: () => {},
+			onChunk: (chunk) => {
+				text += chunk;
+			},
 		});
-		const idx = res.output.lastIndexOf(PY_MARKER);
+		const idx = text.lastIndexOf(PY_MARKER);
 		if (idx === -1) return undefined;
-		const payload = res.output.slice(idx + PY_MARKER.length).split(/\r?\n/, 1)[0] ?? "";
+		const payload = text.slice(idx + PY_MARKER.length).split(/\r?\n/, 1)[0] ?? "";
 		if (payload === "MISS") return undefined;
 		const parsed = JSON.parse(payload) as { v?: unknown };
 		return preflightJsonSchema.parse(parsed.v);
@@ -761,7 +814,6 @@ async function collectFlowCalls(
 	cwd: string,
 ): Promise<Collected> {
 	const result = await runWorkerRequest({
-		id: `flow-${randomUUID()}`,
 		kind: "flow",
 		compiledCode,
 		goal,
@@ -773,12 +825,22 @@ async function collectFlowCalls(
 	return { calls: billable, capped: result.capped, unfinished: unfinishedReason(result) };
 }
 
+type FlowRun = { readonly source: string; readonly goal: PreflightJson; readonly known: Readonly<Record<string, Known>> };
+
+function continuedRun(sessionFile: string | undefined): FlowRun | undefined {
+	const dir = sessionFile === undefined ? undefined : latestRun(sessionArtifactsDir(sessionFile));
+	if (dir === undefined) return undefined;
+	const { state, source } = peekRun(dir);
+	return { source, goal: preflightJsonSchema.parse(state.goal), known: resultsOf(reduce(state, { kind: "continued" })) };
+}
+
 async function expandNestedFlows(
 	rawCalls: readonly RecordedCall[],
 	initialCapped: boolean,
 	load: Load,
 	hardCap: number,
 	cwd: string,
+	sessionFile: string | undefined,
 ): Promise<Collected> {
 	const out: BillableCall[] = [];
 	let capped = initialCapped;
@@ -789,11 +851,16 @@ async function expandNestedFlows(
 			continue;
 		}
 		if (capped) continue;
+		const run = call.op === "continue" ? continuedRun(sessionFile) : { source: null, goal: call.goal, known: {} };
+		if (run === undefined) {
+			unfinished ??= "the cell continues a flow that this session does not have yet";
+			continue;
+		}
 		let flowSource = call.code;
 		if (flowSource === null && call.path !== null) {
 			const loaded = await load({ kind: "cell", file: call.path });
 			flowSource = loaded?.code ?? null;
-		}
+		} else flowSource ??= run.source;
 		if (flowSource === null) {
 			unfinished ??= "a flow file the cell starts could not be read";
 			continue;
@@ -801,7 +868,7 @@ async function expandNestedFlows(
 		const compiled = compileFlow(flowSource);
 		if (!compiled.ok) continue;
 		const remaining = Math.max(1, hardCap - out.length);
-		const nested = await collectFlowCalls(compiled.code, call.goal, {}, remaining, cwd);
+		const nested = await collectFlowCalls(compiled.code, run.goal, run.known, remaining, cwd);
 		out.push(...nested.calls);
 		unfinished ??= nested.unfinished;
 		if (nested.capped || out.length >= hardCap) {
@@ -856,28 +923,14 @@ export async function preflightEvalCost(options: {
 		} catch {
 			return undefined;
 		}
-		dry = await runWorkerRequest({
-			id: `js-${randomUUID()}`,
-			kind: "eval_js",
-			wrappedCode: wrappedSource,
-			hardCap,
-			cwd,
-			injectedGlobals: injected,
-		});
+		dry = await runWorkerRequest({ kind: "eval_js", wrappedCode: wrappedSource, hardCap, cwd, injectedGlobals: injected });
 		for (let retry = 0; retry < MAX_MISSING_GLOBAL_RETRIES && !dry.ok && !dry.capped && dry.missingGlobal; retry++) {
 			const ident = dry.missingGlobal;
 			if (Object.hasOwn(injected, ident)) break;
 			const snapped = await snapshotJsGlobal(session, ident);
 			if (snapped === undefined) break;
 			injected[ident] = snapped;
-			dry = await runWorkerRequest({
-				id: `js-${randomUUID()}`,
-				kind: "eval_js",
-				wrappedCode: wrappedSource,
-				hardCap,
-				cwd,
-				injectedGlobals: injected,
-			});
+			dry = await runWorkerRequest({ kind: "eval_js", wrappedCode: wrappedSource, hardCap, cwd, injectedGlobals: injected });
 		}
 	} else {
 		const pythonPath = resolvePythonBin(session, cwd);
@@ -893,7 +946,8 @@ export async function preflightEvalCost(options: {
 	}
 
 	const ownGap = dry.calls.length > 0 || CONTROLLED_CALL.test(expanded) ? unfinishedReason(dry) : undefined;
-	const { calls, capped, unfinished } = await expandNestedFlows(dry.calls, dry.capped, options.load, hardCap, cwd);
+	const sessionFile = options.ctx.sessionManager.getSessionFile();
+	const { calls, capped, unfinished } = await expandNestedFlows(dry.calls, dry.capped, options.load, hardCap, cwd, sessionFile);
 	const run = { capped, unfinished: ownGap ?? unfinished };
 	return judgePreflight("eval", await groupCalls(calls, session, cwd), run, limit, options.judge);
 }
