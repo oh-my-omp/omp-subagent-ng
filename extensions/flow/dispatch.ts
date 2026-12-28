@@ -21,8 +21,9 @@ import { type Checkout, checkoutOf, recordPassingCheck } from "../_shared/checko
 import { errorText } from "../_shared/errors.ts";
 import { isolationAvailable, isReadOnlyRole } from "../_shared/isolation-gate.ts";
 import { isOrchestratorRef } from "../_shared/orchestrator.ts";
+import type { AgentCall } from "./drive.ts";
 import type { Journal, Row } from "./journal.ts";
-import type { Call, Json, Known, Schema } from "./kernel.ts";
+import type { Json, Known, Schema } from "./kernel.ts";
 import { mismatch } from "./types.ts";
 
 export type Prepared = { readonly model: string | string[] | undefined; readonly prepare: string | undefined };
@@ -97,8 +98,6 @@ export type Host = {
 	readonly spawns: Map<string, Prepared>;
 	readonly restoring: boolean;
 };
-
-type AgentCall = Extract<Call, { kind: "agent" }>;
 
 const PLAIN: readonly Schema[] = [{ type: "string" }, { type: "number" }, { type: "boolean" }];
 const UNTYPED_RESULT: Schema = { anyOf: [...PLAIN, { type: "array", items: { anyOf: PLAIN } }] };

@@ -8,15 +8,12 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import { checkoutOf, recordPassingCheck } from "../extensions/_shared/checkout-checks.ts";
 import { ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { registerFlow } from "../extensions/flow/index.ts";
-import { passOf } from "../extensions/flow/journal.ts";
-import type { KernelPorts } from "../extensions/flow/js-kernel.ts";
-import { type Json, type Known, loadCode, PASS_TOOL } from "../extensions/flow/kernel.ts";
-import { compileFlow } from "../extensions/flow/types.ts";
 import { assignmentOf, type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
 import swarm from "../extensions/swarm/index.ts";
 import { executeSwarmMessage } from "../extensions/swarm/messages.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension } from "./extension-harness.ts";
+import { inProcessKernel } from "./flow-kernel.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "swarm-hand-back-"));
 const sessions = hostSessions();
@@ -68,25 +65,6 @@ const orchestratorContext = (manager: SessionManager) =>
 async function finalYield(manager: SessionManager, input: Record<string, unknown> = { data: { result: "done" } }) {
 	const loaded = await loadExtension(swarm, { cwd: manager.getCwd() });
 	return loaded.toolCall({ type: "tool_call", toolName: "yield", toolCallId: "y-1", input }, orchestratorContext(manager));
-}
-
-type PassTool = (args: { goal: Json; results: Readonly<Record<string, Known>> }) => unknown;
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-
-function inProcessKernel(): KernelPorts {
-	const tools = new Map<string, PassTool>();
-	return {
-		load: async (source) => {
-			const compiled = compileFlow(source);
-			if (!compiled.ok) return compiled.problems.join("\n");
-			await new AsyncFunction("tool", loadCode(compiled.code))((run: PassTool, { name }: { name: string }) => tools.set(name, run));
-			return undefined;
-		},
-		pass: async (goal, results) => {
-			const run = tools.get(PASS_TOOL);
-			return run === undefined ? { kind: "lost" } : { kind: "passed", pass: passOf(run({ goal, results })) };
-		},
-	};
 }
 
 async function runInFlow(manager: SessionManager, command: string): Promise<void> {
