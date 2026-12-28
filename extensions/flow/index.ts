@@ -14,6 +14,9 @@ import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, type AsyncJob } from "@oh-my-pi/pi-c
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { type AgentRow, type AgentStatus, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { createComplexityJudge } from "../_shared/complexity-judge.ts";
+import type { ComplexityJudge } from "../_shared/cost-preflight.ts";
+import type { DispatchAsk } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import { runPrepare, writePrepare } from "../_shared/workspace.ts";
@@ -21,10 +24,10 @@ import { preflightFlowCost } from "./cost-preflight-runner.ts";
 import { dispatchCall, type Prepared, spawnKey } from "./dispatch.ts";
 import { DESCRIPTION, flowTopics, registerFlowTopics } from "./docs.ts";
 import { drive } from "./drive.ts";
-import { registerEvalGuard, scriptPath } from "./eval-guard.ts";
+import { registerEvalGuard, scriptPath, unfinishedNote } from "./eval-guard.ts";
 import { Journal, jsonSchema, latestRun, newRun, type Row, reduce, resultsOf } from "./journal.ts";
 import { jsKernelOf, type KernelPorts } from "./js-kernel.ts";
-import type { Json } from "./kernel.ts";
+import type { Json, Known } from "./kernel.ts";
 import { type FlowDetails, flowLabel, renderFlowCall, renderFlowResult } from "./render.ts";
 import { callLabel, report } from "./report.ts";
 import { compileFlow, goalProblem } from "./types.ts";
@@ -57,6 +60,7 @@ type KernelOf = (parent: AgentSession) => KernelPorts | undefined;
 type Runtime = {
 	readonly pi: ExtensionAPI;
 	readonly kernelOf: KernelOf;
+	readonly judgeFor: (ctx: ExtensionContext) => ComplexityJudge;
 	readonly runs: Map<string, Run>;
 	readonly spawns: Map<string, Prepared>;
 };
@@ -193,6 +197,12 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 	const manager = parent.asyncJobManager;
 	const jobOf = (session: string): AsyncJob | undefined =>
 		manager?.getJob(session) ?? manager?.getAllJobs().find((job) => job.agentId === session);
+	const admit = async (compiledCode: string, goal: Json, knownResults: Readonly<Record<string, Known>>): Promise<string> => {
+		const cwd = parent.sessionManager.getCwd();
+		const verdict = await preflightFlowCost({ compiledCode, goal, knownResults, session: parent, cwd, judge: rt.judgeFor(ctx) });
+		if (verdict.kind === "block") throw new Error(verdict.reason);
+		return verdict.unfinished === undefined ? STARTED : `${STARTED}\n${unfinishedNote(verdict.unfinished)}`;
+	};
 	const reply = (text: string, shown: Run | undefined): AgentToolResult<unknown> => ({
 		content: [{ type: "text", text }],
 		details: {
@@ -208,19 +218,11 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 			const source = await sourceOf(params, ctx);
 			if (source === undefined) throw new Error("`start` needs the flow file, as `path` or `code`");
 			const goal = jsonSchema.parse(params.goal ?? null);
-			const compiledCode = checkFlow(source, goal);
-			const preflight = await preflightFlowCost({
-				compiledCode,
-				goal,
-				knownResults: {},
-				session: parent,
-				cwd: parent.sessionManager.getCwd(),
-			});
-			if (preflight.kind === "block") throw new Error(preflight.reason);
+			const admitted = await admit(checkFlow(source, goal), goal, {});
 			const started: Run = { journal: Journal.begin(newRun(artifactsDir), source, goal), active: undefined };
 			rt.runs.set(artifactsDir, started);
 			launch(rt, parent, artifactsDir, started, false);
-			return reply(`${STARTED}\nfiles: ${started.journal.dir}`, started);
+			return reply(`${admitted}\nfiles: ${started.journal.dir}`, started);
 		}
 		case "continue": {
 			if (!run) throw new Error("this session has no flow to continue; `start` one");
@@ -230,22 +232,15 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 				throw new Error("this session's flow has finished; `continue` it with an extended file, or `start` a new one");
 			}
 			const candidateSource = source ?? run.journal.source;
-			const compiledCode = checkFlow(candidateSource, run.journal.state.goal);
+			const { goal } = run.journal.state;
 			const continuedState = reduce(run.journal.state, { kind: "continued" });
-			const preflight = await preflightFlowCost({
-				compiledCode,
-				goal: run.journal.state.goal,
-				knownResults: resultsOf(continuedState),
-				session: parent,
-				cwd: parent.sessionManager.getCwd(),
-			});
-			if (preflight.kind === "block") throw new Error(preflight.reason);
+			const admitted = await admit(checkFlow(candidateSource, goal), goal, resultsOf(continuedState));
 			if (source !== undefined) {
 				run.journal.replaceSource(source);
 			}
 			run.journal.add({ kind: "continued" });
 			launch(rt, parent, artifactsDir, run, false);
-			return reply(STARTED, run);
+			return reply(admitted, run);
 		}
 		case "stop": {
 			if (!run?.active) throw new Error("no flow is running in this session");
@@ -338,8 +333,8 @@ async function prepareWorkspace(pi: ExtensionAPI, ctx: ExtensionContext): Promis
 	});
 }
 
-export function registerFlow(pi: ExtensionAPI, kernelOf: KernelOf): void {
-	const rt: Runtime = { pi, kernelOf, runs: new Map(), spawns: new Map() };
+export function registerFlow(pi: ExtensionAPI, kernelOf: KernelOf, ask?: DispatchAsk): void {
+	const rt: Runtime = { pi, kernelOf, judgeFor: createComplexityJudge(pi, ask), runs: new Map(), spawns: new Map() };
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			await reopened(rt, ctx);
@@ -352,7 +347,7 @@ export function registerFlow(pi: ExtensionAPI, kernelOf: KernelOf): void {
 		await prepareWorkspace(pi, ctx);
 	});
 	registerFlowTopics();
-	registerEvalGuard(pi);
+	registerEvalGuard(pi, ask);
 	const tool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: "flow",
 		label: flowLabel(),

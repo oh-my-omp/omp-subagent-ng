@@ -5,21 +5,22 @@ import { hasLiveVmContext, wrapCode } from "@oh-my-pi/pi-coding-agent/eval/js/co
 import jsBackend, { resolveJsKernelIdentity } from "@oh-my-pi/pi-coding-agent/eval/js/index";
 import { livePythonKernelsOwnedBy } from "@oh-my-pi/pi-coding-agent/eval/py/executor";
 import { resolveExplicitPythonRuntime, resolvePythonRuntime, settingsPythonEnv } from "@oh-my-pi/pi-coding-agent/eval/py/runtime";
-import { cfgPythonInterpreter } from "@oh-my-pi/pi-coding-agent/eval/settings";
 import { callerSession } from "../_shared/caller-session.ts";
 import {
 	type BillableCall,
-	createPreflightPricer,
-	effectivePreflightLimits,
-	evaluatePreflightLedger,
+	type ComplexityJudge,
+	effectivePreflightLimit,
+	groupCalls,
+	judgePreflight,
 	type PreflightJson,
 	type PreflightVerdict,
-	preflightHardCallCap,
+	preflightCallCap,
 	preflightJsonSchema,
 	type RecordedCall,
-	readPreflightSettings,
+	readPreflightBudget,
 	recordedCallSchema,
 } from "../_shared/cost-preflight.ts";
+import { errorText } from "../_shared/errors.ts";
 import { normalizePython } from "../_shared/eval-python.ts";
 import type { WorkerRequest, WorkerResponse } from "./cost-preflight-worker.ts";
 import type { Load, LoadTarget } from "./eval-guard.ts";
@@ -31,7 +32,9 @@ const MAX_MISSING_GLOBAL_RETRIES = 3;
 const PY_MARKER = "__OMP_PREFLIGHT_JSON__";
 
 const CONTROLLED_EVAL_TOKEN =
-	/\b(?:completion|judge|judge_batch|judgeBatch|task|fork_task|subagent_swarm|flow|getattr|globals|eval|exec|Reflect)\b|(?:tool|functions|globalThis)\s*\[/;
+	/\b(?:completion|task|fork_task|subagent_swarm|flow|getattr|globals|eval|exec|Reflect)\b|(?:tool|functions|globalThis)\s*\[/;
+
+const CONTROLLED_CALL = /\b(?:completion|task|fork_task|subagent_swarm|flow)\s*\(|\b(?:tool|functions)\s*\[|\bgetattr\s*\(\s*tool\b/;
 
 const STANDALONE_LOAD = /^%load(?:[ \t]+([^\r\n]*))?$/;
 
@@ -39,11 +42,14 @@ const pyReplySchema = z.object({
 	ok: z.boolean(),
 	calls: z.array(recordedCallSchema),
 	capped: z.boolean(),
+	gaps: z.array(z.string()),
 	missingGlobal: z.string().nullable(),
 	error: z.string().nullable(),
 });
 
 type DryRunResult = z.infer<typeof pyReplySchema>;
+
+const failedRun = (error: string): DryRunResult => ({ ok: false, calls: [], capped: false, gaps: [], missingGlobal: null, error });
 
 const PY_DRIVER = `
 import ast
@@ -71,11 +77,14 @@ def _run_preflight():
     cwd = payload["cwd"]
     hard_cap = int(payload["hardCap"])
     injected = payload.get("injectedGlobals") or {}
+    loop = asyncio.new_event_loop()
+    gaps = set()
 
     try:
         os.chdir(cwd)
     except Exception:
         pass
+    sys.dont_write_bytecode = True
     if cwd not in sys.path:
         sys.path.insert(0, cwd)
 
@@ -88,11 +97,34 @@ def _run_preflight():
             return io.BytesIO() if "b" in m else io.StringIO()
         return _REAL_OPEN(file, mode, *args, **kwargs)
 
+    write_mask = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
     def _safe_os_open(path, flags, mode=0o777, *args, **kwargs):
-        write_mask = getattr(os, "O_WRONLY", 1) | getattr(os, "O_RDWR", 2) | getattr(os, "O_CREAT", 64) | getattr(os, "O_TRUNC", 512) | getattr(os, "O_APPEND", 1024)
         if flags & write_mask:
-            return _REAL_OS_OPEN(os.devnull, getattr(os, "O_RDONLY", 0))
+            return _REAL_OS_OPEN(os.devnull, os.O_RDWR)
         return _REAL_OS_OPEN(path, flags, mode, *args, **kwargs)
+
+    denied_events = frozenset((
+        "os.chflags", "os.chmod", "os.chown", "os.exec", "os.fork", "os.forkpty", "os.kill", "os.killpg", "os.link",
+        "os.lockf", "os.mkdir", "os.posix_spawn", "os.remove", "os.removexattr", "os.rename", "os.rmdir", "os.setxattr",
+        "os.spawn", "os.startfile", "os.symlink", "os.system", "os.truncate", "os.utime", "pty.spawn",
+        "socket.bind", "socket.connect", "socket.getaddrinfo", "socket.gethostbyaddr", "socket.gethostbyname",
+        "socket.sendmsg", "socket.sendto", "subprocess.Popen", "webbrowser.open",
+        "winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue", "winreg.SetValue",
+    ))
+
+    def _audit(event, args):
+        if event == "open":
+            flags = args[2]
+            denied = isinstance(flags, int) and flags & write_mask and args[0] != os.devnull
+        elif event == "sqlite3.connect":
+            database = os.fsdecode(args[0]) if isinstance(args[0], (str, bytes, os.PathLike)) else ""
+            denied = database not in ("", ":memory:") and "mode=ro" not in database
+        else:
+            denied = event in denied_events
+        if denied:
+            gaps.add(event)
+            raise PermissionError(f"the cost preflight dry run does not allow {event}")
 
     builtins.open = _safe_open
     io.open = _safe_open
@@ -101,14 +133,17 @@ def _run_preflight():
     def _noop(*_a, **_kw):
         return None
 
-    def _noop_zero(*_a, **_kw):
-        return 0
+    def _skipped(name, result):
+        def _call(*_a, **_kw):
+            gaps.add(name)
+            return result()
+        return _call
 
-    for _name in ("remove", "unlink", "rmdir", "removedirs", "mkdir", "makedirs", "rename", "renames", "replace", "chmod", "symlink", "link", "truncate"):
+    for _name in ("remove", "unlink", "rmdir", "removedirs", "mkdir", "makedirs", "mkfifo", "mknod", "rename", "renames", "replace", "chmod", "chown", "symlink", "link", "truncate", "utime", "kill", "killpg"):
         if hasattr(os, _name):
             setattr(os, _name, _noop)
-    os.system = _noop_zero
-    os.popen = lambda *_a, **_kw: io.StringIO()
+    os.system = _skipped("os.system", lambda: 0)
+    os.popen = _skipped("os.popen", io.StringIO)
 
     for _pname in ("write_text", "write_bytes", "mkdir", "unlink", "rmdir", "touch", "chmod", "rename", "replace", "symlink_to", "hardlink_to"):
         if hasattr(pathlib.Path, _pname):
@@ -129,6 +164,7 @@ def _run_preflight():
 
     class _FakePopen:
         def __init__(self, args=None, **_kw):
+            gaps.add("subprocess")
             self.args = args
             self.returncode = 0
             self.pid = 0
@@ -150,14 +186,14 @@ def _run_preflight():
         def __exit__(self, *_a):
             return False
 
-    subprocess.run = lambda *a, **_kw: _FakeCompletedProcess(a[0] if a else None)
+    subprocess.run = _skipped("subprocess", _FakeCompletedProcess)
     subprocess.Popen = _FakePopen
-    subprocess.call = _noop_zero
-    subprocess.check_call = _noop_zero
-    subprocess.check_output = lambda *_a, **_kw: ""
-    subprocess.getoutput = lambda *_a, **_kw: ""
-    subprocess.getstatusoutput = lambda *_a, **_kw: (0, "")
-    urllib.request.urlopen = lambda *_a, **_kw: io.BytesIO()
+    subprocess.call = _skipped("subprocess", lambda: 0)
+    subprocess.check_call = _skipped("subprocess", lambda: 0)
+    subprocess.check_output = _skipped("subprocess", str)
+    subprocess.getoutput = _skipped("subprocess", str)
+    subprocess.getstatusoutput = _skipped("subprocess", lambda: (0, ""))
+    urllib.request.urlopen = _skipped("urlopen()", io.BytesIO)
     time.sleep = _noop
 
     async def _fast_async_sleep(*_a, **_kw):
@@ -174,14 +210,17 @@ def _run_preflight():
         if state["capped"]:
             raise _CapReached()
         calls.append(entry)
-        kind = entry["kind"]
-        if kind == "judge":
-            state["billable"] += max(1, int(entry.get("items") or 0))
-        elif kind != "nested_flow":
+        if entry["kind"] != "nested_flow":
             state["billable"] += 1
         if state["billable"] >= hard_cap:
             state["capped"] = True
             raise _CapReached()
+
+    def _site():
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_filename != "<eval-preflight>":
+            frame = frame.f_back
+        return "" if frame is None else str(frame.f_lineno)
 
     def _synth_schema(schema, depth=0):
         if depth > 8 or not isinstance(schema, dict):
@@ -270,24 +309,18 @@ def _run_preflight():
 
     def completion(prompt, *, model="default", system=None, schema=None):
         state["seq"] += 1
+        text = str(prompt or "")
+        system_text = str(system or "")
         _record({
             "kind": "completion",
             "model": str(model) if model is not None else None,
-            "promptChars": len(str(prompt or "")),
-            "systemChars": len(str(system or "")),
-            "structured": isinstance(schema, dict),
+            "inputChars": len(text) + len(system_text),
+            "sample": f"{system_text}\\n{text}".strip()[:1200],
+            "site": _site(),
         })
         return CompletionHandle(f"c-{state['seq']}", schema)
 
     async def judge(jstate, questions, *, images=None):
-        qcount = len(questions) if isinstance(questions, dict) else 1
-        stext = jstate if isinstance(jstate, str) else json.dumps(jstate, default=str)
-        _record({
-            "kind": "judge",
-            "items": 1,
-            "stateChars": len(stext),
-            "questionCount": qcount,
-        })
         return _synth_questions(questions)
 
     class JudgmentItem:
@@ -335,14 +368,6 @@ def _run_preflight():
             pairs = list(enumerate(states))
         else:
             pairs = [(idx, val) for idx, val in enumerate(list(states))]
-        qcount = len(questions) if isinstance(questions, dict) else 1
-        stext = json.dumps([v for _, v in pairs], default=str)
-        _record({
-            "kind": "judge",
-            "items": len(pairs),
-            "stateChars": len(stext),
-            "questionCount": qcount,
-        })
         ans = _synth_questions(questions)
         entries = [(k, JudgmentItem(k, ans)) for k, _ in pairs]
         return JudgmentBatch(f"jb-{state['seq']}", entries, str(intent or "Judging"))
@@ -359,12 +384,14 @@ def _run_preflight():
 
     def _read_local(p, *_a, **_kw):
         if not isinstance(p, str) or "://" in p:
+            gaps.add("read()")
             return _AwaitableStr("")
         try:
             full = os.path.abspath(os.path.join(cwd, p))
             with _REAL_OPEN(full, "r", encoding="utf-8", errors="replace") as f:
                 return _AwaitableStr(f.read())
         except Exception:
+            gaps.add("read()")
             return _AwaitableStr("")
 
     class _ToolProxy:
@@ -392,27 +419,36 @@ def _run_preflight():
                     tasks = args.get("tasks")
                     tlist = tasks if isinstance(tasks, list) else []
                     ctx_len = len(str(args.get("context") or ""))
+                    called_at = _site()
                     default_agent = "fork:self" if prop == "fork_task" else "task:low"
                     for item in tlist:
                         idict = item if isinstance(item, dict) else {}
                         ag = str(idict.get("agent") or "").strip() or default_agent
                         mod = str(idict.get("model") or "").strip() or None
-                        tlen = len(str(idict.get("task") or json.dumps(idict, default=str)))
+                        text = str(idict.get("task") or json.dumps(idict, default=str))
+                        effort = idict.get("effort")
                         _record({
                             "kind": "subagent",
                             "via": prop,
                             "agent": ag,
                             "model": mod,
-                            "promptChars": ctx_len + tlen,
+                            "effort": effort if effort in ("lo", "med", "hi") else None,
+                            "inputChars": ctx_len + len(text),
+                            "sample": text[:1200],
+                            "site": called_at,
                         })
                     return _AwaitableDict({"text": "ok", "details": {"progress": []}})
                 if prop == "subagent_swarm":
+                    brief = json.dumps(args, default=str)
                     _record({
                         "kind": "subagent",
                         "via": "subagent_swarm",
                         "agent": "swarm:orchestrator",
                         "model": None,
-                        "promptChars": len(json.dumps(args, default=str)),
+                        "effort": None,
+                        "inputChars": len(brief),
+                        "sample": brief[:1200],
+                        "site": _site(),
                     })
                     return _AwaitableDict({"text": "ok", "details": {}})
                 if prop == "flow":
@@ -420,7 +456,6 @@ def _run_preflight():
                     if op == "start" or (op == "continue" and (isinstance(args.get("path"), str) or isinstance(args.get("code"), str))):
                         _record({
                             "kind": "nested_flow",
-                            "op": op,
                             "path": args.get("path") if isinstance(args.get("path"), str) else None,
                             "code": args.get("code") if isinstance(args.get("code"), str) else None,
                             "goal": _safe_json(args.get("goal")),
@@ -428,6 +463,7 @@ def _run_preflight():
                     return _AwaitableDict({"text": "ok", "details": {}})
                 if prop == "read":
                     return _read_local(args.get("path"))
+                gaps.add(f"tool.{prop}()")
                 return _AwaitableDict({"text": "ok", "details": {}})
             return _invoke
 
@@ -454,22 +490,24 @@ def _run_preflight():
         "functions": tool_proxy,
         "read": _read_local,
         "write": lambda p="", *_a, **_kw: _AwaitableStr(str(p)),
-        "sh": lambda *_a, **_kw: _AwaitableStr(""),
-        "output": lambda *_a, **_kw: _AwaitableStr(""),
+        "sh": _skipped("sh()", _AwaitableStr),
+        "output": _skipped("output()", _AwaitableStr),
         "log": _noop,
         "phase": _noop,
         "env": _noop,
+        "display": _noop,
         "budget": _Budget(),
     })
 
     missing_global = None
     err_text = None
     ok = True
+    sys.addaudithook(_audit)
     try:
         compiled = compile(code, "<eval-preflight>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
         outcome = eval(compiled, ns, ns)
         if asyncio.iscoroutine(outcome):
-            asyncio.run(outcome)
+            loop.run_until_complete(outcome)
     except _CapReached:
         state["capped"] = True
     except NameError as exc:
@@ -492,6 +530,7 @@ def _run_preflight():
         "ok": ok,
         "calls": calls,
         "capped": bool(state["capped"]),
+        "gaps": sorted(gaps),
         "missingGlobal": missing_global,
         "error": err_text,
     }
@@ -513,29 +552,32 @@ function runWorkerRequest(req: WorkerRequest, timeoutMs = DRY_RUN_TIMEOUT_MS): P
 		resolve(result);
 	};
 	const timer = setTimeout(() => {
-		finish({ ok: false, calls: [], capped: false, missingGlobal: null, error: "dry-run worker timed out" });
+		finish(failedRun("the dry run timed out"));
 	}, timeoutMs);
 	worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
 		const parsed = pyReplySchema.safeParse(event.data);
 		if (!parsed.success) {
-			finish({ ok: false, calls: [], capped: false, missingGlobal: null, error: parsed.error.message });
+			finish(failedRun(parsed.error.message));
 			return;
 		}
 		finish(parsed.data);
 	};
 	worker.onerror = (event) => {
-		finish({ ok: false, calls: [], capped: false, missingGlobal: null, error: event.message || "worker error" });
+		finish(failedRun(event.message || "the dry-run worker failed"));
 	};
 	worker.postMessage(req);
 	return promise;
 }
 
+const pythonSettingsSchema = z.object({ python: z.object({ interpreter: z.string().trim().min(1) }) });
+
 function resolvePythonBin(session: AgentSession | undefined, cwd: string): string {
 	try {
 		const settings = session?.settings;
 		const baseEnv = settings ? settingsPythonEnv(settings) : {};
-		const rawConfigured = settings ? cfgPythonInterpreter.get(settings) : "";
-		const configured = rawConfigured.trim() !== "" ? rawConfigured.trim() : undefined;
+		const configured = [settings?.getProjectSettings(), settings?.getGlobalSettings()]
+			.map((layer) => pythonSettingsSchema.safeParse(layer))
+			.find((parsed) => parsed.success)?.data?.python.interpreter;
 		const runtime = configured ? resolveExplicitPythonRuntime(configured, cwd, baseEnv) : resolvePythonRuntime(cwd, baseEnv);
 		return runtime.pythonPath;
 	} catch {
@@ -561,13 +603,7 @@ async function runPythonDry(
 			stderr: "pipe",
 		});
 	} catch (error) {
-		return {
-			ok: false,
-			calls: [],
-			capped: false,
-			missingGlobal: null,
-			error: error instanceof Error ? error.message : String(error),
-		};
+		return failedRun(errorText(error));
 	}
 
 	let timedOut = false;
@@ -582,26 +618,12 @@ async function runPythonDry(
 		const stdout = proc.stdout && typeof proc.stdout !== "number" ? await new Response(proc.stdout).text() : "";
 		await proc.exited;
 		const markerAt = stdout.lastIndexOf(PY_MARKER);
-		if (markerAt === -1) {
-			return {
-				ok: false,
-				calls: [],
-				capped: false,
-				missingGlobal: null,
-				error: timedOut ? "python dry-run timed out" : "python dry-run produced no report",
-			};
-		}
+		if (markerAt === -1) return failedRun(timedOut ? "the dry run timed out" : "the dry run ended without a report");
 		const line = stdout.slice(markerAt + PY_MARKER.length).split(/\r?\n/, 1)[0] ?? "";
 		const parsed = pyReplySchema.safeParse(JSON.parse(line));
-		return parsed.success ? parsed.data : { ok: false, calls: [], capped: false, missingGlobal: null, error: parsed.error.message };
+		return parsed.success ? parsed.data : failedRun(parsed.error.message);
 	} catch (error) {
-		return {
-			ok: false,
-			calls: [],
-			capped: false,
-			missingGlobal: null,
-			error: error instanceof Error ? error.message : String(error),
-		};
+		return failedRun(errorText(error));
 	} finally {
 		clearTimeout(timer);
 	}
@@ -723,13 +745,21 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 	}
 }
 
+type Collected = { readonly calls: readonly BillableCall[]; readonly capped: boolean; readonly unfinished: string | undefined };
+
+function unfinishedReason(run: DryRunResult): string | undefined {
+	if (run.capped) return undefined;
+	if (!run.ok) return run.error ?? "the dry run failed";
+	return run.gaps.length === 0 ? undefined : `the dry run got empty results from ${run.gaps.join(", ")}`;
+}
+
 async function collectFlowCalls(
 	compiledCode: string,
 	goal: PreflightJson,
 	knownResults: Readonly<Record<string, Known>>,
 	hardCap: number,
 	cwd: string,
-): Promise<{ readonly calls: readonly BillableCall[]; readonly capped: boolean }> {
+): Promise<Collected> {
 	const result = await runWorkerRequest({
 		id: `flow-${randomUUID()}`,
 		kind: "flow",
@@ -740,7 +770,7 @@ async function collectFlowCalls(
 		cwd,
 	});
 	const billable = result.calls.filter((call): call is BillableCall => call.kind !== "nested_flow");
-	return { calls: billable, capped: result.capped };
+	return { calls: billable, capped: result.capped, unfinished: unfinishedReason(result) };
 }
 
 async function expandNestedFlows(
@@ -749,33 +779,37 @@ async function expandNestedFlows(
 	load: Load,
 	hardCap: number,
 	cwd: string,
-	depth = 0,
-): Promise<{ readonly calls: readonly BillableCall[]; readonly capped: boolean }> {
+): Promise<Collected> {
 	const out: BillableCall[] = [];
 	let capped = initialCapped;
+	let unfinished: string | undefined;
 	for (const call of rawCalls) {
 		if (call.kind !== "nested_flow") {
 			out.push(call);
 			continue;
 		}
-		if (depth >= 2 || capped) continue;
+		if (capped) continue;
 		let flowSource = call.code;
 		if (flowSource === null && call.path !== null) {
 			const loaded = await load({ kind: "cell", file: call.path });
 			flowSource = loaded?.code ?? null;
 		}
-		if (flowSource === null) continue;
+		if (flowSource === null) {
+			unfinished ??= "a flow file the cell starts could not be read";
+			continue;
+		}
 		const compiled = compileFlow(flowSource);
 		if (!compiled.ok) continue;
 		const remaining = Math.max(1, hardCap - out.length);
 		const nested = await collectFlowCalls(compiled.code, call.goal, {}, remaining, cwd);
 		out.push(...nested.calls);
+		unfinished ??= nested.unfinished;
 		if (nested.capped || out.length >= hardCap) {
 			capped = true;
 			break;
 		}
 	}
-	return { calls: out, capped };
+	return { calls: out, capped, unfinished };
 }
 
 export async function preflightFlowCost(options: {
@@ -784,20 +818,17 @@ export async function preflightFlowCost(options: {
 	readonly knownResults: Readonly<Record<string, Known>>;
 	readonly session: AgentSession | undefined;
 	readonly cwd: string;
+	readonly judge: ComplexityJudge;
 }): Promise<PreflightVerdict> {
-	const baseSettings = await readPreflightSettings(options.cwd);
-	const limits = effectivePreflightLimits(baseSettings, options.session);
-	const hardCap = preflightHardCallCap(limits);
+	const limit = effectivePreflightLimit(await readPreflightBudget(options.cwd), options.session);
 	const dry = await collectFlowCalls(
 		options.compiledCode,
 		preflightJsonSchema.parse(options.goal),
 		options.knownResults,
-		hardCap,
+		preflightCallCap(limit),
 		options.cwd,
 	);
-	const pricer = await createPreflightPricer(options.session, options.cwd);
-	const ledger = pricer.price(dry.calls, dry.capped);
-	return evaluatePreflightLedger("flow", ledger, limits);
+	return judgePreflight("flow", await groupCalls(dry.calls, options.session, options.cwd), dry, limit, options.judge);
 }
 
 export async function preflightEvalCost(options: {
@@ -805,15 +836,15 @@ export async function preflightEvalCost(options: {
 	readonly code: string;
 	readonly load: Load;
 	readonly ctx: ExtensionContext;
+	readonly judge: ComplexityJudge;
 }): Promise<PreflightVerdict | undefined> {
 	const expanded = await expandEvalSource(options.language, options.code, options.load);
 	if (!mayTriggerControlledEvalCalls(expanded)) return undefined;
 
 	const session = callerSession(options.ctx);
 	const cwd = options.ctx.cwd;
-	const baseSettings = await readPreflightSettings(cwd);
-	const limits = effectivePreflightLimits(baseSettings, session);
-	const hardCap = preflightHardCallCap(limits);
+	const limit = effectivePreflightLimit(await readPreflightBudget(cwd), session);
+	const hardCap = preflightCallCap(limit);
 
 	const injected: Record<string, PreflightJson> = {};
 	let dry: DryRunResult;
@@ -861,10 +892,8 @@ export async function preflightEvalCost(options: {
 		}
 	}
 
-	if (dry.calls.length === 0 && !dry.capped) return undefined;
-
-	const resolved = await expandNestedFlows(dry.calls, dry.capped, options.load, hardCap, cwd);
-	const pricer = await createPreflightPricer(session, cwd);
-	const ledger = pricer.price(resolved.calls, resolved.capped);
-	return evaluatePreflightLedger("eval", ledger, limits);
+	const ownGap = dry.calls.length > 0 || CONTROLLED_CALL.test(expanded) ? unfinishedReason(dry) : undefined;
+	const { calls, capped, unfinished } = await expandNestedFlows(dry.calls, dry.capped, options.load, hardCap, cwd);
+	const run = { capped, unfinished: ownGap ?? unfinished };
+	return judgePreflight("eval", await groupCalls(calls, session, cwd), run, limit, options.judge);
 }

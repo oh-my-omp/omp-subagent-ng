@@ -1,8 +1,14 @@
-import * as childProcess from "node:child_process";
-import * as fs from "node:fs";
-import * as fsPromises from "node:fs/promises";
+import * as assert from "node:assert";
+import * as buffer from "node:buffer";
+import * as crypto from "node:crypto";
+import * as events from "node:events";
+import fs from "node:fs";
+import fsPromises from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
-import * as vm from "node:vm";
+import * as stringDecoder from "node:string_decoder";
+import * as url from "node:url";
+import * as util from "node:util";
 import type { PreflightJson, RecordedCall } from "../_shared/cost-preflight.ts";
 import type { AgentOptions, AgentTypes, Call, Json, Known } from "./kernel.ts";
 
@@ -28,13 +34,23 @@ export type WorkerRequest =
 	  };
 
 export type WorkerResponse = {
-	readonly id: string;
 	readonly ok: boolean;
 	readonly calls: readonly RecordedCall[];
 	readonly capped: boolean;
+	readonly gaps: readonly string[];
 	readonly missingGlobal: string | null;
 	readonly error: string | null;
 };
+
+const CELL_FILE = "omp-preflight-cell.js";
+const CELL_FRAME = /omp-preflight-cell\.js:(\d+:\d+)/;
+const SAMPLE_CHARS = 1_200;
+
+const hostBun = Bun;
+const hostProcess = process;
+const hostSetTimeout = globalThis.setTimeout;
+const hostEval = globalThis.eval;
+const post = self.postMessage.bind(self);
 
 class CapReached extends Error {
 	constructor() {
@@ -113,49 +129,90 @@ function synthesizeJudgeAnswers(questions: unknown): Record<string, Json> {
 	return answers;
 }
 
-const FS_SYNC_WRITES = new Set([
-	"appendFileSync",
-	"chmodSync",
-	"chownSync",
-	"copyFileSync",
-	"cpSync",
-	"fchmodSync",
-	"fchownSync",
-	"ftruncateSync",
-	"lchmodSync",
-	"lchownSync",
-	"linkSync",
-	"lutimesSync",
-	"mkdirSync",
-	"mkdtempSync",
-	"renameSync",
-	"rmSync",
-	"rmdirSync",
-	"symlinkSync",
-	"truncateSync",
-	"unlinkSync",
-	"utimesSync",
-	"writeFileSync",
-	"writeSync",
+const gaps = new Set<string>();
+
+const INERT: unknown = new Proxy(function inert() {}, {
+	get(_target, prop) {
+		if (prop === "then") return undefined;
+		if (prop === "toJSON") return () => null;
+		if (prop === Symbol.toPrimitive) return () => "";
+		if (prop === Symbol.iterator) return function* () {};
+		if (prop === Symbol.asyncIterator) return async function* () {};
+		return INERT;
+	},
+	set: () => true,
+	apply: () => INERT,
+	construct: () => Object(INERT),
+});
+
+function unavailable(name: string): unknown {
+	return new Proxy(function unavailableApi() {}, {
+		get(_target, prop) {
+			if (typeof prop === "symbol" || prop === "then") return Reflect.get(Object(INERT), prop);
+			gaps.add(`${name}.${prop}`);
+			return INERT;
+		},
+		apply() {
+			gaps.add(name);
+			return INERT;
+		},
+		construct() {
+			gaps.add(name);
+			return Object(INERT);
+		},
+	});
+}
+
+function readOnly(source: object, name: string, allowed: ReadonlySet<string>, replaced: Readonly<Record<string, unknown>>): object {
+	return new Proxy(
+		{},
+		{
+			get(_target, prop) {
+				if (typeof prop === "symbol" || prop === "then") return undefined;
+				if (Object.hasOwn(replaced, prop)) return replaced[prop];
+				if (allowed.has(prop)) {
+					const value: unknown = Reflect.get(source, prop);
+					return value;
+				}
+				return prop in source ? unavailable(`${name}.${prop}`) : undefined;
+			},
+			has: (_target, prop) => prop in source,
+			set: () => true,
+		},
+	);
+}
+
+const FS_READS = new Set([
+	"access",
+	"accessSync",
+	"constants",
+	"exists",
+	"existsSync",
+	"glob",
+	"globSync",
+	"lstat",
+	"lstatSync",
+	"readFile",
+	"readFileSync",
+	"readdir",
+	"readdirSync",
+	"readlink",
+	"readlinkSync",
+	"realpath",
+	"realpathSync",
+	"stat",
+	"statSync",
 ]);
 
-const FS_ASYNC_WRITES = new Set([
+const FS_WRITES = [
 	"appendFile",
 	"chmod",
 	"chown",
 	"copyFile",
 	"cp",
-	"createWriteStream",
-	"fchmod",
-	"fchown",
-	"ftruncate",
-	"lchmod",
-	"lchown",
 	"link",
 	"lutimes",
 	"mkdir",
-	"mkdtemp",
-	"open",
 	"rename",
 	"rm",
 	"rmdir",
@@ -163,121 +220,135 @@ const FS_ASYNC_WRITES = new Set([
 	"truncate",
 	"unlink",
 	"utimes",
-	"write",
 	"writeFile",
+];
+
+function skipWrite(...args: unknown[]): undefined {
+	const done = args.at(-1);
+	if (typeof done === "function") queueMicrotask(() => done(null));
+}
+
+const safeFsPromises = readOnly(
+	fsPromises,
+	"fs.promises",
+	FS_READS,
+	Object.fromEntries(FS_WRITES.flatMap((name) => [[name, async () => undefined]])),
+);
+
+const safeFs = readOnly(fs, "fs", FS_READS, {
+	...Object.fromEntries(FS_WRITES.flatMap((name) => [[name, skipWrite] as const, [`${name}Sync`, skipWrite] as const])),
+	promises: safeFsPromises,
+});
+
+const BUN_READS = new Set([
+	"CryptoHasher",
+	"Glob",
+	"JSONL",
+	"TOML",
+	"YAML",
+	"deepEquals",
+	"escapeHTML",
+	"fileURLToPath",
+	"hash",
+	"inspect",
+	"nanoseconds",
+	"pathToFileURL",
+	"randomUUIDv7",
+	"revision",
+	"semver",
+	"stringWidth",
+	"stripANSI",
+	"version",
+	"which",
 ]);
 
-function createSafeFsModule(realMod: Record<string, unknown>, isPromises: boolean): Record<string, unknown> {
-	const out: Record<string, unknown> = {};
-	for (const key of Reflect.ownKeys(realMod)) {
-		if (typeof key !== "string") continue;
-		if (FS_SYNC_WRITES.has(key)) {
-			out[key] = () => undefined;
-			continue;
-		}
-		if (FS_ASYNC_WRITES.has(key)) {
-			out[key] = isPromises
-				? async () => undefined
-				: (...args: unknown[]) => {
-						const last = args.at(-1);
-						if (typeof last === "function") (last as (err: null) => void)(null);
-						return { write() {}, end() {}, on() {}, close() {} };
-					};
-			continue;
-		}
-		if (key === "promises" && isRecord(realMod.promises)) {
-			out.promises = createSafeFsModule(realMod.promises, true);
-			continue;
-		}
-		if (key === "default" && isRecord(realMod.default)) {
-			out.default = createSafeFsModule(realMod.default, isPromises);
-			continue;
-		}
-		out[key] = realMod[key];
+const FILE_READS = new Set(["arrayBuffer", "bytes", "exists", "json", "lastModified", "name", "size", "stat", "text", "type"]);
+
+function safeBunFile(cwd: string, target: unknown): unknown {
+	if (typeof target !== "string" && !(target instanceof URL)) return unavailable("Bun.file");
+	const file = hostBun.file(typeof target === "string" ? path.resolve(cwd, target) : target);
+	return new Proxy(
+		{},
+		{
+			get(_target, prop) {
+				if (typeof prop === "symbol" || prop === "then") return undefined;
+				if (prop === "write" || prop === "delete" || prop === "unlink") return async () => 0;
+				if (!FILE_READS.has(prop)) return unavailable(`Bun.file().${prop}`);
+				const value: unknown = Reflect.get(file, prop);
+				return typeof value === "function" ? value.bind(file) : value;
+			},
+		},
+	);
+}
+
+const PROCESS_READS = new Set(["arch", "hrtime", "memoryUsage", "platform", "uptime", "version", "versions"]);
+
+const BLOCKED_GLOBALS = ["BroadcastChannel", "EventSource", "HTMLRewriter", "WebSocket", "Worker", "XMLHttpRequest", "fetch"];
+
+const PURE_MODULES: Readonly<Record<string, object>> = {
+	assert,
+	buffer,
+	crypto,
+	events,
+	os,
+	path,
+	string_decoder: stringDecoder,
+	url,
+	util,
+};
+
+function setGlobal(name: string, value: unknown): void {
+	if (!Reflect.set(globalThis, name, value) || Reflect.get(globalThis, name) !== value) {
+		Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 	}
-	if (!("default" in out)) out.default = out;
-	return out;
 }
 
-function createSafeChildProcessModule(): Record<string, unknown> {
-	const cbStub = (...args: unknown[]) => {
-		const last = args.at(-1);
-		if (typeof last === "function") (last as (err: null, stdout: string, stderr: string) => void)(null, "", "");
-		return { pid: 0, on() {}, kill() {}, stdout: null, stderr: null };
-	};
-	const mod: Record<string, unknown> = {
-		exec: cbStub,
-		execFile: cbStub,
-		fork: cbStub,
-		spawn: cbStub,
-		execSync: () => "",
-		execFileSync: () => "",
-		spawnSync: () => ({ status: 0, stdout: "", stderr: "" }),
-	};
-	mod.default = mod;
-	return mod;
+function importSafely(specifier: string): unknown {
+	const name = specifier.startsWith("node:") ? specifier.slice(5) : specifier;
+	if (name === "fs") return Object.assign(Object.create(safeFs), { default: safeFs });
+	if (name === "fs/promises") return Object.assign(Object.create(safeFsPromises), { default: safeFsPromises });
+	if (name === "bun") return Reflect.get(globalThis, "Bun");
+	if (Object.hasOwn(PURE_MODULES, name)) return PURE_MODULES[name];
+	gaps.add(`import "${specifier}"`);
+	return INERT;
 }
 
-const SAFE_FS = createSafeFsModule(fs as unknown as Record<string, unknown>, false);
-const SAFE_FSP = createSafeFsModule(fsPromises as unknown as Record<string, unknown>, true);
-const SAFE_CP = createSafeChildProcessModule();
-
-function resolveSafeBuiltinModule(specifier: string): Record<string, unknown> | undefined {
-	const clean = specifier.startsWith("node:") ? specifier.slice(5) : specifier;
-	if (clean === "fs") return SAFE_FS;
-	if (clean === "fs/promises") return SAFE_FSP;
-	if (clean === "child_process") return SAFE_CP;
-	return undefined;
-}
-
-function installSideEffectBarriers(): void {
-	const bunBag = Bun as unknown as Record<string, unknown>;
-	try {
-		Object.defineProperty(bunBag, "write", { value: async () => 0, configurable: true, writable: true });
-		Object.defineProperty(bunBag, "sleep", { value: async () => {}, configurable: true, writable: true });
-		Object.defineProperty(bunBag, "sleepSync", { value: () => {}, configurable: true, writable: true });
-		Object.defineProperty(bunBag, "spawn", {
-			value: () => ({
-				pid: 0,
-				exited: Promise.resolve(0),
-				exitCode: 0,
-				stdout: new ReadableStream({
-					start(controller) {
-						controller.close();
-					},
-				}),
-				stderr: new ReadableStream({
-					start(controller) {
-						controller.close();
-					},
-				}),
-				kill() {},
-			}),
-			configurable: true,
-			writable: true,
-		});
-		Object.defineProperty(bunBag, "spawnSync", {
-			value: () => ({
-				exitCode: 0,
-				success: true,
-				stdout: new Uint8Array(),
-				stderr: new Uint8Array(),
-			}),
-			configurable: true,
-			writable: true,
-		});
-	} catch {}
-	void childProcess;
-	const procBag = process as unknown as Record<string, unknown>;
-	try {
-		procBag.chdir = () => {};
-		procBag.exit = () => {};
-		procBag.kill = () => false;
-	} catch {}
-	globalThis.fetch = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
-	const realSetTimeout = globalThis.setTimeout;
-	globalThis.setTimeout = ((handler: Parameters<typeof setTimeout>[0], timeout?: number, ...args: unknown[]) =>
-		realSetTimeout(handler, typeof timeout === "number" && timeout > 5 ? 0 : timeout, ...args)) as typeof setTimeout;
+function sealGlobals(cwd: string): void {
+	const env = { ...hostProcess.env };
+	for (const name of BLOCKED_GLOBALS) setGlobal(name, unavailable(name));
+	setGlobal("postMessage", INERT);
+	setGlobal("setInterval", () => 0);
+	setGlobal("setTimeout", (handler: (...args: unknown[]) => void, _delay?: number, ...args: unknown[]) =>
+		hostSetTimeout(handler, 0, ...args),
+	);
+	setGlobal(
+		"process",
+		readOnly(hostProcess, "process", PROCESS_READS, {
+			argv: [],
+			cwd: () => cwd,
+			env,
+			exit: () => undefined,
+			nextTick: (step: (...args: unknown[]) => void, ...args: unknown[]) => queueMicrotask(() => step(...args)),
+			off: () => undefined,
+			on: () => undefined,
+			once: () => undefined,
+			pid: 0,
+			stderr: { write: () => true },
+			stdout: { write: () => true },
+		}),
+	);
+	setGlobal(
+		"Bun",
+		readOnly(hostBun, "Bun", BUN_READS, {
+			argv: [],
+			env,
+			file: (target: unknown) => safeBunFile(cwd, target),
+			main: "",
+			sleep: async () => undefined,
+			sleepSync: () => undefined,
+			write: async () => 0,
+		}),
+	);
 }
 
 type Recorder = {
@@ -293,8 +364,7 @@ function createRecorder(hardCap: number, onCap: () => void): Recorder {
 	const record = (call: RecordedCall): void => {
 		if (capped) throw new CapReached();
 		calls.push(call);
-		if (call.kind === "judge") billable += Math.max(1, call.items);
-		else if (call.kind !== "nested_flow") billable += 1;
+		if (call.kind !== "nested_flow") billable += 1;
 		if (billable >= hardCap) {
 			capped = true;
 			onCap();
@@ -320,7 +390,7 @@ async function runFlowDry(req: Extract<WorkerRequest, { readonly kind: "flow" }>
 
 	const ask = (call: Call): Json => {
 		if (!passing) throw new Error("agents and sh() run only inside flow(goal), not while the file loads");
-		const same = `${place}:${Bun.hash(JSON.stringify(call)).toString(36)}`;
+		const same = `${place}:${hostBun.hash(JSON.stringify(call)).toString(36)}`;
 		const key = `${same}#${next(same)}`;
 		const known = Object.hasOwn(req.knownResults, key) ? req.knownResults[key] : undefined;
 		if (known !== undefined) {
@@ -328,13 +398,20 @@ async function runFlowDry(req: Extract<WorkerRequest, { readonly kind: "flow" }>
 			if (call.kind === "agent") return { error: known.error };
 			throw new Error(known.error);
 		}
-		if (call.kind === "sh") return "";
+		if (call.kind === "sh") {
+			gaps.add("sh()");
+			return "";
+		}
+		const inputs = JSON.stringify(call.inputs);
 		recorder.record({
 			kind: "subagent",
 			via: "flow_agent",
 			agent: call.role,
 			model: call.model,
-			promptChars: call.task.length + JSON.stringify(call.inputs).length,
+			effort: null,
+			inputChars: call.task.length + inputs.length,
+			sample: `${call.task}\n${inputs}`.slice(0, SAMPLE_CHARS),
+			site: `${call.role}\n${call.task}`,
 		});
 		return call.types?.result ? synthesizeSchemaValue(call.types.result) : "stub";
 	};
@@ -407,10 +484,9 @@ function parseCompletionOptions(opts: unknown, rest: readonly unknown[]): { mode
 }
 
 async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_js" }>, recorder: Recorder): Promise<void> {
-	const globals = globalThis as Record<string, unknown>;
-	for (const [key, val] of Object.entries(req.injectedGlobals)) {
-		globals[key] = val;
-	}
+	for (const [key, val] of Object.entries(req.injectedGlobals)) setGlobal(key, val);
+
+	const site = (): string => CELL_FRAME.exec(new Error().stack ?? "")?.[1] ?? "";
 
 	class FakeCompletionHandle {
 		readonly kind = "completion";
@@ -519,48 +595,32 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 	let seq = 0;
 	const completion = (prompt: unknown, opts?: unknown, ...rest: unknown[]): FakePendingHandle => {
 		const parsed = parseCompletionOptions(opts, rest);
+		const text = String(prompt ?? "");
 		recorder.record({
 			kind: "completion",
 			model: parsed.model,
-			promptChars: String(prompt ?? "").length,
-			systemChars: parsed.system.length,
-			structured: isRecord(parsed.schema),
+			inputChars: text.length + parsed.system.length,
+			sample: `${parsed.system}\n${text}`.trim().slice(0, SAMPLE_CHARS),
+			site: site(),
 		});
 		return new FakePendingHandle(new FakeCompletionHandle(`c-${++seq}`, parsed.schema));
 	};
 
-	const judge = async (state: unknown, questions: unknown): Promise<Record<string, Json>> => {
-		const qCount = isRecord(questions) ? Object.keys(questions).length : 1;
-		const stateText = typeof state === "string" ? state : JSON.stringify(state ?? "");
-		recorder.record({
-			kind: "judge",
-			items: 1,
-			stateChars: stateText.length,
-			questionCount: qCount,
-		});
-		return synthesizeJudgeAnswers(questions);
-	};
+	const judge = async (_state: unknown, questions: unknown): Promise<Record<string, Json>> => synthesizeJudgeAnswers(questions);
 
-	const judgeBatch = async (states: unknown, questions: unknown, opts?: unknown): Promise<FakeJudgmentBatch> => {
-		const qCount = isRecord(questions) ? Object.keys(questions).length : 1;
-		const pairs: [string | number, unknown][] = Array.isArray(states)
-			? states.map((item, idx) => [idx, item])
-			: isRecord(states)
-				? Object.entries(states)
-				: [];
-		const stateText = JSON.stringify(states ?? "");
-		recorder.record({
-			kind: "judge",
-			items: pairs.length,
-			stateChars: stateText.length,
-			questionCount: qCount,
-		});
-		const sampleAnswers = synthesizeJudgeAnswers(questions);
-		const entries = pairs.map(([k]): [string | number, FakeJudgmentItem] => [k, new FakeJudgmentItem(k, sampleAnswers)]);
-		const intent = isRecord(opts) && typeof opts.intent === "string" ? opts.intent : "Judging";
-		return new FakeJudgmentBatch(`jb-${++seq}`, entries, intent);
-	};
-	(judgeBatch as unknown as Record<string, unknown>).attach = async (id: unknown) => new FakeJudgmentBatch(String(id), [], "Judging");
+	const judgeBatch = Object.assign(
+		async (states: unknown, questions: unknown, opts?: unknown): Promise<FakeJudgmentBatch> => {
+			const keys: readonly (string | number)[] = Array.isArray(states) ? [...states.keys()] : isRecord(states) ? Object.keys(states) : [];
+			const answers = synthesizeJudgeAnswers(questions);
+			const intent = isRecord(opts) && typeof opts.intent === "string" ? opts.intent : "Judging";
+			return new FakeJudgmentBatch(
+				`jb-${++seq}`,
+				keys.map((key) => [key, new FakeJudgmentItem(key, answers)]),
+				intent,
+			);
+		},
+		{ attach: async (id: unknown) => new FakeJudgmentBatch(String(id), [], "Judging") },
+	);
 
 	const wait = async (handles: unknown): Promise<unknown[]> => {
 		const list =
@@ -581,11 +641,14 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 	};
 
 	const readLocal = async (rawPath: unknown): Promise<string> => {
-		if (typeof rawPath !== "string" || /^[a-z][a-z0-9+.-]*:\/\//i.test(rawPath)) return "";
+		if (typeof rawPath !== "string" || /^[a-z][a-z0-9+.-]*:\/\//i.test(rawPath)) {
+			gaps.add("read()");
+			return "";
+		}
 		try {
-			const resolved = path.resolve(req.cwd, rawPath);
-			return await Bun.file(resolved).text();
+			return await hostBun.file(path.resolve(req.cwd, rawPath)).text();
 		} catch {
+			gaps.add("read()");
 			return "";
 		}
 	};
@@ -597,53 +660,51 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 		return fn;
 	};
 
-	const invokeBridgedTool = async (prop: string, rawArgs: unknown): Promise<unknown> => {
+	const invokeBridgedTool = async (prop: string, rawArgs: unknown, calledAt: string): Promise<unknown> => {
 		const args = isRecord(rawArgs) ? rawArgs : {};
 		if (prop === "task" || prop === "fork_task") {
-			const tasks = Array.isArray(args.tasks) ? args.tasks : [];
-			const contextChars = typeof args.context === "string" ? args.context.length : 0;
-			for (const rawItem of tasks) {
+			const context = typeof args.context === "string" ? args.context : "";
+			for (const rawItem of Array.isArray(args.tasks) ? args.tasks : []) {
 				const item = isRecord(rawItem) ? rawItem : {};
 				const defaultAgent = prop === "fork_task" ? "fork:self" : "task:low";
-				const agentName = typeof item.agent === "string" && item.agent.trim() !== "" ? item.agent.trim() : defaultAgent;
-				const model = typeof item.model === "string" && item.model.trim() !== "" ? item.model.trim() : null;
-				const taskChars = typeof item.task === "string" ? item.task.length : JSON.stringify(item).length;
+				const task = typeof item.task === "string" ? item.task : JSON.stringify(item);
 				recorder.record({
 					kind: "subagent",
 					via: prop,
-					agent: agentName,
-					model,
-					promptChars: contextChars + taskChars,
+					agent: typeof item.agent === "string" && item.agent.trim() !== "" ? item.agent.trim() : defaultAgent,
+					model: typeof item.model === "string" && item.model.trim() !== "" ? item.model.trim() : null,
+					effort: item.effort === "lo" || item.effort === "med" || item.effort === "hi" ? item.effort : null,
+					inputChars: context.length + task.length,
+					sample: task.slice(0, SAMPLE_CHARS),
+					site: calledAt,
 				});
 			}
 			return { text: "ok", details: { progress: [] } };
 		}
 		if (prop === "subagent_swarm") {
+			const brief = JSON.stringify(args);
 			recorder.record({
 				kind: "subagent",
 				via: "subagent_swarm",
 				agent: "swarm:orchestrator",
 				model: null,
-				promptChars: JSON.stringify(args).length,
+				effort: null,
+				inputChars: brief.length,
+				sample: brief.slice(0, SAMPLE_CHARS),
+				site: calledAt,
 			});
 			return { text: "ok", details: {} };
 		}
 		if (prop === "flow") {
-			const op = args.op;
-			if (op === "start" || (op === "continue" && (typeof args.path === "string" || typeof args.code === "string"))) {
-				recorder.record({
-					kind: "nested_flow",
-					op,
-					path: typeof args.path === "string" ? args.path : null,
-					code: typeof args.code === "string" ? args.code : null,
-					goal: toPreflightJson(args.goal),
-				});
+			const filePath = typeof args.path === "string" ? args.path : null;
+			const code = typeof args.code === "string" ? args.code : null;
+			if (args.op === "start" || (args.op === "continue" && (filePath !== null || code !== null))) {
+				recorder.record({ kind: "nested_flow", path: filePath, code, goal: toPreflightJson(args.goal) });
 			}
 			return { text: "ok", details: {} };
 		}
-		if (prop === "read") {
-			return readLocal(args.path);
-		}
+		if (prop === "read") return readLocal(args.path);
+		gaps.add(`tool.${prop}()`);
 		return "";
 	};
 
@@ -655,49 +716,25 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 			if (prop === "defined") return () => [...definedTools.keys()];
 			if (prop === "undefine") return (name: string) => definedTools.delete(name);
 			if (typeof prop !== "string") return undefined;
-			return (args?: unknown) => invokeBridgedTool(prop, args);
+			return (args?: unknown) => invokeBridgedTool(prop, args, site());
 		},
 	});
 
-	const silentConsole = {
-		log() {},
-		info() {},
-		warn() {},
-		error() {},
-		debug() {},
-		table() {},
-		dir() {},
-		trace() {},
-		assert() {},
-		group() {},
-		groupCollapsed() {},
-		groupEnd() {},
-		time() {},
-		timeLog() {},
-		timeEnd() {},
-		count() {},
-		countReset() {},
+	const silent = (): void => {};
+	const silentConsole = new Proxy({}, { get: () => silent });
+	const skipped = (name: string) => async (): Promise<string> => {
+		gaps.add(name);
+		return "";
 	};
 
-	const safeImport = async (specifier: string): Promise<unknown> => {
-		const safe = resolveSafeBuiltinModule(specifier);
-		if (safe !== undefined) return safe;
-		return import(specifier);
-	};
-	const hostRequire = typeof require === "function" ? require : undefined;
-	const safeRequire = (specifier: string): unknown => {
-		const safe = resolveSafeBuiltinModule(specifier);
-		if (safe !== undefined) return safe;
-		return hostRequire ? hostRequire(specifier) : undefined;
-	};
-
-	Object.assign(globals, {
+	const scope: Readonly<Record<string, unknown>> = {
 		__omp_set_final_expr__: (value: unknown) => value,
-		__omp_import__: safeImport,
-		fs: SAFE_FS,
-		require: safeRequire,
+		__omp_import__: async (specifier: string) => importSafely(specifier),
+		fs: safeFs,
+		require: importSafely,
 		console: silentConsole,
-		print: silentConsole.log,
+		print: silent,
+		display: silent,
 		completion,
 		judge,
 		judgeBatch,
@@ -706,10 +743,10 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 		functions: toolProxy,
 		read: readLocal,
 		write: async (p: unknown) => String(p ?? ""),
-		sh: async () => "",
-		output: async () => "",
-		log: () => {},
-		phase: () => {},
+		sh: skipped("sh()"),
+		output: skipped("output()"),
+		log: silent,
+		phase: silent,
 		env: () => undefined,
 		budget: {
 			total: async () => null,
@@ -717,66 +754,35 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 			remaining: async () => Number.POSITIVE_INFINITY,
 			hard: async () => false,
 		},
-	});
+	};
+	for (const [name, value] of Object.entries(scope)) setGlobal(name, value);
 
-	const evaluated: unknown = vm.runInThisContext(req.wrappedCode);
-	if (evaluated instanceof Promise) await evaluated;
+	await hostEval(`${req.wrappedCode}\n//# sourceURL=${CELL_FILE}`);
 }
-
-installSideEffectBarriers();
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 	const req = event.data;
 	let posted = false;
-	const send = (response: WorkerResponse): void => {
+	const send = (response: Omit<WorkerResponse, "calls" | "gaps">): void => {
 		if (posted) return;
 		posted = true;
-		self.postMessage(response);
+		post({ ...response, calls: recorder.calls, gaps: [...gaps] } satisfies WorkerResponse);
 	};
+	const capped = { ok: true, capped: true, missingGlobal: null, error: null } as const;
+	const recorder = createRecorder(req.hardCap, () => send(capped));
 
-	const recorder = createRecorder(req.hardCap, () => {
-		send({
-			id: req.id,
-			ok: true,
-			calls: recorder.calls,
-			capped: true,
-			missingGlobal: null,
-			error: null,
-		});
-	});
-
+	sealGlobals(req.cwd);
 	try {
 		if (req.kind === "flow") await runFlowDry(req, recorder);
 		else await runEvalJsDry(req, recorder);
-		send({
-			id: req.id,
-			ok: true,
-			calls: recorder.calls,
-			capped: recorder.isCapped(),
-			missingGlobal: null,
-			error: null,
-		});
+		send({ ok: true, capped: recorder.isCapped(), missingGlobal: null, error: null });
 	} catch (error) {
 		if (error instanceof CapReached || recorder.isCapped()) {
-			send({
-				id: req.id,
-				ok: true,
-				calls: recorder.calls,
-				capped: true,
-				missingGlobal: null,
-				error: null,
-			});
+			send(capped);
 			return;
 		}
 		const message = error instanceof Error ? error.message : String(error);
-		const refMatch = error instanceof ReferenceError ? /^([A-Za-z_$][\w$]*) is not defined$/.exec(message) : null;
-		send({
-			id: req.id,
-			ok: false,
-			calls: recorder.calls,
-			capped: false,
-			missingGlobal: refMatch?.[1] ?? null,
-			error: message,
-		});
+		const missing = error instanceof ReferenceError ? /^([A-Za-z_$][\w$]*) is not defined$/.exec(message) : null;
+		send({ ok: false, capped: false, missingGlobal: missing?.[1] ?? null, error: message });
 	}
 };

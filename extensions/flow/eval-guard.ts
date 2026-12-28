@@ -9,6 +9,8 @@ import { resolveReadPath } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { parseCommandArgs } from "@oh-my-pi/pi-coding-agent/utils/command-args";
 import { astMatch } from "@oh-my-pi/pi-natives";
 import { callerSession } from "../_shared/caller-session.ts";
+import { createComplexityJudge } from "../_shared/complexity-judge.ts";
+import type { DispatchAsk } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import { normalizePython, pythonCallee } from "../_shared/eval-python.ts";
 import { SWARM_TOOL } from "../_shared/orchestrator.ts";
@@ -190,7 +192,18 @@ const loader =
 
 const preflightInputSchema = z.object({ language: z.enum(["py", "js"]).optional(), code: z.string() }).passthrough();
 
-export function registerEvalGuard(pi: ExtensionAPI): void {
+export const unfinishedNote = (why: string): string =>
+	`The cost preflight could not finish on this call, so its cost was not fully checked before it ran: ${why}. Keep the number of subagent and model calls it can start small.`;
+
+export function registerEvalGuard(pi: ExtensionAPI, ask?: DispatchAsk): void {
+	const judgeFor = createComplexityJudge(pi, ask);
+	const notes = new Map<string, string>();
+	pi.on("tool_result", (event) => {
+		const note = notes.get(event.toolCallId);
+		if (note === undefined) return undefined;
+		notes.delete(event.toolCallId);
+		return { additionalContext: note };
+	});
 	pi.on("tool_call", async (event, ctx) => {
 		try {
 			const load = loader(ctx);
@@ -204,8 +217,11 @@ export function registerEvalGuard(pi: ExtensionAPI): void {
 				code: parsed.data.code,
 				load,
 				ctx,
+				judge: judgeFor(ctx),
 			});
-			return verdict?.kind === "block" ? { block: true, reason: verdict.reason } : undefined;
+			if (verdict?.kind === "block") return { block: true, reason: verdict.reason };
+			if (verdict?.unfinished !== undefined) notes.set(event.toolCallId, unfinishedNote(verdict.unfinished));
+			return undefined;
 		} catch (error) {
 			pi.logger.warn("flow: the eval guard skipped a cell", { error: errorText(error) });
 			return undefined;

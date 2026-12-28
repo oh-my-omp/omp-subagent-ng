@@ -1,6 +1,8 @@
-import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { Complexity, ComplexityJudge } from "./cost-preflight.ts";
-import { DEADLINE_MS, type DispatchAsk, type DispatchLogger } from "./dispatch-gates.ts";
+import { createRoleAsk, DEADLINE_MS, type DispatchAsk, extensionLogger, JUDGE_SHARED_ROLE } from "./dispatch-gates.ts";
+
+const COMPLEXITY_ROLES: readonly string[] = ["cost-preflight", JUDGE_SHARED_ROLE, "default"];
 
 const MAX_JUDGED = 24;
 
@@ -24,8 +26,10 @@ export function parseComplexities(text: string, count: number): readonly Complex
 	return Array.from({ length: count }, (_, index) => answers.get(index + 1) ?? "A");
 }
 
-export function createComplexityJudge(ask: DispatchAsk, log: DispatchLogger, ctx: ExtensionContext): ComplexityJudge {
-	return async (groups) => {
+export function createComplexityJudge(pi: ExtensionAPI, given?: DispatchAsk): (ctx: ExtensionContext) => ComplexityJudge {
+	const log = extensionLogger(pi);
+	const ask = given ?? createRoleAsk(log, "cost-preflight", COMPLEXITY_ROLES);
+	return (ctx) => async (groups) => {
 		const judged = groups.slice(0, MAX_JUDGED);
 		const prompt = judged.map((group, index) => `${index + 1}. ${group.label}: ${JSON.stringify(group.sample)}`).join("\n");
 		const reply = await ask(ctx)(SYSTEM_PROMPT, prompt, AbortSignal.timeout(DEADLINE_MS), {
