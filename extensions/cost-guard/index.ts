@@ -1,6 +1,8 @@
 import { z } from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { type CostedCall, sampleOf } from "../_shared/call-cost.ts";
+import { createDeltaStream } from "../../omomp-shared/context-delta.ts";
+import { tr } from "../../omomp-shared/i18n.ts";
+import { BUDGET_SETTING, type CostedCall, sampleOf } from "../_shared/call-cost.ts";
 import { createGrader } from "../_shared/call-grader.ts";
 import { callerSession, evalToolSession } from "../_shared/caller-session.ts";
 import { type DispatchAsk, extensionLogger } from "../_shared/dispatch-gates.ts";
@@ -92,22 +94,62 @@ function completionCall(costs: SessionCosts, parameters: unknown): CostedCall | 
 	};
 }
 
+const backgroundedSchema = z.object({ async: z.object({ state: z.literal("running") }) });
+
+type Unchecked = "completion" | "every call";
+
+type Fault = { readonly text: string; readonly shown: string };
+
+function faultOf(unchecked: Unchecked): Fault {
+	const [en, zh] =
+		unchecked === "completion"
+			? ["`completion()` calls", "`completion()` 调用"]
+			: ["subagent and `completion()` calls", "子代理与 `completion()` 调用"];
+	const text = `omp-subagent-ng: this omp version does not load the call cost check into \`eval\` cells, so \`${BUDGET_SETTING}\` does not limit ${en} made there. Upgrade the plugin (\`omp plugin upgrade omp-subagent-ng\`) and restart omp.`;
+	return {
+		text,
+		shown: tr(
+			text,
+			`omp-subagent-ng：当前 omp 版本没有把调用成本检查装进 \`eval\` 单元格，\`${BUDGET_SETTING}\` 对其中的${zh}不起作用。请升级插件（\`omp plugin upgrade omp-subagent-ng\`）并重启 omp。`,
+		),
+	};
+}
+
 export function installCostGuard(pi: ExtensionAPI, ask?: DispatchAsk): void {
 	const grader = createGrader(extensionLogger(pi), ask);
 	const cells = new Map<string, SessionCosts>();
+	const reminders = createDeltaStream("omp-subagent-ng/cost-guard");
+	let loaded = false;
+	let fault: Fault | undefined;
 	const install = preludeInstaller(
-		completionPrelude(async (parameters, cell) => {
-			const costs = cell === undefined ? undefined : cells.get(cell);
-			const call = costs && completionCall(costs, parameters);
-			return costs && call ? costs.admit([call]) : undefined;
-		}),
+		completionPrelude(
+			async (parameters, cell) => {
+				const costs = cell === undefined ? undefined : cells.get(cell);
+				const call = costs && completionCall(costs, parameters);
+				return costs && call ? costs.admit([call]) : undefined;
+			},
+			() => {
+				loaded = true;
+			},
+		),
 	);
+
+	const report = (unchecked: Unchecked, ctx: ExtensionContext): void => {
+		if (fault !== undefined) return;
+		fault = faultOf(unchecked);
+		pi.logger.error(fault.text);
+		if (ctx.hasUI) ctx.ui.notify(fault.shown, "error");
+	};
 
 	const openCell = (cell: string, ctx: ExtensionContext): void => {
 		const session = callerSession(ctx);
 		const tools = session && evalToolSession(session);
-		if (!session || !tools) return;
-		install(tools);
+		if (!session) return;
+		if (!tools) {
+			report("every call", ctx);
+			return;
+		}
+		if (install(tools) === "unsupported") report("completion", ctx);
 		cells.set(cell, sessionCosts(session, ctx, "eval", grader));
 	};
 
@@ -124,6 +166,16 @@ export function installCostGuard(pi: ExtensionAPI, ask?: DispatchAsk): void {
 		} catch (error) {
 			return { block: true, reason: `This call was not run: checking its cost failed: ${errorText(error)}` };
 		}
+	});
+
+	pi.on("tool_result", (event, ctx) => {
+		if (event.toolName !== "eval") return undefined;
+		const ran = !event.isError && !backgroundedSchema.safeParse(event.details).success;
+		if (ran && !loaded && cells.has(event.toolCallId)) report("completion", ctx);
+		return fault === undefined ? undefined : reminders.afterTools(ctx, { kind: "text", body: fault.text });
+	});
+	pi.on("turn_start", () => {
+		reminders.turnStarted();
 	});
 }
 
