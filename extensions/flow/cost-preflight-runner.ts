@@ -30,6 +30,8 @@ import { compileFlow } from "./types.ts";
 
 const DRY_RUN_TIMEOUT_MS = 2_500;
 const PYTHON_REPORT_GRACE_MS = 1_000;
+const NESTED_FLOWS_TIMEOUT_MS = 5_000;
+const MAX_SNAPSHOT_ITEMS = 200_000;
 const MAX_MISSING_GLOBAL_RETRIES = 3;
 const PY_MARKER = "__OMP_PREFLIGHT_JSON__";
 
@@ -79,6 +81,7 @@ import subprocess
 import sys
 import threading
 import time
+import unittest.mock
 import urllib.request
 
 _REAL_STDOUT = sys.__stdout__
@@ -129,6 +132,7 @@ def _run_preflight():
     ))
     denied_modules = frozenset(("_dbm", "_gdbm", "_multiprocessing", "_posixshmem", "_sqlite3"))
     stdlib = getattr(sys, "stdlib_module_names", None)
+    denied_imports = []
 
     def _native_outside_stdlib(name, filename):
         top = name.partition(".")[0]
@@ -143,6 +147,7 @@ def _run_preflight():
         elif event == "import":
             if args[0] in denied_modules or _native_outside_stdlib(args[0], args[1]):
                 gaps.add(f"import {args[0]}")
+                denied_imports.append(args[0])
                 raise ImportError(f"the cost preflight dry run does not load {args[0]}")
             denied = False
         else:
@@ -509,6 +514,18 @@ def _run_preflight():
     tool_proxy = _ToolProxy()
     ns = {"__name__": "__main__"}
     ns.update(injected)
+    real_import = builtins.__import__
+
+    def _cell_import(name, globals=None, locals=None, fromlist=(), level=0):
+        before = len(denied_imports)
+        try:
+            return real_import(name, globals, locals, fromlist, level)
+        except ImportError:
+            if globals is not ns or len(denied_imports) == before:
+                raise
+            return unittest.mock.MagicMock()
+
+    builtins.__import__ = _cell_import
     ns.update({
         "completion": completion,
         "CompletionHandle": CompletionHandle,
@@ -706,7 +723,18 @@ export function mayTriggerControlledEvalCalls(expandedSource: string): boolean {
 	return CONTROLLED_EVAL_TOKEN.test(expandedSource.normalize("NFKC"));
 }
 
-async function snapshotPythonGlobal(session: AgentSession | undefined, ident: string): Promise<PreflightJson | undefined> {
+const snapshotSchema = z.object({ value: preflightJsonSchema, cut: z.boolean() });
+
+type Snapshot = z.infer<typeof snapshotSchema>;
+
+function parseSnapshot(output: string): Snapshot | undefined {
+	const at = output.lastIndexOf(PY_MARKER);
+	if (at === -1) return undefined;
+	const payload = output.slice(at + PY_MARKER.length).split(/\r?\n/, 1)[0] ?? "";
+	return payload === "MISS" ? undefined : snapshotSchema.parse(JSON.parse(payload));
+}
+
+async function snapshotPythonGlobal(session: AgentSession | undefined, ident: string): Promise<Snapshot | undefined> {
 	if (!session || !/^[A-Za-z_]\w*$/.test(ident)) return undefined;
 	const ownerId = session.getEvalKernelOwnerId?.() ?? session.getAgentId?.();
 	if (!ownerId) return undefined;
@@ -718,13 +746,24 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 		"    import collections, json",
 		"    dicts = (dict, collections.defaultdict, collections.OrderedDict, collections.Counter)",
 		"    rows = (list, tuple, set, frozenset, range, collections.deque)",
+		`    left = ${MAX_SNAPSHOT_ITEMS}`,
+		"    cut = False",
+		"    def first(items):",
+		"        nonlocal left, cut",
+		"        for item in items:",
+		"            if left == 0:",
+		"                cut = True",
+		"                return",
+		"            left -= 1",
+		"            yield item",
 		"    def snap(v, d=0):",
 		"        if v is None or type(v) in (bool, int, float, str): return v",
-		"        if d < 8 and type(v) in dicts: return {str(k): snap(val, d + 1) for k, val in v.items()}",
-		"        if d < 8 and type(v) in rows: return [snap(x, d + 1) for x in v]",
+		"        if d < 8 and type(v) in dicts: return {str(k): snap(val, d + 1) for k, val in first(v.items())}",
+		"        if d < 8 and type(v) in rows: return [snap(x, d + 1) for x in first(v)]",
 		"        raise TypeError(type(v).__name__)",
 		"    try:",
-		'        return json.dumps({"v": snap(globals()[name])})',
+		"        value = snap(globals()[name])",
+		'        return json.dumps({"value": value, "cut": cut})',
 		"    except Exception:",
 		'        return "MISS"',
 		`print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}))`,
@@ -740,18 +779,13 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 				text += chunk;
 			},
 		});
-		const idx = text.lastIndexOf(PY_MARKER);
-		if (idx === -1) return undefined;
-		const payload = text.slice(idx + PY_MARKER.length).split(/\r?\n/, 1)[0] ?? "";
-		if (payload === "MISS") return undefined;
-		const parsed = JSON.parse(payload) as { v?: unknown };
-		return preflightJsonSchema.parse(parsed.v);
+		return parseSnapshot(text);
 	} catch {
 		return undefined;
 	}
 }
 
-async function snapshotJsGlobal(session: AgentSession | undefined, ident: string): Promise<PreflightJson | undefined> {
+async function snapshotJsGlobal(session: AgentSession | undefined, ident: string): Promise<Snapshot | undefined> {
 	if (!session || !/^[A-Za-z_$][\w$]*$/.test(ident)) return undefined;
 	const evalTool = session.getToolByName("eval");
 	if (!evalTool || typeof evalTool !== "object" || !("session" in evalTool) || !evalTool.session) return undefined;
@@ -760,17 +794,31 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 	if (!hasLiveVmContext(sessionKey)) return undefined;
 	const probe = [
 		`(() => {`,
+		`  let left = ${MAX_SNAPSHOT_ITEMS};`,
+		`  let cut = false;`,
+		`  const first = (items, take) => {`,
+		`    const out = [];`,
+		`    for (const item of items) {`,
+		`      if (left === 0) { cut = true; break; }`,
+		`      left--;`,
+		`      out.push(take(item));`,
+		`    }`,
+		`    return out;`,
+		`  };`,
 		`  const norm = (x, d = 0) => {`,
 		`    if (x === undefined && d > 0) return null;`,
 		`    if (x === null || typeof x === "boolean" || typeof x === "number" || typeof x === "string") return x;`,
 		`    const proto = typeof x === "object" && d < 8 ? Object.getPrototypeOf(x) : undefined;`,
-		`    if (proto === Array.prototype || proto === Set.prototype || proto === Map.prototype) return Array.from(x, (item) => norm(item, d + 1));`,
-		`    const props = proto === Object.prototype || proto === null ? Object.entries(Object.getOwnPropertyDescriptors(x)) : undefined;`,
-		`    if (!props?.every(([, p]) => "value" in p)) throw new TypeError("not plain data");`,
-		`    return Object.fromEntries(props.map(([k, p]) => [k, norm(p.value, d + 1)]));`,
+		`    if (proto === Array.prototype || proto === Set.prototype || proto === Map.prototype) return first(x, (item) => norm(item, d + 1));`,
+		`    if (proto !== Object.prototype && proto !== null) throw new TypeError("not plain data");`,
+		`    return Object.fromEntries(first(Object.keys(x), (key) => {`,
+		`      const prop = Object.getOwnPropertyDescriptor(x, key);`,
+		`      if (!("value" in prop)) throw new TypeError("not plain data");`,
+		`      return [key, norm(prop.value, d + 1)];`,
+		`    }));`,
 		`  };`,
 		`  let found = "MISS";`,
-		`  try { found = JSON.stringify({ v: norm(globalThis[${JSON.stringify(ident)}]) }); } catch {}`,
+		`  try { const value = norm(globalThis[${JSON.stringify(ident)}]); found = JSON.stringify({ value, cut }); } catch {}`,
 		`  console.log(${JSON.stringify(PY_MARKER)} + found);`,
 		`})();`,
 	].join("\n");
@@ -787,12 +835,7 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 				text += chunk;
 			},
 		});
-		const idx = text.lastIndexOf(PY_MARKER);
-		if (idx === -1) return undefined;
-		const payload = text.slice(idx + PY_MARKER.length).split(/\r?\n/, 1)[0] ?? "";
-		if (payload === "MISS") return undefined;
-		const parsed = JSON.parse(payload) as { v?: unknown };
-		return preflightJsonSchema.parse(parsed.v);
+		return parseSnapshot(text);
 	} catch {
 		return undefined;
 	}
@@ -834,6 +877,25 @@ function continuedRun(sessionFile: string | undefined): FlowRun | undefined {
 	return { source, goal: preflightJsonSchema.parse(state.goal), known: resultsOf(reduce(state, { kind: "continued" })) };
 }
 
+const uncheckedFlow = (unfinished: string): Collected => ({ calls: [], capped: false, unfinished });
+
+async function collectNestedFlow(
+	call: Extract<RecordedCall, { readonly kind: "nested_flow" }>,
+	load: Load,
+	hardCap: number,
+	cwd: string,
+	sessionFile: string | undefined,
+): Promise<Collected> {
+	const run = call.op === "continue" ? continuedRun(sessionFile) : { source: null, goal: call.goal, known: {} };
+	if (run === undefined) return uncheckedFlow("the cell continues a flow that this session does not have yet");
+	const file = call.code === null && call.path !== null ? await load({ kind: "cell", file: call.path }) : undefined;
+	const source = call.code ?? (call.path === null ? run.source : file?.code);
+	if (source === null || source === undefined) return uncheckedFlow("a flow file the cell starts could not be read");
+	const compiled = compileFlow(source);
+	if (!compiled.ok) return { calls: [], capped: false, unfinished: undefined };
+	return collectFlowCalls(compiled.code, run.goal, run.known, hardCap, cwd);
+}
+
 async function expandNestedFlows(
 	rawCalls: readonly RecordedCall[],
 	initialCapped: boolean,
@@ -843,6 +905,8 @@ async function expandNestedFlows(
 	sessionFile: string | undefined,
 ): Promise<Collected> {
 	const out: BillableCall[] = [];
+	const deadline = Date.now() + NESTED_FLOWS_TIMEOUT_MS;
+	const seen = new Map<string, Collected>();
 	let capped = initialCapped;
 	let unfinished: string | undefined;
 	for (const call of rawCalls) {
@@ -851,24 +915,14 @@ async function expandNestedFlows(
 			continue;
 		}
 		if (capped) continue;
-		const run = call.op === "continue" ? continuedRun(sessionFile) : { source: null, goal: call.goal, known: {} };
-		if (run === undefined) {
-			unfinished ??= "the cell continues a flow that this session does not have yet";
+		const id = JSON.stringify(call);
+		const known = seen.get(id);
+		if (known === undefined && Date.now() >= deadline) {
+			unfinished ??= "the cell starts too many different flows to check in time";
 			continue;
 		}
-		let flowSource = call.code;
-		if (flowSource === null && call.path !== null) {
-			const loaded = await load({ kind: "cell", file: call.path });
-			flowSource = loaded?.code ?? null;
-		} else flowSource ??= run.source;
-		if (flowSource === null) {
-			unfinished ??= "a flow file the cell starts could not be read";
-			continue;
-		}
-		const compiled = compileFlow(flowSource);
-		if (!compiled.ok) continue;
-		const remaining = Math.max(1, hardCap - out.length);
-		const nested = await collectFlowCalls(compiled.code, run.goal, run.known, remaining, cwd);
+		const nested = known ?? (await collectNestedFlow(call, load, hardCap, cwd, sessionFile));
+		seen.set(id, nested);
 		out.push(...nested.calls);
 		unfinished ??= nested.unfinished;
 		if (nested.capped || out.length >= hardCap) {
@@ -914,6 +968,7 @@ export async function preflightEvalCost(options: {
 	const hardCap = preflightCallCap(limit);
 
 	const injected: Record<string, PreflightJson> = {};
+	const partial: string[] = [];
 	let dry: DryRunResult;
 
 	if (options.language === "js") {
@@ -929,7 +984,8 @@ export async function preflightEvalCost(options: {
 			if (Object.hasOwn(injected, ident)) break;
 			const snapped = await snapshotJsGlobal(session, ident);
 			if (snapped === undefined) break;
-			injected[ident] = snapped;
+			injected[ident] = snapped.value;
+			if (snapped.cut) partial.push(ident);
 			dry = await runWorkerRequest({ kind: "eval_js", wrappedCode: wrappedSource, hardCap, cwd, injectedGlobals: injected });
 		}
 	} else {
@@ -940,12 +996,14 @@ export async function preflightEvalCost(options: {
 			if (Object.hasOwn(injected, ident)) break;
 			const snapped = await snapshotPythonGlobal(session, ident);
 			if (snapped === undefined) break;
-			injected[ident] = snapped;
+			injected[ident] = snapped.value;
+			if (snapped.cut) partial.push(ident);
 			dry = await runPythonDry(pythonPath, expanded, cwd, hardCap, injected);
 		}
 	}
 
-	const ownGap = dry.calls.length > 0 || CONTROLLED_CALL.test(expanded) ? unfinishedReason(dry) : undefined;
+	const cutNote = partial.length === 0 ? undefined : `the dry run saw only the first part of ${partial.join(", ")}`;
+	const ownGap = dry.calls.length > 0 || CONTROLLED_CALL.test(expanded) ? (unfinishedReason(dry) ?? cutNote) : undefined;
 	const sessionFile = options.ctx.sessionManager.getSessionFile();
 	const { calls, capped, unfinished } = await expandNestedFlows(dry.calls, dry.capped, options.load, hardCap, cwd, sessionFile);
 	const run = { capped, unfinished: ownGap ?? unfinished };

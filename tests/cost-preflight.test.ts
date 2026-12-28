@@ -297,16 +297,6 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		["os.open", "py", "import os\nos.write(os.open('made', os.O_CREAT | os.O_WRONLY), b'x')"],
 		["os.posix_spawn", "py", "import os\nos.waitpid(os.posix_spawn('/usr/bin/touch', ['touch', 'made'], {}), 0)"],
 		["subprocess", "py", "import subprocess\nsubprocess.run(['touch', 'made'])"],
-		[
-			"multiprocessing",
-			"py",
-			"import multiprocessing\nfrom step import step\np = multiprocessing.Process(target=step)\np.start()\np.join()",
-		],
-		[
-			"ProcessPoolExecutor",
-			"py",
-			"from concurrent.futures import ProcessPoolExecutor\nfrom step import step\nwith ProcessPoolExecutor(1) as pool:\n    pool.submit(step).result()",
-		],
 		["ctypes", "py", "import ctypes\nctypes.CDLL(None).system(b'touch made')"],
 		["sqlite3", "py", "import sqlite3\nsqlite3.connect('made').execute('create table t(x)')"],
 		[
@@ -339,7 +329,6 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 	];
 	test.each(effects)("%s in a %s cell", async (_name, language, code) => {
 		const guard = await evalGuard(judgeSaying("1: C"));
-		writeFileSync(join(guard.cwd, "step.py"), "def step():\n    with open('made', 'w') as f:\n        f.write('x')\n");
 		const before = readdirSync(guard.cwd);
 		const cell =
 			language === "py"
@@ -352,9 +341,30 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		expect(hits).toEqual([]);
 	});
 
-	test("a cell that forks is stopped at the fork", async () => {
-		const { note } = await (await evalGuard(judgeSaying("1: C"))).run("py", "completion('x')\nimport os\npid = os.fork()");
-		expect(note).toContain("does not allow os.fork");
+	test.each([
+		["os.fork", "import os\npid = os.fork()", /does not allow os\.fork/],
+		[
+			"multiprocessing",
+			"import multiprocessing\np = multiprocessing.Process(target=print)\np.start()\np.join()",
+			/does not (allow os\.fork|start processes|load _multiprocessing)/,
+		],
+		[
+			"ProcessPoolExecutor",
+			"from concurrent.futures import ProcessPoolExecutor\nwith ProcessPoolExecutor(1) as pool:\n    pool.submit(print).result()",
+			/multiprocessing/,
+		],
+	])("%s starts no process, and the model learns why the check stopped there", async (_name, code, cause) => {
+		const { blocked, note } = await (await evalGuard(judgeSaying("1: C"))).run("py", `completion('x')\n${code}`);
+		expect(blocked).toBeUndefined();
+		expect(note).toMatch(cause);
+	});
+
+	test("a cell that uses a module the dry run does not load is still counted", async () => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		const cell = (count: number) =>
+			`import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('create table t(x)')\nfor i in range(${count}):\n    completion(str(i))`;
+		expect((await guard.run("py", cell(400))).blocked).toContain("completion() x 400");
+		expect((await guard.run("py", cell(1))).note).toContain("import _sqlite3");
 	});
 
 	test("local files stay readable, so a loop over their content is counted", async () => {
@@ -416,8 +426,10 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		const owner = `preflight-py-${guard.cwd}`;
 		Object.assign(guard.session, { getEvalKernelOwnerId: () => owner });
 		const kernel = (code: string) => executePython(code, { cwd: guard.cwd, sessionId: owner, kernelOwnerId: owner, kernelMode: "session" });
-		await kernel("rows = [str(i) for i in range(400)]\nitems = (r for r in rows[:3])\nboxed = {'items': items}");
+		await kernel("rows = [str(i) for i in range(400)]\nmany = range(10**9)\nitems = (r for r in rows[:3])\nboxed = {'items': items}");
 		expect((await guard.run("py", "for row in rows:\n    completion(row)")).blocked).toContain("completion() x 400");
+		expect((await guard.run("py", "for n in many:\n    completion(str(n))")).blocked).toContain("completion() x ");
+		expect((await guard.run("py", "completion(str(max(many)))")).note).toContain("only the first part of many");
 		expect((await guard.run("py", "for item in items:\n    completion(item)")).note).toContain("items");
 		expect((await guard.run("py", "for item in boxed['items']:\n    completion(item)")).note).toContain("boxed");
 		expect((await kernel("print(list(items))")).output).toContain("['0', '1', '2']");
@@ -455,6 +467,20 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		expect((await guard.run("js", "for (const item of items) completion(item);")).note).toContain("items");
 		expect((await kernel("console.log(JSON.stringify([...items]))")).output).toContain('["a","b"]');
 	}, 30_000);
+
+	test.each([
+		["one flow", `'function flow() { return sh("true"); }'`],
+		["a new flow each time", "'function flow() { return ' + ++n + '; }'"],
+	])(
+		"a cell that starts %s until it is accepted runs, with the note",
+		async (_name, code) => {
+			const cell = `let n = 0;\nfor (;;) {\n  const r = await tool.flow({ op: "start", code: ${code} });\n  if (r.details.accepted) break;\n}`;
+			const { blocked, note } = await (await evalGuard(judgeSaying("1: C"))).run("js", cell);
+			expect(blocked).toBeUndefined();
+			expect(note).toContain("timed out");
+		},
+		20_000,
+	);
 
 	test("tool.flow continue in a cell counts only calls without a result, also without a new file", async () => {
 		const guard = await evalGuard(judgeSaying("1: C"));
