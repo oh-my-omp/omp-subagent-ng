@@ -22,6 +22,8 @@ import {
 import { errorText } from "../_shared/errors.ts";
 import { normalizePython } from "../_shared/eval-python.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
+import { type KeyPaths, sliceJsCell, WHOLE } from "./cost-preflight-slice-js.ts";
+import { PY_SLICER } from "./cost-preflight-slice-py.ts";
 import type { WorkerRequest } from "./cost-preflight-worker.ts";
 import type { Load, LoadTarget } from "./eval-guard.ts";
 import { latestRun, peekRun, reduce, resultsOf } from "./journal.ts";
@@ -54,7 +56,7 @@ const outcomeShape = {
 	error: z.string().nullable(),
 };
 
-const pyReplySchema = z.object({ ...outcomeShape, calls: z.array(recordedCallSchema) });
+const pyReplySchema = z.object({ ...outcomeShape, calls: z.array(recordedCallSchema), missingPaths: z.array(z.array(z.string())) });
 
 const workerMessageSchema = z.union([
 	z.object({ kind: z.literal("call"), call: recordedCallSchema }),
@@ -69,6 +71,7 @@ const failedRun = (error: string, calls: RecordedCall[] = []): DryRunResult => (
 	capped: false,
 	gaps: [],
 	missingGlobal: null,
+	missingPaths: WHOLE,
 	error,
 });
 
@@ -87,6 +90,8 @@ import threading
 import time
 import unittest.mock
 import urllib.request
+
+${PY_SLICER}
 
 _REAL_STDOUT = sys.__stdout__
 _REAL_OPEN = builtins.open
@@ -553,6 +558,7 @@ def _run_preflight():
     })
 
     report_lock = threading.Lock()
+    missing_paths = [[]]
 
     def _report(ok, missing_global, err_text):
         report_lock.acquire()
@@ -562,6 +568,7 @@ def _run_preflight():
             "capped": bool(state["capped"]),
             "gaps": sorted(gaps),
             "missingGlobal": missing_global,
+            "missingPaths": missing_paths,
             "error": err_text,
         }
         _REAL_STDOUT.write("\\n" + _MARKER + json.dumps(report) + "\\n")
@@ -577,8 +584,13 @@ def _run_preflight():
     ok = True
     sys.addaudithook(_audit)
     try:
-        compiled = compile(code, "<eval-preflight>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
-        for node in ast.walk(ast.parse(code)):
+        try:
+            tree = _slice_cell(ast.parse(code))
+            compiled = compile(tree, "<eval-preflight>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        except Exception:
+            tree = ast.parse(code)
+            compiled = compile(tree, "<eval-preflight>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        for node in ast.walk(tree):
             if isinstance(node, ast.Try):
                 plain = all(isinstance(child, (ast.Import, ast.ImportFrom, ast.Assign, ast.Return)) for child in node.body)
                 if plain and not any(isinstance(part, ast.Call) for child in node.body for part in ast.walk(child)):
@@ -597,6 +609,7 @@ def _run_preflight():
             end = msg.find("'", start)
             if end > start:
                 missing_global = msg[start:end]
+                missing_paths = _read_paths(tree, missing_global) or [[]]
     except BaseException as exc:
         if state["capped"]:
             ok = True
@@ -628,7 +641,7 @@ function runWorkerRequest(req: WorkerRequest, timeoutMs = DRY_RUN_TIMEOUT_MS): P
 		const parsed = workerMessageSchema.safeParse(event.data);
 		if (!parsed.success) finish(failedRun(parsed.error.message, calls));
 		else if (parsed.data.kind === "call") calls.push(parsed.data.call);
-		else finish({ ...parsed.data, calls });
+		else finish({ ...parsed.data, calls, missingPaths: WHOLE });
 	};
 	worker.onerror = (event) => {
 		finish(failedRun(event.message || "the dry-run worker failed", calls));
@@ -744,7 +757,7 @@ function parseSnapshot(output: string): Snapshot | undefined {
 	return payload === "MISS" ? undefined : snapshotSchema.parse(JSON.parse(payload));
 }
 
-async function snapshotPythonGlobal(session: AgentSession | undefined, ident: string): Promise<Snapshot | undefined> {
+async function snapshotPythonGlobal(session: AgentSession | undefined, ident: string, paths: KeyPaths): Promise<Snapshot | undefined> {
 	if (!session || !/^[A-Za-z_]\w*$/.test(ident)) return undefined;
 	const ownerId = session.getEvalKernelOwnerId?.() ?? session.getAgentId?.();
 	if (!ownerId) return undefined;
@@ -752,7 +765,7 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 	const kernel = kernels[0];
 	if (!kernel?.isAlive()) return undefined;
 	const probe = [
-		"def __omp_probe(name):",
+		"def __omp_probe(name, paths):",
 		"    import collections, json",
 		"    dicts = (dict, collections.defaultdict, collections.OrderedDict, collections.Counter)",
 		"    rows = (list, tuple, set, frozenset, range, collections.deque)",
@@ -779,13 +792,19 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 		"            if whole or not out: raise",
 		"            cut = True",
 		"        return dict(out) if keyed else out",
+		"    def pick(v, paths):",
+		"        nonlocal left",
+		"        if [] in paths or type(v) not in dicts:",
+		`            left = ${SNAPSHOT_COST_LIMIT}`,
+		"            return snap(v, 0, False)",
+		"        return {key: pick(v[key], [p[1:] for p in paths if p[0] == key]) for key in {p[0] for p in paths} if key in v}",
 		"    try:",
-		"        value = snap(globals()[name], 0, False)",
+		"        value = pick(globals()[name], paths)",
 		'        return json.dumps({"value": value, "cut": cut}, ensure_ascii=False)',
 		"    except Exception:",
 		'        return "MISS"',
 		"try:",
-		`    print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}))`,
+		`    print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}, ${JSON.stringify(paths)}))`,
 		"finally:",
 		"    del __omp_probe",
 	].join("\n");
@@ -805,7 +824,7 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 	}
 }
 
-async function snapshotJsGlobal(session: AgentSession | undefined, ident: string): Promise<Snapshot | undefined> {
+async function snapshotJsGlobal(session: AgentSession | undefined, ident: string, paths: KeyPaths): Promise<Snapshot | undefined> {
 	if (!session || !/^[A-Za-z_$][\w$]*$/.test(ident)) return undefined;
 	const evalTool = session.getToolByName("eval");
 	if (!evalTool || typeof evalTool !== "object" || !("session" in evalTool) || !evalTool.session) return undefined;
@@ -848,9 +867,18 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 		`    if (!("value" in prop)) throw new TypeError("not plain data");`,
 		`    return prop.value;`,
 		`  };`,
+		`  const pick = (x, paths) => {`,
+		`    const plain = typeof x === "object" && x !== null && [Object.prototype, null].includes(Object.getPrototypeOf(x));`,
+		`    if (!plain || paths.some((path) => path.length === 0)) {`,
+		`      left = ${SNAPSHOT_COST_LIMIT};`,
+		`      return norm(x, 0, false);`,
+		`    }`,
+		`    const keys = [...new Set(paths.map((path) => path[0]))].filter((key) => Object.hasOwn(x, key));`,
+		`    return Object.fromEntries(keys.map((key) => [key, pick(valueOf(x, key), paths.filter((path) => path[0] === key).map((path) => path.slice(1)))]));`,
+		`  };`,
 		`  let found = "MISS";`,
 		`  try {`,
-		`    const value = norm(globalThis[${JSON.stringify(ident)}], 0, false);`,
+		`    const value = pick(globalThis[${JSON.stringify(ident)}], ${JSON.stringify(paths)});`,
 		`    found = JSON.stringify({ value, cut });`,
 		`  } catch {}`,
 		`  console.log(${JSON.stringify(PY_MARKER)} + found);`,
@@ -1006,9 +1034,10 @@ export async function preflightEvalCost(options: {
 	let dry: DryRunResult;
 
 	if (options.language === "js") {
-		let wrappedSource = expanded;
+		const slice = sliceJsCell(expanded);
+		let wrappedSource = slice.code;
 		try {
-			wrappedSource = (await wrapCode(expanded)).source;
+			wrappedSource = (await wrapCode(slice.code)).source;
 		} catch {
 			return undefined;
 		}
@@ -1016,7 +1045,7 @@ export async function preflightEvalCost(options: {
 		for (let retry = 0; retry < MAX_MISSING_GLOBAL_RETRIES && !dry.ok && !dry.capped && dry.missingGlobal; retry++) {
 			const ident = dry.missingGlobal;
 			if (Object.hasOwn(injected, ident)) break;
-			const snapped = await snapshotJsGlobal(session, ident);
+			const snapped = await snapshotJsGlobal(session, ident, slice.pathsOf(ident));
 			if (snapped === undefined) break;
 			injected[ident] = snapped.value;
 			if (snapped.cut) partial.push(ident);
@@ -1028,7 +1057,7 @@ export async function preflightEvalCost(options: {
 		for (let retry = 0; retry < MAX_MISSING_GLOBAL_RETRIES && !dry.ok && !dry.capped && dry.missingGlobal; retry++) {
 			const ident = dry.missingGlobal;
 			if (Object.hasOwn(injected, ident)) break;
-			const snapped = await snapshotPythonGlobal(session, ident);
+			const snapped = await snapshotPythonGlobal(session, ident, dry.missingPaths);
 			if (snapped === undefined) break;
 			injected[ident] = snapped.value;
 			if (snapped.cut) partial.push(ident);

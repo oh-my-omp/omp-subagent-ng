@@ -332,8 +332,8 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		const before = readdirSync(guard.cwd);
 		const cell =
 			language === "py"
-				? `for i in range(400):\n    completion(str(i))\n${code}`
-				: `for (let i = 0; i < 400; i++) completion(String(i));\n${code}`;
+				? `exec('')\nfor i in range(400):\n    completion(str(i))\n${code}`
+				: `void globalThis;\nfor (let i = 0; i < 400; i++) completion(String(i));\n${code}`;
 		const { blocked } = await guard.run(language, cell);
 		expect(blocked).toContain("completion() x 400");
 		expect(readdirSync(guard.cwd)).toEqual(before);
@@ -354,7 +354,7 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 			/multiprocessing/,
 		],
 	])("%s starts no process, and the model learns why the check stopped there", async (_name, code, cause) => {
-		const { blocked, note } = await (await evalGuard(judgeSaying("1: C"))).run("py", `completion('x')\n${code}`);
+		const { blocked, note } = await (await evalGuard(judgeSaying("1: C"))).run("py", `exec('')\ncompletion('x')\n${code}`);
 		expect(blocked).toBeUndefined();
 		expect(note).toMatch(cause);
 	});
@@ -364,7 +364,9 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		const cell = (count: number) =>
 			`import sqlite3\ndb = sqlite3.connect(':memory:')\ndb.execute('create table t(x)')\nfor i in range(${count}):\n    completion(str(i))`;
 		expect((await guard.run("py", cell(400))).blocked).toContain("completion() x 400");
-		expect((await guard.run("py", cell(1))).note).toContain("import _sqlite3");
+		expect(await guard.run("py", cell(1))).toEqual({ blocked: undefined, note: undefined });
+		const stored = "import sqlite3\nfor row in sqlite3.connect('jobs.db').execute('select * from jobs'):\n    completion(str(row))";
+		expect((await guard.run("py", stored)).note).toContain("import _sqlite3");
 		const fallback =
 			"import json\ntry:\n    import sqlite3 as store\nexcept ImportError:\n    store = None\nfor i in range(400 if store is None else 0):\n    completion(str(i))";
 		expect((await guard.run("py", fallback)).blocked).toContain("completion() x 400");
@@ -427,6 +429,64 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		expect((await (await evalGuard(judgeSaying("1: C"))).run(language, code)).blocked).toContain("completion() x 400");
 	});
 
+	test.each([
+		[
+			"py",
+			"a helper that fills the list",
+			"out = []\ndef add(n):\n    out.append(n)\nfor i in range(400):\n    add(i)\nfor x in out:\n    completion(str(x))",
+		],
+		["py", "a list filled under another name", "a = []\nb = a\nb.extend(range(400))\nfor x in a:\n    completion(str(x))"],
+		[
+			"py",
+			"a method that fills an outer list",
+			"out = []\nclass A:\n    def go(self, n): out.append(n)\na = A()\nfor i in range(400): a.go(i)\nfor x in out: completion(str(x))",
+		],
+		[
+			"py",
+			"coroutines gathered later",
+			"import asyncio\nasync def ask(x):\n    return completion(x)\ntasks = []\nfor i in range(400): tasks.append(ask(str(i)))\nawait asyncio.gather(*tasks)",
+		],
+		["py", "a generator consumed later", "calls = (completion(str(i)) for i in range(400))\nn = 0\ndone = list(calls)"],
+		["py", "an except branch", "n = 0\ntry:\n    n = int('x')\nexcept ValueError:\n    for i in range(400): completion(str(i))"],
+		["py", "code it cannot trace", "xs = []\nexec('xs.extend(range(400))')\nfor x in xs: completion(str(x))"],
+		[
+			"js",
+			"a helper that fills the list",
+			"const out = [];\nconst add = (n) => { out.push(n); };\nfor (let i = 0; i < 400; i++) add(i);\nfor (const x of out) completion(String(x));",
+		],
+		["js", "a function declared after its use", "for (let i = 0; i < 400; i++) ask(i);\nfunction ask(x) { return completion(String(x)); }"],
+		[
+			"js",
+			"promises awaited later",
+			"const ask = async (r) => { await Bun.sleep(1); return completion(r); };\nconst ps = Array(400).fill('r').map(ask);\nawait Promise.all(ps);",
+		],
+		[
+			"js",
+			"a field set by an earlier loop",
+			"const rows = Array.from({ length: 200 }, () => ({}));\nfor (const r of rows) r.n = 2;\nfor (const r of rows) for (let k = 0; k < r.n; k++) completion('x');",
+		],
+		[
+			"js",
+			"a line that relied on a dropped one ending it",
+			"const list = Array(400).fill('r')\nconsole.log('x')\n;[1].map(() => 1)\nlist.map(completion)",
+		],
+	] as const)("calls that depend on other statements are all counted in %s: %s", async (language, _name, code) => {
+		expect((await (await evalGuard(judgeSaying("1: C"))).run(language, code)).blocked).toContain("completion() x 400");
+	});
+
+	test.each([
+		[
+			"py",
+			"import subprocess, time, urllib.request\nstart = time.time()\nwhile time.time() - start < 6:\n    pass\nsubprocess.run(['git', 'push'])\nurllib.request.urlopen('http://127.0.0.1:9')\nprint(missing_report)\nfor i in range(3):\n    completion(str(i))\nraise ValueError('later')",
+		],
+		[
+			"js",
+			"const start = Date.now();\nwhile (Date.now() - start < 6000) {}\nawait sh('git push');\nawait fetch('http://127.0.0.1:9');\nconsole.log(missingReport);\nfor (let i = 0; i < 3; i++) completion(String(i));\nthrow new Error('later');",
+		],
+	] as const)("statements the calls do not depend on neither delay nor blur the check in %s", async (language, code) => {
+		expect(await (await evalGuard(judgeSaying("1: C"))).run(language, code)).toEqual({ blocked: undefined, note: undefined });
+	});
+
 	test("a generator of an earlier Python cell is left for the cell itself, a list is counted", async () => {
 		const guard = await evalGuard(judgeSaying("1: C"));
 		const owner = `preflight-py-${guard.cwd}`;
@@ -442,9 +502,12 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		);
 		expect((await guard.run("py", "for n in store['n']:\n    completion(str(n))")).blocked).toContain("completion() x ");
 		expect((await guard.run("py", "for row in vectors:\n    completion(row['text'])")).blocked).toContain("completion() x 400");
-		expect((await guard.run("py", "for text in columns['text']:\n    completion(text)")).note).toContain("only part of columns");
-		expect((await guard.run("py", "list(map(completion, columns['text']))")).note).toContain("only part of columns");
-		expect((await guard.run("py", "list(map(tool.task, columns['text']))")).note).toContain("only part of columns");
+		expect((await guard.run("py", "for text in columns['text']:\n    completion(text)")).blocked).toContain("completion() x ");
+		expect((await guard.run("py", "list(map(completion, columns.get('text')))")).blocked).toContain("completion() x ");
+		expect(await guard.run("py", "print(len(columns['at']))\ncompletion(columns['text'][0])")).toEqual({
+			blocked: undefined,
+			note: undefined,
+		});
 		expect((await guard.run("py", "completion(str(many[5000000]))")).note).toMatch(/IndexError.*only part of many/);
 		expect((await guard.run("py", "completion(str(max(many)))")).note).toContain("only part of many");
 		expect((await guard.run("py", "for item in items:\n    completion(item)")).note).toContain("items");
@@ -483,11 +546,12 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		);
 		expect((await guard.run("js", "for (const row of rows) completion(row.id);")).blocked).toContain("completion() x 400");
 		expect((await guard.run("js", "for (const p of wide.map((row) => row.c.trim())) completion(p);")).blocked).toContain("completion() x ");
-		expect((await guard.run("js", "for (const text of columns.text) completion(text);")).note).toContain("only part of columns");
-		expect((await guard.run("js", "columns.text.map(completion);")).note).toContain("only part of columns");
-		expect((await guard.run("js", "const { task: start } = tool;\ncolumns.text.map(start);")).note).toContain("only part of columns");
+		expect((await guard.run("js", "for (const text of columns.text) completion(text);")).blocked).toContain("completion() x ");
+		expect((await guard.run("js", "const { text } = columns;\ntext.map(completion);")).blocked).toContain("completion() x ");
+		expect((await guard.run("js", "const { task: start } = tool;\n[...items].map(start);")).note).toContain("items");
 		expect((await guard.run("js", "for (const task of wide) task.a;")).note).toBeUndefined();
-		expect((await guard.run("js", "for (const q of binary.qs) completion(q);")).note).toContain("binary is not defined");
+		expect(await guard.run("js", "for (const q of binary.qs) completion(q);")).toEqual({ blocked: undefined, note: undefined });
+		expect((await guard.run("js", "for (const b of binary.bytes) completion(String(b));")).note).toContain("binary is not defined");
 		expect((await guard.run("js", "completion(String(wide.length));")).note).toContain("only part of wide");
 		expect((await guard.run("js", "for (const item of items) completion(item);")).note).toContain("items");
 		expect((await kernel("console.log(JSON.stringify([...items]))")).output).toContain('["a","b"]');
