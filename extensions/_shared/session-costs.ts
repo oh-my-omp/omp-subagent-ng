@@ -96,7 +96,7 @@ function subagentEffort(session: AgentSession, agent: AgentDefinition | undefine
 	return (
 		requested ??
 		(chosen === undefined ? undefined : selectorEffort(chosen)) ??
-		effortNamed(binding?.thinking) ??
+		effortNamed(binding?.thinking ?? agent?.thinkingLevel) ??
 		effortNamed(session.thinkingLevel) ??
 		HIGH
 	);

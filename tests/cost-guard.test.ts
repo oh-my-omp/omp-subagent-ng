@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import { Settings } from "@oh-my-pi/pi-coding-agent";
+import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { JsRuntime, type RuntimeHooks } from "@oh-my-pi/pi-coding-agent/eval/js/shared/runtime";
 import type { EvalPreludeDefinition } from "@oh-my-pi/pi-coding-agent/eval/preludes";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
@@ -12,8 +13,10 @@ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
 import { installCostGuard } from "../extensions/cost-guard/index.ts";
 import { completionPrelude } from "../extensions/cost-guard/prelude.ts";
+import { registerFlow } from "../extensions/flow/index.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
+import { inProcessKernel } from "./flow-kernel.ts";
 
 const root = mkdtempSync(join(tmpdir(), "osm-cost-guard-"));
 const sessions = hostSessions();
@@ -38,13 +41,22 @@ const allA: DispatchAsk = () => async (_system, prompt) => ({
 
 let projects = 0;
 
-async function setup(options: { readonly budget?: unknown; readonly host?: Partial<EvalSession> } = {}) {
+function project(budget: unknown): string {
 	const cwd = join(root, `project-${++projects}`);
-	mkdirSync(join(cwd, ".omp"), { recursive: true });
-	if (options.budget !== undefined) {
-		const overrides = { settings: { "omp-subagent-ng": { "preflight.budget": options.budget } } };
+	mkdirSync(join(cwd, ".omp", "agents"), { recursive: true });
+	writeFileSync(
+		join(cwd, ".omp", "agents", "cost-low.md"),
+		"---\nname: cost-low\ndescription: Thinks little\nthinkingLevel: low\n---\nAnswer.\n",
+	);
+	if (budget !== undefined) {
+		const overrides = { settings: { "omp-subagent-ng": { "preflight.budget": budget } } };
 		writeFileSync(join(cwd, ".omp", "plugin-overrides.json"), JSON.stringify(overrides));
 	}
+	return cwd;
+}
+
+async function setup(options: { readonly budget?: unknown; readonly host?: Partial<EvalSession> } = {}) {
+	const cwd = project(options.budget);
 	const settings = Settings.isolated();
 	const evalSession: EvalSession = { settings, ...options.host };
 	const evalTool = { name: "eval", session: evalSession } as unknown as AgentTool;
@@ -92,6 +104,14 @@ describe("cost guard", () => {
 		await cell("one");
 		expect((await call("task", items(3), "one"))?.reason).toContain('3 × tool.task("nobody"): effort high, complexity A');
 		expect(await call("task", items(2), "one")).toBeUndefined();
+	});
+
+	test("a subagent costs what its own agent's effort says", async () => {
+		const { cell, call } = await setup({ budget: 1 });
+		await cell("one");
+		const reason = async (agent: string) => (await call("task", { context: "", tasks: [{ agent, task: "Do it.." }] }, "one"))?.reason;
+		expect(await reason("cost-low")).toContain("effort low, complexity C at the lowest, ~3,002 tokens");
+		expect(await reason("nobody")).toContain("effort high, complexity C at the lowest, ~6,002 tokens");
 	});
 
 	test("calls outside a cell, and other tools in a cell, are not counted", async () => {
@@ -146,6 +166,57 @@ describe("cost guard", () => {
 	});
 });
 
+describe("flow", () => {
+	test("a round over the limit ends the flow with the reason, and no agent() call of it was started", async () => {
+		const manager = SessionManager.create(project(20_000), join(root, "sessions"));
+		const jobs = new AsyncJobManager({});
+		const session = sessions.create({ agentId: "Main", sessionManager: manager, asyncJobManager: jobs });
+		AgentRegistry.global().register({ id: "Main", displayName: "main", kind: "main", status: "running", session });
+		const ctx = stubExtensionContext({ agent: MAIN_AGENT, cwd: manager.getCwd(), sessionManager: manager });
+		const flow = (await loadExtension((pi) => registerFlow(pi, inProcessKernel), { cwd: manager.getCwd() })).tool("flow");
+		const code = `const say = agent("cost-low", "Say it."); function flow() { return Array.from({ length: 40 }, (_, i) => String(i)).map((i) => say(i)); }`;
+		expect((await flow.execute("f-1", { op: "start", code }, undefined, undefined, ctx)).isError).not.toBe(true);
+		await Promise.all(jobs.getAllJobs().map((job) => job.promise));
+		const status = await flow.execute("f-2", { op: "status" }, undefined, undefined, ctx);
+		const text = status.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		expect(text).toContain("This round of `agent()` calls was not started");
+		expect(text).toContain('40 × agent("cost-low"): effort low');
+		expect(text).not.toContain("#1");
+	});
+});
+
+describe("completion prelude in Python", () => {
+	test("checks each completion() before the real one and hands it the same arguments", () => {
+		const { python } = completionPrelude(async () => undefined);
+		const script = `
+import json
+seen = []
+def _bridge_call(name, args):
+    seen.append([name, args["parameters"]])
+    if "too much" in args["parameters"]["prompt"]: raise RuntimeError("over the limit")
+def completion(prompt, *, model="default", system=None, schema=None):
+    seen.append(["real", prompt, model, system])
+    return "handle"
+exec(${JSON.stringify(python)})
+result = completion("ok", model="slow", system="s")
+try: completion("too much")
+except RuntimeError as error: refused = str(error)
+print(json.dumps([completion.__name__, result, refused, seen]))
+`;
+		const run = Bun.spawnSync(["python3", "-c", script]);
+		expect(run.stderr.toString()).toBe("");
+		expect(JSON.parse(run.stdout.toString())).toEqual([
+			"completion",
+			"handle",
+			"over the limit",
+			[
+				["__prelude__", { prompt: "ok", model: "slow", system: "s" }],
+				["real", "ok", "slow", "s"],
+				["__prelude__", { prompt: "too much" }],
+			],
+		]);
+	});
+});
 describe("completion prelude in the JavaScript runtime", () => {
 	test("checks each completion() before the real one, in the first cell and in later ones", async () => {
 		const bridged: string[] = [];
