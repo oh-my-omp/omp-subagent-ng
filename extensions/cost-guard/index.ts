@@ -5,9 +5,9 @@ import { createGrader } from "../_shared/call-grader.ts";
 import { callerSession, evalToolSession } from "../_shared/caller-session.ts";
 import { type DispatchAsk, extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
+import { sourceEffort } from "../_shared/fork-source.ts";
 import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
 import { type SessionCosts, sessionCosts } from "../_shared/session-costs.ts";
-import { sourceEffort } from "../fork-task/source.ts";
 import { completionPrelude, preludeInstaller } from "./prelude.ts";
 
 const itemSchema = z.object({
