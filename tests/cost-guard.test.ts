@@ -3,11 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
+import { getSupportedEfforts } from "@oh-my-pi/pi-catalog";
 import { Settings } from "@oh-my-pi/pi-coding-agent";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { JsRuntime, type RuntimeHooks } from "@oh-my-pi/pi-coding-agent/eval/js/shared/runtime";
 import type { EvalPreludeDefinition } from "@oh-my-pi/pi-coding-agent/eval/preludes";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
@@ -20,6 +22,15 @@ import { inProcessKernel } from "./flow-kernel.ts";
 
 const root = mkdtempSync(join(tmpdir(), "osm-cost-guard-"));
 const sessions = hostSessions();
+const reasoner = sessions.modelRegistry
+	.getAll()
+	.find(
+		(model) =>
+			model.provider === "anthropic" && ["low", "max"].every((level) => getSupportedEfforts(model).some((effort) => effort === level)),
+	);
+if (reasoner === undefined) throw new Error("the catalog has no Anthropic model with the low and max levels");
+const MODEL = `${reasoner.provider}/${reasoner.id}`;
+sessions.modelRegistry.getAvailable = () => [reasoner];
 afterAll(() => {
 	sessions.close();
 	rmSync(root, { recursive: true, force: true });
@@ -55,9 +66,11 @@ function project(budget: unknown): string {
 	return cwd;
 }
 
-async function setup(options: { readonly budget?: unknown; readonly host?: Partial<EvalSession> } = {}) {
+async function setup(
+	options: { readonly budget?: unknown; readonly host?: Partial<EvalSession>; readonly roles?: Record<string, string> } = {},
+) {
 	const cwd = project(options.budget);
-	const settings = Settings.isolated();
+	const settings = Settings.isolated({ ...(options.roles ? { modelRoles: options.roles } : {}), "task.enableEffort": true });
 	const evalSession: EvalSession = { settings, ...options.host };
 	const evalTool = { name: "eval", session: evalSession } as unknown as AgentTool;
 	const manager = SessionManager.inMemory(cwd);
@@ -114,6 +127,36 @@ describe("cost guard", () => {
 		expect(await reason("nobody")).toContain("effort high, complexity C at the lowest, ~6,002 tokens");
 	});
 
+	test("a level in the item's model outranks its effort, and null fields count as left out", async () => {
+		const { cell, call } = await setup({ budget: 1 });
+		await cell("one");
+		const reason = async (fields: Record<string, unknown>) =>
+			(await call("task", { context: null, tasks: [{ agent: "nobody", task: "x", ...fields }] }, "one"))?.reason;
+		expect(await reason({ model: `${MODEL}:low`, effort: "hi" })).toContain("effort low");
+		expect(await reason({ model: MODEL, effort: "hi" })).toContain("effort max");
+		expect(await reason({ model: null, effort: null, solutionSpace: null })).toContain("effort high");
+		const nulls = { context: "", tasks: Array.from({ length: 3 }, () => ({ agent: "nobody", task: "x", model: null })) };
+		expect((await call("task", nulls, "one"))?.reason).toContain("3 × tool.task");
+	});
+
+	test("a fork costs what its source's level says", async () => {
+		const { cell, call } = await setup({ budget: 1 });
+		const other = { model: undefined, thinkingLevel: "xhigh" } as unknown as AgentSessionHandle;
+		AgentRegistry.global().register({
+			id: "Other",
+			displayName: "other",
+			kind: "sub",
+			parentId: "Main",
+			status: "running",
+			session: other,
+		});
+		await cell("one");
+		const reason = async (fields: Record<string, unknown>) =>
+			(await call("fork_task", { context: "", tasks: [{ task: "x", ...fields }] }, "one"))?.reason;
+		expect(await reason({ from: "Other" })).toContain("tool.fork_task(): effort xhigh");
+		expect(await reason({})).toContain("tool.fork_task(): effort high");
+	});
+
 	test("calls outside a cell, and other tools in a cell, are not counted", async () => {
 		const { cell, call } = await setup({ budget: 1 });
 		await cell("one");
@@ -163,6 +206,25 @@ describe("cost guard", () => {
 		await expect(complete("one", { prompt: "x", model: "slow" })).rejects.toThrow("completion(): effort high, complexity A");
 		expect(await complete("two", { prompt: "x", model: "slow" })).toBeDefined();
 		expect(await complete("two", { prompt: 7 })).toBeDefined();
+		await expect(complete("two", { prompt: "x", model: "slow", system: null, schema: null })).rejects.toThrow("over the limit of 1");
+	});
+
+	test("completion() at a tier that sends no effort costs the same whatever level its role carries", async () => {
+		const { cell, evalSession } = await setup({
+			budget: 1,
+			roles: { default: `${MODEL}:max`, smol: `${MODEL}:low`, slow: `${MODEL}:max` },
+		});
+		await cell("one");
+		const { invoke } = preludeOf(evalSession);
+		for (const model of ["default", "smol", "@smol"]) {
+			const run = invoke?.({ prompt: "x", model }, { session: evalSession as ToolSession, toolCallId: "p", parentToolCallId: "one" });
+			await expect(run).rejects.toThrow("effort medium");
+		}
+		const slow = invoke?.(
+			{ prompt: "x", model: "slow" },
+			{ session: evalSession as ToolSession, toolCallId: "p", parentToolCallId: "one" },
+		);
+		await expect(slow).rejects.toThrow("effort max");
 	});
 });
 

@@ -68,7 +68,7 @@ export async function drive(journal: Journal, ports: Ports, signal: AbortSignal)
 				case "waiting": {
 					const round = pass.wanted.filter(({ key }) => !active.has(key) && journal.state.rows.get(key)?.known === undefined);
 					const agents = round.flatMap(({ call }) => (call.kind === "agent" ? [call] : []));
-					const refusal = agents.length === 0 ? undefined : await ports.admit(agents);
+					const refusal = agents.length === 0 ? undefined : await Promise.race([ports.admit(agents), stopped.promise]);
 					if (signal.aborted) return;
 					if (refusal !== undefined) {
 						await Promise.all(active.values());

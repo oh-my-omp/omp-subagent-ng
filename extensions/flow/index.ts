@@ -100,7 +100,7 @@ async function costedCall(costs: SessionCosts, parent: AgentSession, call: Agent
 	const model = resolved.kind === "ok" ? resolved.model : undefined;
 	return {
 		label: `agent(${JSON.stringify(call.role)})`,
-		effort: await costs.subagentEffort({ agent: call.role, model, effort: undefined }),
+		effort: await costs.subagentEffort({ agent: call.role, model, effort: undefined, inherits: parent }),
 		inputChars: assignmentOf(call).length,
 		sample: sampleOf(`${call.task}\n${JSON.stringify(call.inputs)}`),
 	};

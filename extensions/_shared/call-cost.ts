@@ -34,6 +34,10 @@ const OUTPUT_UNIT: Readonly<Record<Effort, number>> = {
 
 const MULTIPLIER: Readonly<Record<Complexity, number>> = { A: 100, B: 50, C: 10 };
 
+export const GRADER_DEADLINE_MS = 12_000;
+
+const MAX_GRADED_AHEAD = 400;
+
 const CHARS_PER_TOKEN = 4;
 const SAMPLE_CHARS = 600;
 
@@ -50,6 +54,7 @@ type Entry = { readonly call: CostedCall; grade: Complexity | undefined };
 
 type Request = {
 	readonly entries: readonly Entry[];
+	readonly since: number;
 	readonly resolve: (refusal: string | undefined) => void;
 	readonly reject: (error: unknown) => void;
 };
@@ -123,7 +128,7 @@ export class CostMeter {
 
 	admit(calls: readonly CostedCall[]): Promise<string | undefined> {
 		const { promise, resolve, reject } = Promise.withResolvers<string | undefined>();
-		this.#pending.push({ entries: calls.map((call) => ({ call, grade: undefined })), resolve, reject });
+		this.#pending.push({ entries: calls.map((call) => ({ call, grade: undefined })), since: Date.now(), resolve, reject });
 		if (!this.#deciding) void this.#decidePending();
 		return promise;
 	}
@@ -131,36 +136,38 @@ export class CostMeter {
 	async #decidePending(): Promise<void> {
 		this.#deciding = true;
 		for (let request = this.#pending.shift(); request !== undefined; request = this.#pending.shift()) {
-			await this.#decide(request.entries).then(request.resolve, request.reject);
+			await this.#decide(request).then(request.resolve, request.reject);
 		}
 		this.#deciding = false;
 	}
 
-	async #decide(entries: readonly Entry[]): Promise<string | undefined> {
+	async #decide({ entries, since }: Request): Promise<string | undefined> {
 		this.#limit ??= this.#readLimit();
 		const limit = await this.#limit;
 		const exceeds = (ungraded: Complexity): boolean => costOf(this.#admitted, ungraded) + costOf(entries, ungraded) > limit.tokens;
 		if (exceeds("A")) {
 			if (exceeds("C")) return refusal(this.#scope, this.#admitted, entries, limit);
-			await this.#gradeUpTo(entries, limit);
+			await this.#gradeWith(entries, since, limit);
 			if (exceeds("A")) return refusal(this.#scope, this.#admitted, entries, limit);
 		}
 		this.#admitted.push(...entries);
 		return undefined;
 	}
 
-	async #gradeUpTo(entries: readonly Entry[], limit: CostLimit): Promise<void> {
-		const known = [...this.#admitted, ...entries];
-		let room = limit.tokens - costOf(known, "C");
-		const next: Entry[] = [];
-		for (const request of this.#pending) {
-			room -= costOf(request.entries, "C");
-			if (room < 0) break;
-			next.push(...request.entries);
+	async #gradeWith(entries: readonly Entry[], since: number, limit: CostLimit): Promise<void> {
+		const isUngraded = ({ grade }: Entry): boolean => grade === undefined;
+		const needed = [...this.#admitted, ...entries].filter(isUngraded);
+		if (needed.length === 0) return;
+		if (Date.now() - since >= GRADER_DEADLINE_MS) {
+			for (const entry of needed) entry.grade = "A";
+			return;
 		}
-		const ungraded = [...known, ...next].filter(({ grade }) => grade === undefined);
-		if (ungraded.length === 0) return;
-		const grades = await this.#grade(ungraded.map(({ call }) => call));
-		for (const [index, entry] of ungraded.entries()) entry.grade = grades[index] ?? "A";
+		const room = limit.tokens - costOf(this.#admitted, "C");
+		const ahead = this.#pending
+			.flatMap((request) => (costOf(request.entries, "C") <= room ? request.entries.filter(isUngraded) : []))
+			.slice(0, MAX_GRADED_AHEAD);
+		const graded = [...needed, ...ahead];
+		const grades = await this.#grade(graded.map(({ call }) => call));
+		for (const [index, entry] of graded.entries()) entry.grade = grades[index] ?? "A";
 	}
 }

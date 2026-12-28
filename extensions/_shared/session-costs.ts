@@ -12,13 +12,17 @@ const PLUGIN = "omp-subagent-ng";
 
 export type TaskEffort = "lo" | "med" | "hi";
 
+export type EffortSource = Pick<AgentSession, "model" | "thinkingLevel">;
+
 export type SubagentTarget = {
 	readonly agent: string | undefined;
 	readonly model: string | string[] | undefined;
 	readonly effort: TaskEffort | undefined;
+	readonly inherits: EffortSource;
 };
 
 export type SessionCosts = {
+	readonly session: AgentSession;
 	readonly agents: () => Promise<ReadonlyMap<string, AgentDefinition>>;
 	readonly subagentEffort: (target: SubagentTarget) => Promise<Effort>;
 	readonly completionEffort: (model: string | undefined) => Effort;
@@ -91,25 +95,30 @@ function subagentEffort(session: AgentSession, agent: AgentDefinition | undefine
 	const chosen = target.model === undefined ? undefined : resolveSelector(session, target.model);
 	const requested =
 		target.effort !== undefined && cfgTaskEnableEffort.get(session.settings)
-			? requestedEffort(chosen?.model ?? binding?.model ?? session.model, target.effort)
+			? requestedEffort(chosen?.model ?? binding?.model ?? target.inherits.model, target.effort)
 			: undefined;
 	return (
-		requested ??
 		(chosen === undefined ? undefined : selectorEffort(chosen)) ??
+		requested ??
 		effortNamed(binding?.thinking ?? agent?.thinkingLevel) ??
-		effortNamed(session.thinkingLevel) ??
+		effortNamed(target.inherits.thinkingLevel) ??
 		HIGH
 	);
 }
 
-const TIERS: readonly string[] = ["smol", "default", "slow"];
-
 function completionEffort(session: AgentSession, model: string | undefined): Effort {
-	const name = model?.trim().replace(/^@/, "") || "default";
-	const tier = TIERS.includes(name);
-	const tagged = session.getSessionAgents().find((agent) => agent.name === model?.trim());
-	const selector = tier ? `@${name}` : (tagged?.model ?? model?.trim() ?? "@default");
-	return selectorEffort(resolveSelector(session, selector)) ?? effortNamed(tagged?.thinkingLevel) ?? (name === "slow" ? HIGH : MEDIUM);
+	const requested = model?.trim() || "default";
+	switch (requested.replace(/^@/, "")) {
+		case "default":
+		case "smol":
+			return MEDIUM;
+		case "slow":
+			return selectorEffort(resolveSelector(session, "@slow")) ?? HIGH;
+		default: {
+			const tagged = session.getSessionAgents().find((agent) => agent.name === requested);
+			return selectorEffort(resolveSelector(session, tagged?.model ?? requested)) ?? effortNamed(tagged?.thinkingLevel) ?? MEDIUM;
+		}
+	}
 }
 
 export function sessionCosts(
@@ -130,6 +139,7 @@ export function sessionCosts(
 		return found;
 	};
 	return {
+		session,
 		agents,
 		subagentEffort: async (target) =>
 			subagentEffort(session, target.agent === undefined ? undefined : (await agents()).get(target.agent), target),

@@ -211,6 +211,26 @@ describe("drive", () => {
 		expect(reopened.state.phase).toEqual({ kind: "done", value: "A B" });
 	});
 
+	test("stopping does not wait for a round's cost check", async () => {
+		const journal = newJournal();
+		const calls = dispatcher();
+		const stop = new AbortController();
+		const asked = Promise.withResolvers<void>();
+		const kernel = kernelOf((library) => {
+			const build = library.agent("worker", "Build it.");
+			return () => build();
+		});
+		const never: Ports["admit"] = () => {
+			asked.resolve();
+			return new Promise(() => {});
+		};
+		const driven = drive(journal, { ...kernel, admit: never, dispatch: calls.dispatch }, stop.signal);
+		await asked.promise;
+		stop.abort();
+		await driven;
+		expect(calls.labels()).toEqual([]);
+	});
+
 	test("a refused round starts none of its calls, keeps the running ones' results, and continuing asks only about new calls", async () => {
 		const journal = newJournal();
 		const write = (library: FlowLibrary): FlowFunction => {

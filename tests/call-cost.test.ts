@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import {
 	type Complexity,
 	type CostedCall,
@@ -33,6 +33,10 @@ function gradedBy(gradeOf: (sample: string) => Complexity | undefined) {
 	return { batches, grade };
 }
 
+afterEach(() => {
+	setSystemTime();
+});
+
 describe("call cost", () => {
 	test("a call costs its input tokens plus the complexity multiple of its effort's fixed amount", () => {
 		expect((["A", "B", "C"] as const).map((complexity) => callCost(call("x", "high", 401), complexity))).toEqual([60_101, 30_101, 6_101]);
@@ -62,6 +66,31 @@ describe("call cost", () => {
 		const outcomes = await Promise.all(Array.from({ length: 400 }, (_, index) => meter.admit([call(`${index}`)])));
 		expect(outcomes.filter((refusal) => refusal === undefined).length).toBe(166);
 		expect(batches.length).toBeLessThanOrEqual(3);
+	});
+
+	test("400 calls made at once that are graded A take no more judge requests, and cheaper ones among them still fit", async () => {
+		const { batches, grade } = gradedBy((sample) => (Number(sample) < 350 ? "A" : "C"));
+		const meter = new CostMeter("eval", setting(1_000_000), grade);
+		const outcomes = await Promise.all(Array.from({ length: 400 }, (_, index) => meter.admit([call(`${index}`)])));
+		const through = outcomes.flatMap((refusal, index) => (refusal === undefined ? [index] : []));
+		expect(through).toEqual([...Array.from({ length: 16 }, (_, index) => index), 350, 351, 352, 353, 354, 355]);
+		expect(batches.length).toBeLessThanOrEqual(2);
+	});
+
+	test("a call that already waited as long as the judge may take is decided as A without another judge request", async () => {
+		const start = Date.now();
+		let requests = 0;
+		const meter = new CostMeter("eval", setting(60_000), async (calls) => {
+			requests += 1;
+			setSystemTime(start + 13_000);
+			return calls.slice(0, 1).map(() => "C");
+		});
+		setSystemTime(start);
+		const first = meter.admit([call("first", "high", 4)]);
+		const batch = Array.from({ length: 401 }, (_, index) => meter.admit([call(`${index}`)]));
+		expect(await first).toBeUndefined();
+		expect((await Promise.all(batch)).every((refusal) => refusal?.includes("complexity A"))).toBe(true);
+		expect(requests).toBe(1);
 	});
 
 	test("a refused call is not counted: a cheaper one after it still fits, and the refusal names what counts", async () => {
@@ -114,8 +143,21 @@ describe("complexity judge", () => {
 		expect(grades).toEqual(["C", undefined, "C", "B", undefined]);
 	});
 
+	test("many calls are split over several requests and keep their own grades", async () => {
+		const sizes: number[] = [];
+		const ask: DispatchAsk = () => async (_system, prompt) => {
+			const lines = prompt.split("\n");
+			sizes.push(lines.length);
+			return { kind: "text", text: lines.map((line, index) => `${index + 1}: ${line.includes("odd") ? "B" : "C"}`).join("\n") };
+		};
+		const calls = Array.from({ length: 120 }, (_, index) => call(`${index} ${index % 2 ? "odd" : "even"}`));
+		const grades = await createGrader(log, ask)(ctx)(calls);
+		expect(sizes).toEqual([50, 50, 20]);
+		expect(grades).toEqual(calls.map((_, index) => (index % 2 ? "B" : "C")));
+	});
+
 	test("without an answer nothing is graded", async () => {
 		const ask: DispatchAsk = () => async () => ({ kind: "unknown", why: "no model" });
-		expect(await createGrader(log, ask)(ctx)([call("a")])).toEqual([]);
+		expect(await createGrader(log, ask)(ctx)([call("a")])).toEqual([undefined]);
 	});
 });
