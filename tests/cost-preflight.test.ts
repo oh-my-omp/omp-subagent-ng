@@ -442,9 +442,9 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		);
 		expect((await guard.run("py", "for n in store['n']:\n    completion(str(n))")).blocked).toContain("completion() x ");
 		expect((await guard.run("py", "for row in vectors:\n    completion(row['text'])")).blocked).toContain("completion() x 400");
-		expect((await guard.run("py", "for text in columns['text']:\n    completion(text)")).blocked).toContain("completion() x ");
-		expect((await guard.run("py", "completion(str(many[5000000]))")).note).toMatch(/IndexError.*only the first rows of many/);
-		expect((await guard.run("py", "completion(str(max(many)))")).note).toContain("only the first rows of many");
+		expect((await guard.run("py", "for text in columns['text']:\n    completion(text)")).note).toContain("only part of columns");
+		expect((await guard.run("py", "completion(str(many[5000000]))")).note).toMatch(/IndexError.*only part of many/);
+		expect((await guard.run("py", "completion(str(max(many)))")).note).toContain("only part of many");
 		expect((await guard.run("py", "for item in items:\n    completion(item)")).note).toContain("items");
 		expect((await guard.run("py", "for item in boxed['items']:\n    completion(item)")).note).toContain("boxed");
 		expect((await kernel("print(list(items), '__omp_probe' in globals())")).output).toContain("['0', '1', '2'] False");
@@ -476,12 +476,13 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 				onChunk: () => {},
 			});
 		await kernel(
-			"globalThis.rows = Array.from({ length: 400 }, (_, i) => ({ id: String(i), note: undefined }));\nglobalThis.wide = Array.from({ length: 250000 }, () => ({ a: 'v', b: 'v', c: 'v' }));\nglobalThis.columns = { at: Array.from({ length: 1000 }, () => Array(1536).fill(0.5)), text: Array(1000).fill('v') };\nglobalThis.items = (function* () { yield 'a'; yield 'b'; })();",
+			"globalThis.rows = Array.from({ length: 400 }, (_, i) => ({ id: String(i), note: undefined }));\nglobalThis.wide = Array.from({ length: 250000 }, () => ({ a: 'v', b: 'v', c: 'v' }));\nglobalThis.columns = { at: Array.from({ length: 1000 }, () => Array(1536).fill(0.5)), text: Array(1000).fill('v') };\nglobalThis.binary = { bytes: new Uint8Array(20e6), qs: ['a'] };\nglobalThis.items = (function* () { yield 'a'; yield 'b'; })();",
 		);
 		expect((await guard.run("js", "for (const row of rows) completion(row.id);")).blocked).toContain("completion() x 400");
 		expect((await guard.run("js", "for (const p of wide.map((row) => row.c.trim())) completion(p);")).blocked).toContain("completion() x ");
-		expect((await guard.run("js", "for (const text of columns.text) completion(text);")).blocked).toContain("completion() x ");
-		expect((await guard.run("js", "completion(String(wide.length));")).note).toContain("only the first rows of wide");
+		expect((await guard.run("js", "for (const text of columns.text) completion(text);")).note).toContain("only part of columns");
+		expect((await guard.run("js", "for (const q of binary.qs) completion(q);")).note).toContain("binary is not defined");
+		expect((await guard.run("js", "completion(String(wide.length));")).note).toContain("only part of wide");
 		expect((await guard.run("js", "for (const item of items) completion(item);")).note).toContain("items");
 		expect((await kernel("console.log(JSON.stringify([...items]))")).output).toContain('["a","b"]');
 	}, 30_000);
