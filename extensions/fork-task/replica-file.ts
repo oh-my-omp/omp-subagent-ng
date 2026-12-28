@@ -5,7 +5,7 @@ import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { CacheRetention, Message, ServiceTier, Tool } from "@oh-my-pi/pi-ai";
 import { type Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import { isRecord } from "../_shared/guards.ts";
-import { readOptional, sessionArtifactsDir } from "../_shared/session-files.ts";
+import { readOptional } from "../_shared/session-files.ts";
 import type { PortableSource, Replica, RequestSnapshot } from "./replica.ts";
 
 const SERVICE_TIERS: Readonly<Record<ServiceTier, true>> = {
@@ -157,10 +157,6 @@ export async function readReplicaFile(file: string): Promise<Replica | undefined
 		request: parseRequest(request),
 		replay: replay.kind === "prefix" ? { kind: "prefix", response: replay.response, notice: replay.notice } : replay,
 	};
-}
-
-export function parkedFilePath(sessionFile: string): string {
-	return path.join(sessionArtifactsDir(sessionFile), "fork-task.request.json");
 }
 
 export function parsePortableSource(value: unknown): PortableSource {

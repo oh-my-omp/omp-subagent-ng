@@ -6,8 +6,9 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { describeModelCompactionPoint } from "@oh-my-pi/pi-coding-agent/session/model-compaction-threshold";
 import { cfgProvidersCacheRetention } from "@oh-my-pi/pi-coding-agent/session/settings";
 import { forcedToolName } from "../../omomp-shared/request-head.ts";
+import { parkedFilePath } from "../_shared/fork-replica.ts";
 import { readOptional } from "../_shared/session-files.ts";
-import { parkedFilePath, parsePortableSource } from "./replica-file.ts";
+import { parsePortableSource } from "./replica-file.ts";
 
 type ModelKey = Pick<Model, "provider" | "id">;
 

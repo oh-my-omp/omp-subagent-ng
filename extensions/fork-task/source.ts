@@ -3,6 +3,7 @@ import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry
 import { ensurePersistedRoster } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { replicaFilePath } from "../_shared/fork-replica.ts";
+import { lookupAgentRef } from "../_shared/fork-source.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { liveRequest, observedHere, type ParkedRequest, parkedRequest, type SourceRequest } from "./replica.ts";
 import { readReplicaFile } from "./replica-file.ts";
@@ -34,15 +35,6 @@ export type ForkSource =
 	  };
 
 type SourceResolution = { readonly kind: "error"; readonly message: string } | ForkSource;
-
-function lookupAgentRef(requested: string): AgentRef | undefined {
-	const registry = AgentRegistry.global();
-	let ref = registry.get(requested);
-	if (ref?.kind === "advisor") ref = undefined;
-	if (ref) return ref;
-	const lower = requested.toLowerCase();
-	return registry.list().find((candidate) => candidate.kind !== "advisor" && candidate.id.toLowerCase() === lower);
-}
 
 function refAgentName(ref: AgentRef): string | undefined {
 	const persisted = ref.history?.agent?.trim();
@@ -85,19 +77,6 @@ export async function resolveSourceAgent(
 		kind: "ok",
 		agent: await effectiveAgentName(refAgentName(ref), ref.sessionFile ?? ref.session?.sessionManager.getSessionFile()),
 	};
-}
-
-export async function sourceEffort(from: string | undefined, parent: AgentSession): Promise<Pick<AgentSession, "model" | "thinkingLevel">> {
-	const requested = from?.trim();
-	if (!requested || requested.toLowerCase() === "self") return parent;
-	const parentFile = parent.sessionManager.getSessionFile();
-	if (parentFile) await ensurePersistedRoster(AgentRegistry.global(), parentFile);
-	const ref = lookupAgentRef(requested);
-	if (ref?.session) return ref.session;
-	const kept = ref?.sessionFile ? await parkedRequest(ref.sessionFile) : undefined;
-	if (!kept) return parent;
-	const { provider, id } = kept.request.model;
-	return { model: parent.modelRegistry.find(provider, id), thinkingLevel: kept.thinkingLevel };
 }
 
 export async function resolveSource(

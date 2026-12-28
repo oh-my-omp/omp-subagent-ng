@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog";
 import { Settings } from "@oh-my-pi/pi-coding-agent";
@@ -13,6 +13,7 @@ import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
+import { parkedFilePath } from "../extensions/_shared/fork-replica.ts";
 import { installCostGuard } from "../extensions/cost-guard/index.ts";
 import { completionPrelude } from "../extensions/cost-guard/prelude.ts";
 import { registerFlow } from "../extensions/flow/index.ts";
@@ -155,6 +156,20 @@ describe("cost guard", () => {
 			(await call("fork_task", { context: "", tasks: [{ task: "x", ...fields }] }, "one"))?.reason;
 		expect(await reason({ from: "Other" })).toContain("tool.fork_task(): effort xhigh");
 		expect(await reason({})).toContain("tool.fork_task(): effort high");
+
+		const parkedFile = join(root, "sessions", "parked.jsonl");
+		mkdirSync(dirname(parkedFilePath(parkedFile)), { recursive: true });
+		writeFileSync(parkedFilePath(parkedFile), JSON.stringify({ request: { model: { provider: "p", id: "m" } }, thinkingLevel: "low" }));
+		AgentRegistry.global().register({
+			id: "Parked",
+			displayName: "parked",
+			kind: "sub",
+			parentId: "Main",
+			status: "parked",
+			session: null,
+			sessionFile: parkedFile,
+		});
+		expect(await reason({ from: "parked" })).toContain("tool.fork_task(): effort low");
 	});
 
 	test("calls outside a cell, and other tools in a cell, are not counted", async () => {
