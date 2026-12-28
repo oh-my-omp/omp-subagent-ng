@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentTool } from "@oh-my-pi/pi-agent-core";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog";
-import { Settings } from "@oh-my-pi/pi-coding-agent";
+import { type ExtensionContext, Settings, type ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { JsRuntime, type RuntimeHooks } from "@oh-my-pi/pi-coding-agent/eval/js/shared/runtime";
 import type { EvalPreludeDefinition } from "@oh-my-pi/pi-coding-agent/eval/preludes";
@@ -72,16 +72,23 @@ async function setup(
 ) {
 	const cwd = project(options.budget);
 	const settings = Settings.isolated({ ...(options.roles ? { modelRoles: options.roles } : {}), "task.enableEffort": true });
-	const evalSession: EvalSession = { settings, ...options.host };
+	const evalSession: EvalSession = { settings, getEvalPreludes: () => [], ...options.host };
 	const evalTool = { name: "eval", session: evalSession } as unknown as AgentTool;
 	const manager = SessionManager.inMemory(cwd);
 	const session = sessions.create({ agentId: "Main", settings, sessionManager: manager, toolRegistry: new Map([["eval", evalTool]]) });
 	AgentRegistry.global().register({ id: "Main", displayName: "main", kind: "main", status: "running", session });
-	const ctx = stubExtensionContext({ agent: MAIN_AGENT, cwd, sessionManager: manager });
+	const shown: string[] = [];
+	const ui = { notify: (message: string) => shown.push(message) } as unknown as ExtensionContext["ui"];
+	const ctx = stubExtensionContext({ agent: MAIN_AGENT, cwd, sessionManager: manager, model: undefined, hasUI: true, ui });
 	const loaded = await loadExtension((pi) => installCostGuard(pi, allA), { cwd });
 	let calls = 0;
 	return {
 		evalSession,
+		shown,
+		result: async (toolCallId: string, outcome: { readonly isError?: boolean; readonly details?: unknown } = {}) => {
+			const event = { type: "tool_result", toolName: "eval", toolCallId, input: {}, content: [], isError: false, details: undefined };
+			return JSON.stringify(await loaded.emit({ ...event, ...outcome } as ToolResultEvent, ctx));
+		},
 		cell: (toolCallId: string) =>
 			loaded.toolCall({ type: "tool_call", toolName: "eval", toolCallId, input: { language: "py", code: "" } }, ctx),
 		call: (toolName: string, input: Record<string, unknown>, parentToolCallId?: string) =>
@@ -240,6 +247,43 @@ describe("cost guard", () => {
 			{ session: evalSession as ToolSession, toolCallId: "p", parentToolCallId: "one" },
 		);
 		await expect(slow).rejects.toThrow("effort max");
+	});
+});
+
+describe("a host that does not load the check into eval cells", () => {
+	const FAULT = "does not load the call cost check into `eval` cells";
+
+	test("without getEvalPreludes, the user is told before the cell runs and the model with its result, once", async () => {
+		const { cell, call, result, shown } = await setup({ budget: 1, host: { getEvalPreludes: undefined } });
+		expect(await cell("one")).toBeUndefined();
+		expect(shown).toHaveLength(1);
+		expect(await result("one", { isError: true })).toContain(FAULT);
+		await cell("two");
+		expect(await result("two")).not.toContain(FAULT);
+		expect(shown).toHaveLength(1);
+		expect((await call("task", items(1), "two"))?.block).toBe(true);
+	});
+
+	test("with getEvalPreludes never read, the first cell that ran to its end reports it", async () => {
+		const { cell, result, shown } = await setup();
+		await cell("failed");
+		expect(await result("failed", { isError: true })).not.toContain(FAULT);
+		await cell("backgrounded");
+		expect(await result("backgrounded", { details: { async: { state: "running" } } })).not.toContain(FAULT);
+		expect(shown).toEqual([]);
+		await cell("done");
+		expect(await result("done")).toContain(FAULT);
+		expect(shown).toHaveLength(1);
+	});
+
+	test("a host that loads the check in either language reports nothing", async () => {
+		for (const language of ["python", "javascript"] as const) {
+			const { cell, result, shown, evalSession } = await setup();
+			await cell("one");
+			expect(preludeOf(evalSession)[language]).not.toBe("");
+			expect(await result("one")).not.toContain(FAULT);
+			expect(shown).toEqual([]);
+		}
 	});
 });
 

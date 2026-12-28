@@ -6,6 +6,7 @@
 
 - Added a cost limit for calls made from code: in one `eval` cell, `tool.task`, `tool.fork_task`, `tool.subagent_swarm` and `completion()` calls that would take the estimated total over the limit throw before they run, and a `flow` does not start a round of `agent()` calls that would. The estimate counts the input plus an amount set by judged complexity and reasoning effort; model prices play no part. The cell or flow runs once, and calls let through before the limit are not affected.
 - Added the `preflight.budget` setting, the limit in estimated tokens (default 1,000,000).
+- Added an error notification, log entry and model reminder for an omp version that no longer loads the cost check into `eval` cells, where `completion()` calls would otherwise go unlimited without notice.
 
 ## [0.14.0] - 2026-12-26
 

@@ -35,13 +35,19 @@ if (Object.getOwnPropertyDescriptor(globalThis, "__omp_call_tool__")?.get === un
 
 export type CompletionCheck = (parameters: unknown, cell: string | undefined) => Promise<string | undefined>;
 
-export function completionPrelude(check: CompletionCheck): EvalPreludeDefinition {
+export function completionPrelude(check: CompletionCheck, onLoad: () => void = () => {}): EvalPreludeDefinition {
 	return {
 		name: PRELUDE,
 		documentation: "",
 		summary: "",
-		javascript: JAVASCRIPT,
-		python: PYTHON,
+		get javascript() {
+			onLoad();
+			return JAVASCRIPT;
+		},
+		get python() {
+			onLoad();
+			return PYTHON;
+		},
 		exports: [],
 		approval: "read",
 		invoke: async (parameters, context) => {
@@ -52,16 +58,17 @@ export function completionPrelude(check: CompletionCheck): EvalPreludeDefinition
 	};
 }
 
-export function preludeInstaller(definition: EvalPreludeDefinition): (session: ToolSession) => void {
+export type PreludeInstall = "installed" | "unsupported";
+
+export function preludeInstaller(definition: EvalPreludeDefinition): (session: ToolSession) => PreludeInstall {
 	const installed = new WeakSet<NonNullable<ToolSession["getEvalPreludes"]>>();
 	return (session) => {
 		const given = session.getEvalPreludes;
-		if (given !== undefined && installed.has(given)) return;
-		const withGuard = (): readonly EvalPreludeDefinition[] => [
-			...(given?.() ?? []).filter(({ name }) => name !== definition.name),
-			definition,
-		];
+		if (given === undefined) return "unsupported";
+		if (installed.has(given)) return "installed";
+		const withGuard = (): readonly EvalPreludeDefinition[] => [...given().filter(({ name }) => name !== definition.name), definition];
 		installed.add(withGuard);
 		session.getEvalPreludes = withGuard;
+		return "installed";
 	};
 }
