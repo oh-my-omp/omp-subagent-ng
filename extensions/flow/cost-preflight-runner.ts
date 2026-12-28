@@ -31,8 +31,9 @@ import { compileFlow } from "./types.ts";
 const DRY_RUN_TIMEOUT_MS = 2_500;
 const PYTHON_REPORT_GRACE_MS = 1_000;
 const NESTED_FLOWS_TIMEOUT_MS = 5_000;
-const MAX_SNAPSHOT_ROWS = 200_000;
-const SNAPSHOT_COPY_MS = 1_000;
+const SNAPSHOT_COST_LIMIT = 1_000_000;
+const SNAPSHOT_CHARS_PER_COST = 50;
+const SNAPSHOT_SHORT_CONTAINER = 100;
 const SNAPSHOT_TIMEOUT_MS = 3_000;
 const MAX_MISSING_GLOBAL_RETRIES = 3;
 const PY_MARKER = "__OMP_PREFLIGHT_JSON__";
@@ -577,10 +578,8 @@ def _run_preflight():
     try:
         compiled = compile(code, "<eval-preflight>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
         for node in ast.walk(ast.parse(code)):
-            if isinstance(node, ast.Try):
-                for child in ast.walk(ast.Module(node.body, [])):
-                    if isinstance(child, (ast.Import, ast.ImportFrom)):
-                        guarded_import_lines.add(child.lineno)
+            if isinstance(node, ast.Try) and all(isinstance(child, (ast.Import, ast.ImportFrom, ast.Assign, ast.Return)) for child in node.body):
+                guarded_import_lines.update(child.lineno for child in node.body)
         outcome = eval(compiled, ns, ns)
         if asyncio.iscoroutine(outcome):
             loop.run_until_complete(outcome)
@@ -751,27 +750,37 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 	if (!kernel?.isAlive()) return undefined;
 	const probe = [
 		"def __omp_probe(name):",
-		"    import collections, json, time",
+		"    import collections, json",
 		"    dicts = (dict, collections.defaultdict, collections.OrderedDict, collections.Counter)",
 		"    rows = (list, tuple, set, frozenset, range, collections.deque)",
-		"    def snap(v, d=0):",
+		`    left = ${SNAPSHOT_COST_LIMIT}`,
+		"    cut = False",
+		"    class Full(Exception): pass",
+		"    def snap(v, d, whole):",
+		"        nonlocal left, cut",
+		`        left -= 1 + (len(v) // ${SNAPSHOT_CHARS_PER_COST} if type(v) is str else 0)`,
+		"        if left < 0: raise Full",
 		"        if v is None or type(v) in (bool, int, float, str): return v",
-		"        if d < 8 and type(v) in dicts: return {str(k): snap(val, d + 1) for k, val in v.items()}",
-		"        if d < 8 and type(v) in rows: return [snap(x, d + 1) for x in v]",
-		"        raise TypeError(type(v).__name__)",
+		"        keyed = type(v) in dicts",
+		"        if d >= 8 or not (keyed or type(v) in rows): raise TypeError(type(v).__name__)",
+		`        inner = whole or len(v) >= ${SNAPSHOT_SHORT_CONTAINER}`,
+		"        out = []",
+		"        try:",
+		"            for item in v.items() if keyed else v:",
+		"                out.append((str(item[0]), snap(item[1], d + 1, inner)) if keyed else snap(item, d + 1, inner))",
+		"        except Full:",
+		"            if whole or not out: raise",
+		"            cut = True",
+		"        return dict(out) if keyed else out",
 		"    try:",
-		"        source = globals()[name]",
-		"        if type(source) not in rows: return json.dumps({'value': snap(source), 'cut': False})",
-		`        until = time.monotonic() + ${SNAPSHOT_COPY_MS / 1_000}`,
-		"        copied = []",
-		"        for row in source:",
-		`            if len(copied) == ${MAX_SNAPSHOT_ROWS} or time.monotonic() > until: break`,
-		"            copied.append(snap(row, 1))",
-		"        return json.dumps({'value': copied, 'cut': len(copied) < len(source)})",
+		"        value = snap(globals()[name], 0, False)",
+		'        return json.dumps({"value": value, "cut": cut}, ensure_ascii=False)',
 		"    except Exception:",
 		'        return "MISS"',
-		`print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}))`,
-		"del __omp_probe",
+		"try:",
+		`    print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}))`,
+		"finally:",
+		"    del __omp_probe",
 	].join("\n");
 	try {
 		let text = "";
@@ -799,31 +808,37 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 	const probe = [
 		`(() => {`,
 		`  const isRows = (x) => [Array.prototype, Set.prototype, Map.prototype].includes(Object.getPrototypeOf(x));`,
-		`  const norm = (x, d = 0) => {`,
+		`  const full = new Error("full");`,
+		`  let left = ${SNAPSHOT_COST_LIMIT};`,
+		`  let cut = false;`,
+		`  const norm = (x, d, whole) => {`,
+		`    left -= 1 + (typeof x === "string" ? Math.floor(x.length / ${SNAPSHOT_CHARS_PER_COST}) : 0);`,
+		`    if (left < 0) throw full;`,
 		`    if (x === undefined && d > 0) return null;`,
 		`    if (x === null || typeof x === "boolean" || typeof x === "number" || typeof x === "string") return x;`,
 		`    if (typeof x !== "object" || d >= 8) throw new TypeError("not plain data");`,
-		`    if (isRows(x)) return Array.from(x, (item) => norm(item, d + 1));`,
-		`    if (![Object.prototype, null].includes(Object.getPrototypeOf(x))) throw new TypeError("not plain data");`,
-		`    return Object.fromEntries(Object.keys(x).map((key) => {`,
-		`      const prop = Object.getOwnPropertyDescriptor(x, key);`,
-		`      if (!("value" in prop)) throw new TypeError("not plain data");`,
-		`      return [key, norm(prop.value, d + 1)];`,
-		`    }));`,
+		`    const keyed = [Object.prototype, null].includes(Object.getPrototypeOf(x));`,
+		`    if (!keyed && !isRows(x)) throw new TypeError("not plain data");`,
+		`    const items = keyed ? Object.keys(x) : x;`,
+		`    const inner = whole || (items.size ?? items.length) >= ${SNAPSHOT_SHORT_CONTAINER};`,
+		`    const out = [];`,
+		`    try {`,
+		`      for (const item of items) out.push(keyed ? [item, norm(valueOf(x, item), d + 1, inner)] : norm(item, d + 1, inner));`,
+		`    } catch (error) {`,
+		`      if (error !== full || whole || out.length === 0) throw error;`,
+		`      cut = true;`,
+		`    }`,
+		`    return keyed ? Object.fromEntries(out) : out;`,
+		`  };`,
+		`  const valueOf = (x, key) => {`,
+		`    const prop = Object.getOwnPropertyDescriptor(x, key);`,
+		`    if (!("value" in prop)) throw new TypeError("not plain data");`,
+		`    return prop.value;`,
 		`  };`,
 		`  let found = "MISS";`,
 		`  try {`,
-		`    const source = globalThis[${JSON.stringify(ident)}];`,
-		`    if (typeof source !== "object" || source === null || !isRows(source)) found = JSON.stringify({ value: norm(source), cut: false });`,
-		`    else {`,
-		`      const until = performance.now() + ${SNAPSHOT_COPY_MS};`,
-		`      const copied = [];`,
-		`      for (const row of source) {`,
-		`        if (copied.length === ${MAX_SNAPSHOT_ROWS} || performance.now() > until) break;`,
-		`        copied.push(norm(row, 1));`,
-		`      }`,
-		`      found = JSON.stringify({ value: copied, cut: copied.length < (source.size ?? source.length) });`,
-		`    }`,
+		`    const value = norm(globalThis[${JSON.stringify(ident)}], 0, false);`,
+		`    found = JSON.stringify({ value, cut });`,
 		`  } catch {}`,
 		`  console.log(${JSON.stringify(PY_MARKER)} + found);`,
 		`})();`,

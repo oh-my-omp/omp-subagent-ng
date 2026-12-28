@@ -368,6 +368,9 @@ describe("eval cost preflight: the dry run leaves nothing behind", () => {
 		const fallback =
 			"import json\ntry:\n    import sqlite3 as store\nexcept ImportError:\n    store = None\nfor i in range(400 if store is None else 0):\n    completion(str(i))";
 		expect((await guard.run("py", fallback)).blocked).toContain("completion() x 400");
+		const whole =
+			"try:\n    import sqlite3\n    for i in range(400):\n        completion(str(i))\nexcept Exception as error:\n    print(error)";
+		expect((await guard.run("py", whole)).blocked).toContain("completion() x 400");
 	});
 
 	test("local files stay readable, so a loop over their content is counted", async () => {
@@ -430,19 +433,20 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		Object.assign(guard.session, { getEvalKernelOwnerId: () => owner });
 		const kernel = (code: string) => executePython(code, { cwd: guard.cwd, sessionId: owner, kernelOwnerId: owner, kernelMode: "session" });
 		await kernel(
-			"rows = [str(i) for i in range(400)]\nmany = range(10**9)\nwide = [{f'f{n}': 'v' for n in range(12)} for _ in range(30000)]\nvectors = [{'text': 'v', 'at': [0.5] * 1536} for _ in range(400)]\nitems = (r for r in rows[:3])\nboxed = {'items': items}",
+			"rows = [str(i) for i in range(400)]\nmany = range(10**9)\nstore = {'q': ['a'] * 3, 'n': range(10**9)}\nwide = [{f'f{n}': 'v' for n in range(12)} for _ in range(30000)]\nvectors = [{'text': 'v', 'at': [0.5] * 1536} for _ in range(400)]\nitems = (r for r in rows[:3])\nboxed = {'items': items}",
 		);
 		expect((await guard.run("py", "for row in rows:\n    completion(row)")).blocked).toContain("completion() x 400");
 		expect((await guard.run("py", "for n in many:\n    completion(str(n))")).blocked).toContain("completion() x ");
 		expect((await guard.run("py", "for prompt in [row['f11'] for row in wide]:\n    completion(prompt)")).blocked).toContain(
 			"completion() x ",
 		);
+		expect((await guard.run("py", "for n in store['n']:\n    completion(str(n))")).blocked).toContain("completion() x ");
 		expect((await guard.run("py", "for row in vectors:\n    completion(row['text'])")).blocked).toContain("completion() x 400");
-		expect((await guard.run("py", "completion(str(many[500000]))")).note).toMatch(/IndexError.*only the first rows of many/);
+		expect((await guard.run("py", "completion(str(many[5000000]))")).note).toMatch(/IndexError.*only the first rows of many/);
 		expect((await guard.run("py", "completion(str(max(many)))")).note).toContain("only the first rows of many");
 		expect((await guard.run("py", "for item in items:\n    completion(item)")).note).toContain("items");
 		expect((await guard.run("py", "for item in boxed['items']:\n    completion(item)")).note).toContain("boxed");
-		expect((await kernel("print(list(items))")).output).toContain("['0', '1', '2']");
+		expect((await kernel("print(list(items), '__omp_probe' in globals())")).output).toContain("['0', '1', '2'] False");
 	}, 30_000);
 
 	test("a generator of an earlier JS cell is left for the cell itself, an array is counted", async () => {
