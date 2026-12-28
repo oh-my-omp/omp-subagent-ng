@@ -84,6 +84,9 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 		get instanceKey() {
 			return take("instanceKey");
 		},
+		get inheritableContext() {
+			return take("inheritableContext");
+		},
 		get agent() {
 			return take("agent");
 		},

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a cost preflight that refuses an `eval` cell or a `flow` `start` / `continue` that would start too many subagent or `completion()` calls at once, before any of them runs. The code is first run with those calls stubbed out; each call then counts as its input plus an output estimate from its complexity and effort, whatever the model costs, and the total is limited by the new `preflight.budget` setting (default `1000000`). `judge()` and `judge_batch()` calls are not counted ([#196](https://github.com/oh-my-omp/omp-subagent-ng/issues/196)).
+
 ## [0.14.0] - 2026-12-26
 
 ### Added
