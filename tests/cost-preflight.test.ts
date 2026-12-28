@@ -11,6 +11,7 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
 import { ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../extensions/_shared/session-files.ts";
+import { PY_SLICER } from "../extensions/flow/cost-preflight-slice-py.ts";
 import { registerEvalGuard } from "../extensions/flow/eval-guard.ts";
 import { registerFlow } from "../extensions/flow/index.ts";
 import { Journal, newRun, passOf } from "../extensions/flow/journal.ts";
@@ -470,6 +471,82 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 			"a line that relied on a dropped one ending it",
 			"const list = Array(400).fill('r')\nconsole.log('x')\n;[1].map(() => 1)\nlist.map(completion)",
 		],
+		[
+			"py",
+			"a global counter that ends the loop",
+			"done = 0\ndef ask():\n    global done\n    done += 1\n    completion('step')\nwhile done < 400:\n    ask()",
+		],
+		[
+			"py",
+			"a generator",
+			"def drafts():\n    for i in range(400):\n        d = completion(str(i))\n        yield d\nfor d in drafts(): print(d)",
+		],
+		[
+			"py",
+			"a validation that triggers a retry",
+			"import json\nfor i in range(100):\n    for attempt in range(4):\n        try:\n            r = completion(str(i)).wait()\n            json.loads(r)\n            break\n        except ValueError as e:\n            print('retry', e)",
+		],
+		[
+			"py",
+			"a check after the call that decides whether to retry",
+			"for i in range(100):\n    for attempt in range(4):\n        r = completion(str(i)).wait()\n        try:\n            assert r.startswith('{'), r\n            break\n        except AssertionError:\n            print('again')",
+		],
+		[
+			"js",
+			"a check after the call that decides whether to retry",
+			"for (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    const r = await completion(String(i));\n    try {\n      JSON.parse(r);\n      break;\n    } catch {\n      console.log('again');\n    }\n  }\n}",
+		],
+		[
+			"py",
+			"a validation inside a retried helper",
+			"import json\ndef ask(p):\n    r = completion(p).wait()\n    json.loads(r)\n    return r\nfor i in range(100):\n    for attempt in range(4):\n        try:\n            ask(str(i))\n            break\n        except ValueError:\n            pass",
+		],
+		[
+			"py",
+			"lambda defaults",
+			"jobs = []\nfor i in range(400):\n    text = f'do {i}'\n    jobs.append(lambda text=text: completion(text))\nfor j in jobs: j()",
+		],
+		[
+			"py",
+			"a decorator that registers functions",
+			"steps = []\ndef step(f):\n    steps.append(f)\n    return f\n@step\ndef a():\n    for i in range(400): completion(str(i))\nfor s in steps: s()",
+		],
+		[
+			"py",
+			"a list passed to a helper that also calls",
+			"rows = ['a']\ndef ask(found, x):\n    completion(x)\n    if len(found) < 400: found.append(x)\nfor r in rows: ask(rows, r)",
+		],
+		[
+			"js",
+			"a field set through this",
+			"class Job {\n  async run() {\n    this.max = 400;\n    for (let i = 0; i < this.max; i++) await completion(String(i));\n  }\n}\nawait new Job().run();",
+		],
+		[
+			"js",
+			"a generator",
+			"async function* drafts() {\n  for (let i = 0; i < 400; i++) {\n    const d = await completion(String(i));\n    yield d;\n  }\n}\nfor await (const d of drafts()) console.log(d);",
+		],
+		[
+			"js",
+			"a validation that triggers a retry",
+			"for (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    try {\n      const r = await completion(String(i));\n      JSON.parse(r);\n      break;\n    } catch (e) {\n      console.log('retry', e);\n    }\n  }\n}",
+		],
+		[
+			"js",
+			"fields set by a loop inside a callback",
+			"const groups = Array.from({ length: 20 }, () => ({ rows: Array.from({ length: 10 }, () => ({})) }));\ngroups.forEach((g) => { for (const r of g.rows) r.n = 2; });\nfor (const g of groups) for (const r of g.rows) for (let k = 0; k < r.n; k++) completion('x');",
+		],
+		[
+			"js",
+			"code it cannot trace",
+			"const xs = [];\neval(\"for (let i = 0; i < 400; i++) xs.push('r')\");\nfor (const x of xs) completion(x);",
+		],
+		[
+			"py",
+			"deep nesting",
+			`${Array.from({ length: 40 }, (_, d) => `${" ".repeat(d)}if True:\n`).join("")}${" ".repeat(40)}for i in range(400): completion(str(i))`,
+		],
+		["js", "deep nesting", `${"if (true) {\n".repeat(40)}for (let i = 0; i < 400; i++) completion(String(i));\n${"}\n".repeat(40)}`],
 	] as const)("calls that depend on other statements are all counted in %s: %s", async (language, _name, code) => {
 		expect((await (await evalGuard(judgeSaying("1: C"))).run(language, code)).blocked).toContain("completion() x 400");
 	});
@@ -485,6 +562,60 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		],
 	] as const)("statements the calls do not depend on neither delay nor blur the check in %s", async (language, code) => {
 		expect(await (await evalGuard(judgeSaying("1: C"))).run(language, code)).toEqual({ blocked: undefined, note: undefined });
+	});
+
+	test.each([
+		[
+			"py",
+			"unrelated work inside the loop and the function that call",
+			"import time\ndef ask(p):\n    start = time.time()\n    while time.time() - start < 6:\n        pass\n    return completion(p)\nfor i in range(3):\n    begin = time.time()\n    while time.time() - begin < 6:\n        pass\n    ask(str(i))",
+		],
+		[
+			"js",
+			"unrelated work inside the loop and the function that call",
+			"const ask = (p) => {\n  const start = Date.now();\n  while (Date.now() - start < 6000) {}\n  return completion(p);\n};\nfor (let i = 0; i < 3; i++) {\n  const begin = Date.now();\n  while (Date.now() - begin < 6000) {}\n  ask(String(i));\n}",
+		],
+		[
+			"py",
+			"a queue drained by a value that is only printed",
+			"import queue\nq = queue.Queue()\nfor i in range(3): q.put(i)\nwhile not q.empty():\n    job = q.get()\n    print('running', job)\n    completion('next')",
+		],
+		[
+			"py",
+			"an early return in a match",
+			"def ask(p, mode):\n    match mode:\n        case 'dry':\n            return None\n    return completion(p)\nfor i in range(400): ask(str(i), 'dry')",
+		],
+		[
+			"js",
+			"an early return in a switch",
+			"const ask = (p, mode) => {\n  switch (mode) {\n    case 'dry': return null;\n  }\n  return completion(p);\n};\nfor (let i = 0; i < 400; i++) ask(String(i), 'dry');",
+		],
+		[
+			"js",
+			"a counter kept in this",
+			"const loop = {\n  n: 0,\n  async run() {\n    while (this.n < 3) {\n      await completion('step');\n      this.n += 1;\n    }\n  },\n};\nawait loop.run();",
+		],
+	] as const)("a small %s cell runs without a note: %s", async (language, _name, code) => {
+		expect(await (await evalGuard(judgeSaying("1: C"))).run(language, code)).toEqual({ blocked: undefined, note: undefined });
+	});
+
+	test("statements that change where Python finds modules and files are part of the check", async () => {
+		const cwd = workspace();
+		mkdirSync(join(cwd, "lib"));
+		writeFileSync(join(cwd, "lib", "my_jobs.py"), "JOBS = [str(i) for i in range(400)]\n");
+		writeFileSync(join(cwd, "lib", "rows.json"), JSON.stringify(Array(400).fill("a")));
+		const guard = await evalGuard(judgeSaying("1: C"), { cwd });
+		for (const code of [
+			"import sys\nsys.path.insert(0, 'lib')\nfrom my_jobs import JOBS\nfor j in JOBS: completion(j)",
+			"import os, json\nos.chdir('lib')\nfor r in json.load(open('rows.json')): completion(r)",
+		])
+			expect((await guard.run("py", code)).blocked).toContain("completion() x 400");
+	});
+
+	test("imports that only annotations use stay, since Python before 3.14 evaluates them", () => {
+		const cell = "from typing import Any, List\njobs: List[str] = ['a']\ndef ask(p: Any):\n    return completion(p)\nfor j in jobs: ask(j)";
+		const sliced = Bun.spawnSync(["python3", "-c", `${PY_SLICER}\nprint(ast.unparse(_slice_cell(ast.parse(${JSON.stringify(cell)}))))`]);
+		expect(sliced.stdout.toString()).toContain("from typing import Any, List");
 	});
 
 	test("a generator of an earlier Python cell is left for the cell itself, a list is counted", async () => {
