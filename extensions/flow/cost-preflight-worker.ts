@@ -49,6 +49,7 @@ const SAMPLE_CHARS = 1_200;
 const hostBun = Bun;
 const hostProcess = process;
 const hostSetTimeout = globalThis.setTimeout;
+// biome-ignore lint/security/noGlobalEval: the cell must run in the worker's global scope, as the host's own eval kernel does
 const hostEval = globalThis.eval;
 const post = self.postMessage.bind(self);
 
@@ -298,22 +299,38 @@ const PURE_MODULES: Readonly<Record<string, object>> = {
 };
 
 function setGlobal(name: string, value: unknown): void {
-	if (!Reflect.set(globalThis, name, value) || Reflect.get(globalThis, name) !== value) {
-		Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-	}
+	Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 }
 
-function importSafely(specifier: string): unknown {
+type Shadowed = { readonly Bun: object; readonly globalThis: object; readonly self: object };
+
+function shadowedGlobals(bun: object): Shadowed {
+	const visible: object = new Proxy(
+		{},
+		{
+			get: (_target, prop) => {
+				if (prop === "Bun") return bun;
+				return prop === "globalThis" || prop === "self" ? visible : Reflect.get(globalThis, prop);
+			},
+			has: (_target, prop) => prop in globalThis,
+			set: (_target, prop, value) => Reflect.set(globalThis, prop, value),
+			deleteProperty: (_target, prop) => Reflect.deleteProperty(globalThis, prop),
+		},
+	);
+	return { Bun: bun, globalThis: visible, self: visible };
+}
+
+function importSafely(specifier: string, bun: object): unknown {
 	const name = specifier.startsWith("node:") ? specifier.slice(5) : specifier;
-	if (name === "fs") return Object.assign(Object.create(safeFs), { default: safeFs });
-	if (name === "fs/promises") return Object.assign(Object.create(safeFsPromises), { default: safeFsPromises });
-	if (name === "bun") return Reflect.get(globalThis, "Bun");
+	if (name === "fs") return Object.create(safeFs, { default: { value: safeFs } });
+	if (name === "fs/promises") return Object.create(safeFsPromises, { default: { value: safeFsPromises } });
+	if (name === "bun") return bun;
 	if (Object.hasOwn(PURE_MODULES, name)) return PURE_MODULES[name];
 	gaps.add(`import "${specifier}"`);
 	return INERT;
 }
 
-function sealGlobals(cwd: string): void {
+function sealGlobals(cwd: string): Shadowed {
 	const env = { ...hostProcess.env };
 	for (const name of BLOCKED_GLOBALS) setGlobal(name, unavailable(name));
 	setGlobal("postMessage", INERT);
@@ -337,8 +354,7 @@ function sealGlobals(cwd: string): void {
 			stdout: { write: () => true },
 		}),
 	);
-	setGlobal(
-		"Bun",
+	return shadowedGlobals(
 		readOnly(hostBun, "Bun", BUN_READS, {
 			argv: [],
 			env,
@@ -374,7 +390,7 @@ function createRecorder(hardCap: number, onCap: () => void): Recorder {
 	return { calls, record, isCapped: () => capped };
 }
 
-async function runFlowDry(req: Extract<WorkerRequest, { readonly kind: "flow" }>, recorder: Recorder): Promise<void> {
+async function runFlowDry(req: Extract<WorkerRequest, { readonly kind: "flow" }>, recorder: Recorder, shadowed: Shadowed): Promise<void> {
 	const nativeMap = Array.prototype.map;
 	const seen = new Map<string, number>();
 	let place = "";
@@ -452,7 +468,8 @@ async function runFlowDry(req: Extract<WorkerRequest, { readonly kind: "flow" }>
 		';return typeof flow === "function" ? flow : undefined;',
 		"});",
 	].join("\n");
-	const loader = new Function(factoryCode)() as (a: typeof agent, s: typeof sh) => Promise<unknown>;
+	const names = Object.keys(shadowed);
+	const loader = new Function(...names, factoryCode)(...Object.values(shadowed)) as (a: typeof agent, s: typeof sh) => Promise<unknown>;
 	const flowFn = await loader(agent, sh);
 	if (typeof flowFn !== "function") return;
 
@@ -483,7 +500,11 @@ function parseCompletionOptions(opts: unknown, rest: readonly unknown[]): { mode
 	};
 }
 
-async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_js" }>, recorder: Recorder): Promise<void> {
+async function runEvalJsDry(
+	req: Extract<WorkerRequest, { readonly kind: "eval_js" }>,
+	recorder: Recorder,
+	shadowed: Shadowed,
+): Promise<void> {
 	for (const [key, val] of Object.entries(req.injectedGlobals)) setGlobal(key, val);
 
 	const site = (): string => CELL_FRAME.exec(new Error().stack ?? "")?.[1] ?? "";
@@ -729,9 +750,10 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 
 	const scope: Readonly<Record<string, unknown>> = {
 		__omp_set_final_expr__: (value: unknown) => value,
-		__omp_import__: async (specifier: string) => importSafely(specifier),
+		__omp_import__: async (specifier: string) => importSafely(specifier, shadowed.Bun),
+		__omp_shadowed__: shadowed,
 		fs: safeFs,
-		require: importSafely,
+		require: (specifier: string) => importSafely(specifier, shadowed.Bun),
 		console: silentConsole,
 		print: silent,
 		display: silent,
@@ -757,7 +779,7 @@ async function runEvalJsDry(req: Extract<WorkerRequest, { readonly kind: "eval_j
 	};
 	for (const [name, value] of Object.entries(scope)) setGlobal(name, value);
 
-	await hostEval(`${req.wrappedCode}\n//# sourceURL=${CELL_FILE}`);
+	await hostEval(`with (__omp_shadowed__) {\n${req.wrappedCode}\n}\n//# sourceURL=${CELL_FILE}`);
 }
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
@@ -771,10 +793,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 	const capped = { ok: true, capped: true, missingGlobal: null, error: null } as const;
 	const recorder = createRecorder(req.hardCap, () => send(capped));
 
-	sealGlobals(req.cwd);
 	try {
-		if (req.kind === "flow") await runFlowDry(req, recorder);
-		else await runEvalJsDry(req, recorder);
+		const shadowed = sealGlobals(req.cwd);
+		if (req.kind === "flow") await runFlowDry(req, recorder, shadowed);
+		else await runEvalJsDry(req, recorder, shadowed);
 		send({ ok: true, capped: recorder.isCapped(), missingGlobal: null, error: null });
 	} catch (error) {
 		if (error instanceof CapReached || recorder.isCapped()) {

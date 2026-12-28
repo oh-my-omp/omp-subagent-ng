@@ -18,7 +18,7 @@ const SYSTEM_PROMPT = [
 
 const ANSWER = /^\s*(\d+)\s*[:.)]\s*([ABC])\b/gm;
 
-export function parseComplexities(text: string, count: number): readonly Complexity[] {
+function parseComplexities(text: string, count: number): readonly Complexity[] {
 	const answers = new Map<number, Complexity>();
 	for (const [, number, grade] of text.matchAll(ANSWER)) {
 		if (grade === "A" || grade === "B" || grade === "C") answers.set(Number(number), grade);

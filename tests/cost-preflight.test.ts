@@ -1,11 +1,12 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
 import { ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../extensions/_shared/session-files.ts";
 import { registerEvalGuard } from "../extensions/flow/eval-guard.ts";
@@ -71,12 +72,11 @@ function setupSession(options: {
 		readonly depth: number;
 		readonly parentId?: string;
 	};
-	readonly maxCost?: number;
 }) {
 	const identity = options.agent ?? { kind: "main" as const, id: "Main", name: "main", depth: 0 };
 	const manager = SessionManager.create(options.cwd, join(scratch, `sessions-${++dirs}`));
 	manager.appendSessionInit({ systemPrompt: ["System"], task: "Task", tools: ["eval", "flow", "task", "fork_task"] });
-	const settings = Settings.isolated(options.maxCost === undefined ? {} : { "session.maxCost": options.maxCost });
+	const settings = Settings.isolated();
 	const jobs = new AsyncJobManager({});
 	const session = sessions.create({
 		agentId: identity.id,
@@ -100,419 +100,364 @@ function setupSession(options: {
 	return { session, manager, jobs, ctx };
 }
 
-describe("eval dry-run cost preflight: blocking high-cost nested loops before execution", () => {
-	test("blocks Python and JS nested loop completion, judge, judge_batch, tool.task, tool.fork_task, tool.subagent_swarm and functions alias without mutating workspace files", async () => {
-		const cwd = workspace();
-		writeFileSync(join(cwd, "items.json"), JSON.stringify(Array.from({ length: 12 }, (_, i) => `item-${i}`)));
-		const { ctx } = setupSession({ cwd });
-		const loaded = await loadExtension(registerEvalGuard, { cwd });
-		loaded.runtime.getActiveTools = () => ["read", "bash", "eval", "task", "fork_task", "flow"];
+type Judge = { readonly ask: DispatchAsk; readonly prompts: string[] };
 
-		const pyNestedCompletion = [
-			"import json",
-			"from pathlib import Path",
-			'items = json.loads(Path("items.json").read_text())',
-			'Path("py-leak.txt").write_text("mutated")',
-			'open("py-leak2.txt", "w").write("mutated")',
-			"for x in items:",
-			"    for step in range(8):",
-			'        completion(f"Review {x} #{step}", model="@task-low").wait()',
-		].join("\n");
+function judgeSaying(answer: string | undefined): Judge {
+	const prompts: string[] = [];
+	return {
+		prompts,
+		ask: () => async (_system, prompt) => {
+			prompts.push(prompt);
+			return answer === undefined ? { kind: "unknown", why: "no model" } : { kind: "text", text: answer };
+		},
+	};
+}
 
-		const vPyComp = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-py-comp", input: { language: "py", code: pyNestedCompletion } },
+async function evalGuard(
+	judge: Judge,
+	options: { readonly cwd?: string; readonly agent?: Parameters<typeof setupSession>[0]["agent"] } = {},
+) {
+	const cwd = options.cwd ?? workspace();
+	const { ctx, session } = setupSession({ cwd, agent: options.agent });
+	const loaded = await loadExtension((pi) => registerEvalGuard(pi, judge.ask), { cwd });
+	loaded.runtime.getActiveTools = () => ["read", "bash", "eval", "task", "fork_task", "flow"];
+	let calls = 0;
+	const run = async (language: "py" | "js", code: string) => {
+		const toolCallId = `eval-${++calls}`;
+		const input = { language, code };
+		const verdict = await loaded.toolCall({ type: "tool_call", toolName: "eval", toolCallId, input }, ctx);
+		if (verdict?.block) return { blocked: verdict.reason ?? "", note: undefined };
+		const results = await loaded.emit(
+			{ type: "tool_result", toolName: "eval", toolCallId, input, content: [], details: undefined, isError: false },
 			ctx,
 		);
-		expect(vPyComp?.block).toBe(true);
-		expect(vPyComp?.reason).toContain("dry-run cost preflight guard");
-		expect(vPyComp?.reason).toContain("model requests 96 > limit 64");
-		expect(vPyComp?.reason).toContain("completion() x 96");
-		expect(existsSync(join(cwd, "py-leak.txt"))).toBe(false);
-		expect(existsSync(join(cwd, "py-leak2.txt"))).toBe(false);
+		const note = results.flatMap((result) =>
+			typeof result === "object" && result !== null && "additionalContext" in result ? [String(result.additionalContext)] : [],
+		)[0];
+		return { blocked: undefined, note };
+	};
+	return { run, cwd, session };
+}
 
-		const jsNestedTask = [
-			'const fs = await import("node:fs");',
-			'const items = JSON.parse(await read("items.json"));',
-			'fs.writeFileSync("js-leak.txt", "mutated");',
-			'await write("js-leak2.txt", "mutated");',
-			"for (const x of items) {",
-			"  for (let j = 0; j < 4; j++) {",
-			'    await functions.task({ context: "batch", tasks: [{ agent: "task:low", task: x + ":" + String(j) }] });',
-			"  }",
-			"}",
-		].join("\n");
+const textOf = (result: { readonly content: readonly { readonly type: string; readonly text?: string }[] }): string =>
+	result.content.map((block) => block.text ?? "").join("\n");
 
-		const vJsTask = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-js-task", input: { language: "js", code: jsNestedTask } },
-			ctx,
-		);
-		expect(vJsTask?.block).toBe(true);
-		expect(vJsTask?.reason).toContain("subagent dispatches 48 > limit 32");
-		expect(vJsTask?.reason).toContain('tool.task("task:low") x 48');
-		expect(existsSync(join(cwd, "js-leak.txt"))).toBe(false);
-		expect(existsSync(join(cwd, "js-leak2.txt"))).toBe(false);
-
-		const pyJudgeBatch = [
-			"states = [f'state-{i}' for i in range(90)]",
-			'batch = judge_batch(states, {"ok": {"type": "bool", "instructions": "valid?"}})',
-			"await batch.drain()",
-		].join("\n");
-		const vPyBatch = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-py-batch", input: { language: "py", code: pyJudgeBatch } },
-			ctx,
-		);
-		expect(vPyBatch?.block).toBe(true);
-		expect(vPyBatch?.reason).toContain("model requests 90 > limit 64");
-		expect(vPyBatch?.reason).toContain("judge/judge_batch() x 90");
-
-		const pyForkAndSwarm = [
-			"for i in range(20):",
-			'    await tool.fork_task({"context": "fork", "tasks": [{"task": f"a-{i}"}, {"task": f"b-{i}"}]})',
-			'await tool.subagent_swarm({"goal": "g"})',
-		].join("\n");
-		const vPyFork = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-py-fork", input: { language: "py", code: pyForkAndSwarm } },
-			ctx,
-		);
-		expect(vPyFork?.block).toBe(true);
-		expect(vPyFork?.reason).toContain("subagent dispatches 41 > limit 32");
+describe("eval cost preflight: large loops are refused before they run", () => {
+	const loops: readonly (readonly [string, "py" | "js", string])[] = [
+		["completion()", "py", "for a in range(20):\n    for b in range(20):\n        completion(f'{a}-{b}', model='@task-low')"],
+		[
+			"completion()",
+			"js",
+			"await Promise.all([...Array(20).keys()].flatMap((a) => [...Array(20).keys()].map((b) => completion(a + '-' + b).wait())));",
+		],
+		[
+			'tool.task("task:low")',
+			"py",
+			"for a in range(20):\n    for b in range(20):\n        await tool.task(tasks=[{'agent': 'task:low', 'task': f'{a}-{b}'}])",
+		],
+		[
+			'tool.task("task:low")',
+			"js",
+			"for (let a = 0; a < 20; a++) for (let b = 0; b < 20; b++) await functions.task({ tasks: [{ agent: 'task:low', task: a + '-' + b }] });",
+		],
+		[
+			'tool.fork_task("fork:self")',
+			"py",
+			"def fan(depth):\n    if depth == 0:\n        return [{'task': 'leaf'}]\n    return fan(depth - 1) + fan(depth - 1)\nawait tool.fork_task({'tasks': fan(9)})",
+		],
+		["tool.subagent_swarm()", "js", "for (let i = 0; i < 400; i++) await tool.subagent_swarm({ goal: String(i) });"],
+		[
+			'agent("flow:worker")',
+			"js",
+			'await tool.flow({ op: "start", code: `function flow() { const w = agent("flow:worker", "work"); for (let i = 0; i < 400; i++) w(String(i)); }` });',
+		],
+	];
+	test.each(loops)("%s in a %s loop", async (label, language, code) => {
+		const judge = judgeSaying("1: C");
+		const { blocked } = await (await evalGuard(judge)).run(language, code);
+		expect(blocked).toStartWith("This eval cell was not run: the dry-run cost preflight scored it at least ");
+		expect(blocked).toContain(`- ${label} x `);
+		expect(blocked).toContain("complexity C");
+		expect(blocked).not.toMatch(/\$|cheaper/);
+		expect(judge.prompts).toEqual([]);
 	});
 
-	test("blocks %load scripts, unbounded while loops via short-circuit cap, nested tool.flow(start), and tight session.maxCost across main, orchestrator and child subagents", async () => {
+	test("a %load script, an endless loop and the sessions of an orchestrator and a child are covered", async () => {
 		const cwd = workspace();
-		writeFileSync(
-			join(cwd, "burn.py"),
-			"for a in range(10):\n    for b in range(10):\n        completion(f'{a}-{b}', model='@task-low')\n",
+		writeFileSync(join(cwd, "burn.py"), "for a in range(400):\n    completion(str(a))\n");
+		const orchestrator = { kind: "sub", id: "Orch", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" } as const;
+		expect((await (await evalGuard(judgeSaying("1: C"), { cwd, agent: orchestrator })).run("py", "%load burn.py")).blocked).toContain(
+			"completion() x ",
 		);
-		const loaded = await loadExtension(registerEvalGuard, { cwd });
-		loaded.runtime.getActiveTools = () => ["read", "eval", "subagent_swarm"];
-
-		const orch = setupSession({
-			cwd,
-			agent: { kind: "sub", id: "Orch1", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" },
-		});
-		const vLoad = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-load", input: { language: "py", code: "%load burn.py" } },
-			orch.ctx,
-		);
-		expect(vLoad?.block).toBe(true);
-		expect(vLoad?.reason).toContain("model requests 100 > limit 64");
-
-		const child = setupSession({
-			cwd,
-			agent: { kind: "sub", id: "Child1", name: "task:mid", depth: 1, parentId: "Main" },
-		});
-		const infiniteJs = 'while (true) { try { completion("infinite", { model: "smol" }); } catch {} }';
-		const vInf = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-inf", input: { language: "js", code: infiniteJs } },
-			child.ctx,
-		);
-		expect(vInf?.block).toBe(true);
-		expect(vInf?.reason).toContain(">=");
-
-		const nestedFlowEval = [
-			'const flowCode = `function flow() { const w = agent("task:low", "work", { model: "@task-low" }); for (let i = 0; i < 40; i++) w(String(i)); return "ok"; }`;',
-			'await tool.flow({ op: "start", code: flowCode });',
-		].join("\n");
-		const vNestedFlow = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-nflow", input: { language: "js", code: nestedFlowEval } },
-			child.ctx,
-		);
-		expect(vNestedFlow?.block).toBe(true);
-		expect(vNestedFlow?.reason).toContain("subagent dispatches 40 > limit 32");
-
-		const cappedMain = setupSession({ cwd, maxCost: 0.05 });
-		cappedMain.session.costGate.record(0.04);
-		const heavyMid = 'for (let i = 0; i < 5; i++) { await tool.task({ tasks: [{ agent: "task:high", task: "deep refactor" }] }); }';
-		const vSessionCap = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-cap", input: { language: "js", code: heavyMid } },
-			cappedMain.ctx,
-		);
-		expect(vSessionCap?.block).toBe(true);
-		expect(vSessionCap?.reason).toContain("`session.maxCost`");
-
-		const turnBudgetMain = setupSession({ cwd });
-		const origGetToolTurn = turnBudgetMain.session.getToolByName.bind(turnBudgetMain.session);
-		turnBudgetMain.session.getToolByName = ((name: string) =>
-			name === "eval"
-				? ({ session: { getTurnBudget: () => ({ total: 5_000, spent: 4_500, hard: true }) } } as unknown as ReturnType<
-						typeof origGetToolTurn
-					>)
-				: origGetToolTurn(name)) as typeof turnBudgetMain.session.getToolByName;
-		const vTurnCap = await loaded.toolCall(
-			{
-				type: "tool_call",
-				toolName: "eval",
-				toolCallId: "e-turn-cap",
-				input: { language: "py", code: "for i in range(3):\n    completion('hello', model='@task-low')" },
-			},
-			turnBudgetMain.ctx,
-		);
-		expect(vTurnCap?.block).toBe(true);
-		expect(vTurnCap?.reason).toContain("`turn_budget`");
-
-		const goalBudgetMain = setupSession({ cwd });
-		const origGetToolGoal = goalBudgetMain.session.getToolByName.bind(goalBudgetMain.session);
-		goalBudgetMain.session.getToolByName = ((name: string) =>
-			name === "eval"
-				? ({
-						session: {
-							getGoalModeState: () => ({ enabled: true, goal: { tokenBudget: 5_000, tokensUsed: 4_600 } }),
-						},
-					} as unknown as ReturnType<typeof origGetToolGoal>)
-				: origGetToolGoal(name)) as typeof goalBudgetMain.session.getToolByName;
-		const vGoalCap = await loaded.toolCall(
-			{
-				type: "tool_call",
-				toolName: "eval",
-				toolCallId: "e-goal-cap",
-				input: { language: "py", code: "for i in range(3):\n    completion('hello', model='@task-low')" },
-			},
-			goalBudgetMain.ctx,
-		);
-		expect(vGoalCap?.block).toBe(true);
-		expect(vGoalCap?.reason).toContain("`goal_budget`");
+		const child = { kind: "sub", id: "Child", name: "task:mid", depth: 1, parentId: "Main" } as const;
+		const guard = await evalGuard(judgeSaying("1: C"), { cwd, agent: child });
+		expect((await guard.run("js", "while (true) { try { completion('again'); } catch {} }")).blocked).toContain("completion() x >=");
+		expect(
+			(await guard.run("py", "while True:\n    try:\n        completion('again')\n    except Exception:\n        pass")).blocked,
+		).toContain("completion() x >=");
 	});
 });
 
-describe("eval dry-run cost preflight: allowing bounded low-cost cells", () => {
-	test("allows small bounded completion, judge, judge_batch, single tool.task and zero-cost tool.flow(status|stop) without touching files", async () => {
-		const cwd = workspace();
-		const { ctx } = setupSession({ cwd });
-		const loaded = await loadExtension(registerEvalGuard, { cwd });
-		loaded.runtime.getActiveTools = () => ["read", "bash", "eval", "task", "fork_task", "flow"];
+describe("eval cost preflight: complexity decides between the bounds", () => {
+	const forty = "for i in range(40):\n    completion(f'item {i}', model='@task-low')";
 
-		const pySmall = [
-			"from pathlib import Path",
-			'Path("no-write.txt").write_text("dry")',
-			"hs = [completion(f'check {i}', model='@task-low') for i in range(4)]",
-			"wait(hs)",
-			'await judge("snippet", {"clean": {"type": "bool", "instructions": "clean?"}})',
-			'b = judge_batch(["s1", "s2"], {"clean": {"type": "bool", "instructions": "clean?"}})',
-			"await b.drain()",
-			'await tool.task({"context": "one", "tasks": [{"agent": "task:low", "task": "slice"}]})',
-			'await tool.flow({"op": "status"})',
-			'await tool.flow({"op": "stop"})',
-		].join("\n");
+	test.each([
+		["C", false],
+		["B", false],
+		["A", true],
+	] as const)("forty calls graded %s: refused is %p, after one question about the one call site", async (grade, refused) => {
+		const judge = judgeSaying(`1: ${grade}`);
+		const { blocked } = await (await evalGuard(judge)).run("py", forty);
+		expect(blocked !== undefined).toBe(refused);
+		expect(judge.prompts).toHaveLength(1);
+		expect(judge.prompts[0]?.split("\n")).toHaveLength(1);
+	});
 
-		const verdict = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-ok-py", input: { language: "py", code: pySmall } },
-			ctx,
+	test.each([[undefined], ["I cannot tell"], ["2: C"]])("a judge that answers %p counts the calls as A", async (answer) => {
+		const { blocked } = await (await evalGuard(judgeSaying(answer))).run("py", forty);
+		expect(blocked).toContain("scored it 1.60, over the limit of 1");
+		expect(blocked).toContain("- completion() x 40, effort medium, complexity A: ~1,600,080 tokens");
+	});
+
+	test("a slow-tier call weighs more than a default one, and input adds to the output estimate", async () => {
+		const judge = judgeSaying("1: B");
+		const guard = await evalGuard(judge);
+		expect((await guard.run("js", "for (let i = 0; i < 40; i++) completion('x', { model: 'slow' });")).blocked).toContain(
+			"effort high, complexity B: ~1,200,040 tokens",
 		);
-		expect(verdict).toBeUndefined();
-		expect(existsSync(join(cwd, "no-write.txt"))).toBe(false);
-
-		const jsSmall = [
-			'const hs = [0, 1, 2].map((i) => completion("item " + String(i), { model: "smol" }));',
-			"await wait(hs);",
-			'await tool.flow({ op: "status" });',
-		].join("\n");
-		const jsVerdict = await loaded.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-ok-js", input: { language: "js", code: jsSmall } },
-			ctx,
+		expect((await guard.run("js", "for (let i = 0; i < 40; i++) completion('x'.repeat(40000));")).blocked).toContain(
+			"complexity B: ~1,200,000 tokens",
 		);
-		expect(jsVerdict).toBeUndefined();
+	});
+
+	test("a small batch runs without asking the judge", async () => {
+		const judge = judgeSaying("1: A");
+		const cell =
+			"hs = [completion(f'check {i}') for i in range(4)]\nwait(hs)\nawait tool.task({'tasks': [{'task': 'slice'}]})\nawait tool.flow({'op': 'status'})";
+		expect(await (await evalGuard(judge)).run("py", cell)).toEqual({ blocked: undefined, note: undefined });
+		expect(judge.prompts).toEqual([]);
+	});
+
+	test("judge calls are never counted, however many there are", async () => {
+		const judge = judgeSaying("1: A");
+		const guard = await evalGuard(judge);
+		const py =
+			"b = judge_batch([str(i) for i in range(5000)], {'ok': {'type': 'bool', 'instructions': 'ok?'}})\nawait b.drain()\nfor i in range(2000):\n    await judge(str(i), {})\ncompletion('sum up')";
+		const js =
+			"for (let i = 0; i < 2000; i++) await judge(String(i), {});\nawait judgeBatch(Array(5000).fill('x'), {});\ncompletion('sum up');";
+		expect((await guard.run("py", py)).blocked).toBeUndefined();
+		expect((await guard.run("js", js)).blocked).toBeUndefined();
+		expect(judge.prompts).toEqual([]);
 	});
 });
 
-describe("flow dry-run cost preflight: start and continue admission", () => {
-	test("refuses start when nested loops or maps exceed subagent/cost limits before creating a run directory or job, and allows bounded start", async () => {
+describe("eval cost preflight: the dry run leaves nothing behind", () => {
+	const hits: string[] = [];
+	const server = Bun.serve({
+		port: 0,
+		fetch: (request) => {
+			hits.push(new URL(request.url).pathname);
+			return new Response("ok");
+		},
+	});
+	afterAll(() => server.stop(true));
+
+	const effects: readonly (readonly [string, "py" | "js", string])[] = [
+		["open", "py", "open('made', 'w').write('x')"],
+		["pathlib", "py", "from pathlib import Path\nPath('made').write_text('x')"],
+		["os.open", "py", "import os\nos.write(os.open('made', os.O_CREAT | os.O_WRONLY), b'x')"],
+		["os.posix_spawn", "py", "import os\nos.waitpid(os.posix_spawn('/usr/bin/touch', ['touch', 'made'], {}), 0)"],
+		["os.fork", "py", "import os\npid = os.fork()"],
+		["subprocess", "py", "import subprocess\nsubprocess.run(['touch', 'made'])"],
+		["sqlite3", "py", "import sqlite3\nsqlite3.connect('made').execute('create table t(x)')"],
+		[
+			"http.client",
+			"py",
+			`import http.client\nc = http.client.HTTPConnection('127.0.0.1', ${server.port})\nc.request('POST', '/py')\nc.getresponse()`,
+		],
+		["node:fs", "js", "const fs = await import('node:fs');\nfs.writeFileSync('made', 'x');\nfs.mkdirSync('made-dir');"],
+		["fs.promises", "js", "import { writeFile } from 'node:fs/promises';\nawait writeFile('made', 'x');"],
+		["Bun.write", "js", "await Bun.write('made', 'x');"],
+		["Bun.file().write", "js", "await Bun.file('made').write('x');\nBun.file('made').writer().write('x');"],
+		["Bun.$", "js", "await Bun.$`touch made`;"],
+		["Bun.spawn", "js", "await Bun.spawn(['touch', 'made']).exited;"],
+		["node:child_process", "js", "const { execSync } = await import('node:child_process');\nexecSync('touch made');"],
+		["bun:sqlite", "js", "const { Database } = await import('bun:sqlite');\nnew Database('made').run('create table t(x)');"],
+		["globalThis.Bun", "js", "await globalThis.Bun.$`touch made`;\nawait self.Bun.write('made', 'x');"],
+		["process", "js", "process.getBuiltinModule('fs').writeFileSync('made', 'x');"],
+		["fetch", "js", `await fetch('http://127.0.0.1:${server.port}/fetch', { method: 'POST' });`],
+		[
+			"node:http",
+			"js",
+			`const http = await import('node:http');\nhttp.request('http://127.0.0.1:${server.port}/http', { method: 'POST' }).end();`,
+		],
+	];
+	test.each(effects)("%s in a %s cell", async (_name, language, code) => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		const before = readdirSync(guard.cwd);
+		const cell =
+			language === "py"
+				? `for i in range(400):\n    completion(str(i))\n${code}`
+				: `for (let i = 0; i < 400; i++) completion(String(i));\n${code}`;
+		const { blocked } = await guard.run(language, cell);
+		expect(blocked).toContain("completion() x 400");
+		expect(readdirSync(guard.cwd)).toEqual(before);
+		expect(existsSync("made")).toBe(false);
+		expect(hits).toEqual([]);
+	});
+
+	test("local files stay readable, so a loop over their content is counted", async () => {
+		const cwd = workspace();
+		writeFileSync(join(cwd, "items.json"), JSON.stringify(Array.from({ length: 400 }, (_, i) => i)));
+		const guard = await evalGuard(judgeSaying("1: C"), { cwd });
+		const cells = [
+			["py", "import json\nfor i in json.load(open('items.json')):\n    completion(str(i))"],
+			["js", "for (const i of JSON.parse(await read('items.json'))) completion(String(i));"],
+			["js", "for (const i of await Bun.file('items.json').json()) completion(String(i));"],
+			[
+				"js",
+				`const fs = require('fs');\nfor (const i of JSON.parse(fs.readFileSync(${JSON.stringify(join(cwd, "items.json"))}, 'utf8'))) completion(String(i));`,
+			],
+		] as const;
+		for (const [language, code] of cells) expect((await guard.run(language, code)).blocked).toContain("completion() x ");
+	});
+});
+
+describe("eval cost preflight: a dry run that cannot finish lets the cell run and says so", () => {
+	const unfinished: readonly (readonly [string, "py" | "js", string, string])[] = [
+		["a name from an earlier cell", "py", "for item in plan_items():\n    completion(item)", "plan_items"],
+		["a name from an earlier cell", "js", "for (const item of planItems()) completion(item);", "planItems"],
+		["a loop over command output", "js", "for (const line of (await sh('ls')).split('\\n')) completion(line);", "sh()"],
+		[
+			"a loop over command output",
+			"py",
+			"import subprocess\nfor line in subprocess.check_output(['ls'], text=True).splitlines():\n    completion(line)",
+			"subprocess",
+		],
+		["a loop that never ends", "js", "let n = 0;\nwhile (true) n++;\ncompletion(String(n));", "timed out"],
+	];
+	test.each(unfinished)("%s in %s", async (_name, language, code, cause) => {
+		const { blocked, note } = await (await evalGuard(judgeSaying("1: C"))).run(language, code);
+		expect(blocked).toBeUndefined();
+		expect(note).toStartWith("The cost preflight could not finish on this call");
+		expect(note).toContain(cause);
+	});
+
+	test("calls made before the failure still count", async () => {
+		const { blocked } = await (await evalGuard(judgeSaying("1: C"))).run(
+			"py",
+			"for i in range(400):\n    completion(str(i))\nraise ValueError('later')",
+		);
+		expect(blocked).toContain("completion() x ");
+	});
+});
+
+describe("flow cost preflight", () => {
+	const loop = (count: number, prefix = "item"): string =>
+		`function flow() {\n  const work = agent("flow:worker", "Do the step", { model: "@task-low" });\n  for (let i = 0; i < ${count}; i++) work("${prefix}-" + String(i));\n  return "ok";\n}`;
+
+	async function flowSession(judge: Judge) {
 		const cwd = workspace();
 		const { manager, jobs, ctx } = setupSession({ cwd });
-		const loaded = await loadExtension((pi) => registerFlow(pi, inProcessKernel), { cwd });
-		const flowTool = loaded.tool("flow");
+		const loaded = await loadExtension((pi) => registerFlow(pi, inProcessKernel, judge.ask), { cwd });
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("expected persisted session file");
+		const flow = (params: Record<string, unknown>) => loaded.tool("flow").execute("flow-1", params, undefined, undefined, ctx);
+		return { flow, jobs, artifactsDir: sessionArtifactsDir(file) };
+	}
 
-		const expensiveFlow = [
-			"type Out = { summary: string; tags: string[] };",
-			"function flow(goal: string[]) {",
-			'  const inspect = agent<(item: string) => Out>("flow:scout", "Inspect item", { model: "@task-low" });',
-			"  return goal.map((g) => {",
-			"    const found: Out[] = [];",
-			"    for (let j = 0; j < 10; j++) {",
-			'      const r = inspect(g + ":" + String(j));',
-			'      if (!("error" in r)) found.push(r);',
-			"    }",
-			"    return found;",
-			"  });",
-			"}",
-		].join("\n");
-
-		const refused = await flowTool.execute(
-			"f-refuse",
-			{ op: "start", code: expensiveFlow, goal: ["a", "b", "c", "d", "e"] },
-			undefined,
-			undefined,
-			ctx,
-		);
+	test("start refuses a large loop without a run directory or a job", async () => {
+		const { flow, jobs, artifactsDir } = await flowSession(judgeSaying("1: C"));
+		const refused = await flow({ op: "start", code: loop(400) });
 		expect(refused.isError).toBe(true);
-		const refusedText = refused.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
-		expect(refusedText).toContain("refused: flow cost preflight blocked execution before spawning subagents");
-		expect(refusedText).toContain("subagent dispatches 50 > limit 32");
+		expect(refused.details).toMatchObject({ accepted: false });
+		expect(textOf(refused)).toContain("This flow was not started: the dry-run cost preflight scored it at least ");
+		expect(textOf(refused)).toContain('- agent("flow:worker") x ');
 		expect(jobs.getAllJobs()).toHaveLength(0);
-		const sessionFile = manager.getSessionFile();
-		expect(sessionFile).toBeDefined();
-		expect(existsSync(join(sessionArtifactsDir(sessionFile ?? ""), "flow-1"))).toBe(false);
-
-		const boundedFlow = 'function flow() { return sh("true"); }';
-		const started = await flowTool.execute("f-ok", { op: "start", code: boundedFlow }, undefined, undefined, ctx);
-		expect(started.isError).not.toBe(true);
-		await Promise.all(jobs.getAllJobs().map((j) => j.promise));
+		expect(existsSync(join(artifactsDir, "flow-1"))).toBe(false);
 	});
 
-	test("continue skips already-settled journal calls when computing incremental cost and refuses only when newly added calls exceed limits", async () => {
-		const cwd = workspace({ "preflight.maxSubagents": 4 });
-		const { manager, jobs, ctx } = setupSession({ cwd });
-		const sessionFile = manager.getSessionFile();
-		if (!sessionFile) throw new Error("expected persisted session file");
-		const artifactsDir = sessionArtifactsDir(sessionFile);
+	test("start runs a flow without agent calls, and says when sh() output was missing from the check", async () => {
+		const { flow, jobs } = await flowSession(judgeSaying("1: C"));
+		const started = await flow({ op: "start", code: 'function flow() { return sh("true"); }' });
+		expect(started.isError).not.toBe(true);
+		expect(textOf(started)).toContain("the dry run got empty results from sh()");
+		await Promise.all(jobs.getAllJobs().map((job) => job.promise));
+	});
 
-		const baseCode = [
-			"function flow() {",
-			'  const w = agent("task:low", "step", { model: "@task-low" });',
-			"  const out: string[] = [];",
-			"  for (let i = 0; i < 3; i++) {",
-			'    const r = w("old-" + String(i));',
-			'    if (typeof r === "string") out.push(r);',
-			"  }",
-			"  return out;",
-			"}",
-		].join("\n");
-
-		const journal = Journal.begin(newRun(artifactsDir), baseCode, null);
-		for (let i = 0; i < 3; i++) {
+	test("continue counts only calls without a result", async () => {
+		const settled = 400;
+		const { flow, jobs, artifactsDir } = await flowSession(judgeSaying("1: C"));
+		const journal = Journal.begin(newRun(artifactsDir), loop(settled), null);
+		for (let i = 0; i < settled; i++) {
 			const call = {
 				kind: "agent" as const,
-				role: "task:low",
-				task: "step",
+				role: "flow:worker",
+				task: "Do the step",
 				model: "@task-low",
 				prepare: null,
-				inputs: [`old-${i}`],
+				inputs: [`item-${i}`],
 				types: null,
 			};
-			const same = `:${Bun.hash(JSON.stringify(call)).toString(36)}`;
-			const key = `${same}#1`;
-			journal.add({ kind: "called", n: i + 1, key, call });
-			journal.add({ kind: "settled", n: i + 1, known: { kind: "value", value: `done-${i}` } });
+			journal.add({ kind: "called", n: i + 1, key: `:${Bun.hash(JSON.stringify(call)).toString(36)}#1`, call });
+			journal.add({ kind: "settled", n: i + 1, known: { kind: "value", value: "done" } });
 		}
-		journal.add({ kind: "done", value: ["done-0", "done-1", "done-2"] });
+		journal.add({ kind: "done", value: "ok" });
 
-		const loaded = await loadExtension((pi) => registerFlow(pi, inProcessKernel), { cwd });
-		const flowTool = loaded.tool("flow");
-
-		const tooManyNewCode = [
-			"function flow() {",
-			'  const w = agent("task:low", "step", { model: "@task-low" });',
-			"  const out: string[] = [];",
-			"  for (let i = 0; i < 3; i++) {",
-			'    const r = w("old-" + String(i));',
-			'    if (typeof r === "string") out.push(r);',
-			"  }",
-			"  for (let j = 0; j < 5; j++) {",
-			'    const r = w("new-" + String(j));',
-			'    if (typeof r === "string") out.push(r);',
-			"  }",
-			"  return out;",
-			"}",
-		].join("\n");
-
-		const refused = await flowTool.execute("f-cont-bad", { op: "continue", code: tooManyNewCode }, undefined, undefined, ctx);
+		const refused = await flow({ op: "continue", code: loop(400, "new") });
 		expect(refused.isError).toBe(true);
-		const refusedText = refused.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
-		expect(refusedText).toContain("subagent dispatches 5 > limit 4");
 		expect(jobs.getAllJobs()).toHaveLength(0);
 
-		const incrementalOkCode = [
-			"function flow() {",
-			'  const w = agent("task:low", "step", { model: "@task-low" });',
-			"  const out: string[] = [];",
-			"  for (let i = 0; i < 3; i++) {",
-			'    const r = w("old-" + String(i));',
-			'    if (typeof r === "string") out.push(r);',
-			"  }",
-			'  sh("true");',
-			"  return out;",
-			"}",
-		].join("\n");
-
-		const accepted = await flowTool.execute("f-cont-ok", { op: "continue", code: incrementalOkCode }, undefined, undefined, ctx);
+		const accepted = await flow({ op: "continue", code: loop(settled) });
 		expect(accepted.isError).not.toBe(true);
-		await Promise.all(jobs.getAllJobs().map((j) => j.promise));
+		await Promise.all(jobs.getAllJobs().map((job) => job.promise));
 	});
 });
 
-describe("preflight.* settings and preserved existing guardrails", () => {
-	test("custom preflight.maxModelCalls, preflight.maxSubagents, preflight.maxTokens and preflight.maxCostUsd thresholds take effect immediately", async () => {
-		const tightDir = workspace({
-			"preflight.maxModelCalls": 3,
-			"preflight.maxSubagents": 2,
-			"preflight.maxTokens": 4_000,
-			"preflight.maxCostUsd": 0.001,
-		});
-		const tight = setupSession({ cwd: tightDir });
-		const tightGuard = await loadExtension(registerEvalGuard, { cwd: tightDir });
-		tightGuard.runtime.getActiveTools = () => ["read", "eval", "flow"];
+describe("cost preflight limits", () => {
+	const ten = "for i in range(10):\n    completion(str(i))";
 
-		const fourCalls = "for i in range(4):\n    completion(f'q-{i}', model='@task-low')";
-		const blockedTight = await tightGuard.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-tight", input: { language: "py", code: fourCalls } },
-			tight.ctx,
-		);
-		expect(blockedTight?.block).toBe(true);
-		expect(blockedTight?.reason).toContain("limit 3 (`preflight.maxModelCalls`)");
-
-		const looseDir = workspace({
-			"preflight.maxModelCalls": 120,
-			"preflight.maxSubagents": 80,
-			"preflight.maxTokens": 5_000_000,
-			"preflight.maxCostUsd": 50,
-		});
-		const loose = setupSession({ cwd: looseDir });
-		const looseGuard = await loadExtension(registerEvalGuard, { cwd: looseDir });
-		looseGuard.runtime.getActiveTools = () => ["read", "eval", "flow"];
-
-		const eightyCalls = "for i in range(80):\n    completion(f'q-{i}', model='@task-low')";
-		const allowedLoose = await looseGuard.toolCall(
-			{ type: "tool_call", toolName: "eval", toolCallId: "e-loose", input: { language: "py", code: eightyCalls } },
-			loose.ctx,
-		);
-		expect(allowedLoose).toBeUndefined();
+	test("preflight.budget moves the limit both ways", async () => {
+		const tight = await evalGuard(judgeSaying("1: C"), { cwd: workspace({ "preflight.budget": 20_000 }) });
+		expect((await tight.run("py", ten)).blocked).toContain("against 20,000 from `preflight.budget`");
+		const loose = await evalGuard(judgeSaying("1: C"), { cwd: workspace({ "preflight.budget": 100_000_000 }) });
+		expect((await loose.run("py", "for i in range(400):\n    completion(str(i))")).blocked).toBeUndefined();
 	});
 
-	test("preserves plain eval cells, agent()/workpool() refusal text, swarm:orchestrator completion model gate, and flow status/stop", async () => {
+	test.each([
+		["turn_budget", { getTurnBudget: () => ({ total: 5_000, spent: 4_500, hard: true }) }],
+		["goal_budget", { getGoalModeState: () => ({ enabled: true, goal: { tokenBudget: 5_000, tokensUsed: 4_600 } }) }],
+	])("what is left of a hard %s is the limit when it is smaller", async (source, toolSession) => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		Object.assign(guard.session, { getToolByName: (name: string) => (name === "eval" ? { session: toolSession } : undefined) });
+		expect((await guard.run("py", ten)).blocked).toContain(`from \`${source}\``);
+	});
+});
+
+describe("guards that stay as they were", () => {
+	test("plain cells, agent()/workpool() refusals, the orchestrator's completion() gate and flow status", async () => {
 		const cwd = workspace();
 		const orch = setupSession({
 			cwd,
 			agent: { kind: "sub", id: "OrchPreserved", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" },
 		});
-		const flowExt = await loadExtension((pi) => registerFlow(pi, inProcessKernel), { cwd });
+		const judge = judgeSaying("1: C");
+		const flowExt = await loadExtension((pi) => registerFlow(pi, inProcessKernel, judge.ask), { cwd });
 		flowExt.runtime.getActiveTools = () => ["read", "eval", "flow", "task"];
 		const swarmExt = await loadExtension(swarm, { cwd });
-
-		const runBothHooks = async (code: string, language: "py" | "js" = "py") => {
-			const event = { type: "tool_call" as const, toolName: "eval", toolCallId: "e-both", input: { language, code } };
+		const runBothHooks = async (code: string) => {
+			const event = { type: "tool_call" as const, toolName: "eval", toolCallId: "e-both", input: { language: "py", code } };
 			const first = await flowExt.toolCall(event, orch.ctx);
-			if (first?.block) return first;
-			return swarmExt.toolCall(event, orch.ctx);
+			return first?.block ? first : swarmExt.toolCall(event, orch.ctx);
 		};
 
 		expect(await runBothHooks("xs = [i * i for i in range(50)]\nprint(sum(xs))")).toBeUndefined();
-
-		const agentRefusal = await runBothHooks('agent("do slice")');
-		expect(agentRefusal?.block).toBe(true);
-		expect(agentRefusal?.reason).toContain("`agent()` from the eval prelude");
-		expect(agentRefusal?.reason).toContain("help://flow/file");
-
+		const refusal = await runBothHooks('agent("do slice")');
+		expect(refusal?.reason).toContain("`agent()` from the eval prelude");
 		const badModel = await runBothHooks('completion("one shot", model="@task:low")');
-		expect(badModel?.block).toBe(true);
 		expect(badModel?.reason).toContain("swarm:orchestrator blocked `eval`");
-		expect(badModel?.reason).toContain("@task:low");
 
-		const legalModelFlood = "for i in range(100):\n    completion(f'item {i}', model='@task-low')";
-		const floodBlocked = await runBothHooks(legalModelFlood);
-		expect(floodBlocked?.block).toBe(true);
-		expect(floodBlocked?.reason).toContain("dry-run cost preflight guard");
-
-		const statusRes = await flowExt.tool("flow").execute("f-st", { op: "status" }, undefined, undefined, orch.ctx);
-		expect(statusRes.isError).not.toBe(true);
+		const status = await flowExt.tool("flow").execute("f-st", { op: "status" }, undefined, undefined, orch.ctx);
+		expect(status.isError).not.toBe(true);
 	});
 });

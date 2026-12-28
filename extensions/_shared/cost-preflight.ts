@@ -1,10 +1,10 @@
 import { z } from "@oh-my-pi/omptype/zod";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { getSupportedEfforts, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import type { AgentDefinition, AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { resolveConfiguredModelPatterns, resolveModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { getPluginSettings } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
 import { cfgTaskEnableEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { resolveTaskEffortLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import manifest from "../../package.json";
 import { availableAgents, bindAgent } from "./agent-bindings.ts";
 
@@ -128,6 +128,24 @@ const requireEffort = (level: string): Effort => {
 	return effort;
 };
 
+type TaskEffort = NonNullable<Extract<BillableCall, { readonly kind: "subagent" }>["effort"]>;
+
+function taskEffort(model: Model<Api> | undefined, requested: TaskEffort): Effort | undefined {
+	const depths = (model === undefined ? THINKING_EFFORTS : getSupportedEfforts(model)).filter((effort) => effort !== "persistent");
+	switch (requested) {
+		case "lo":
+			return depths[0];
+		case "med":
+			return depths[(depths.length - 1) >> 1];
+		case "hi":
+			return depths.at(-1);
+		default: {
+			const unreachable: never = requested;
+			return unreachable;
+		}
+	}
+}
+
 function selected(session: AgentSession, selector: string): ReturnType<typeof resolveModelOverride> {
 	return resolveModelOverride(resolveConfiguredModelPatterns(selector, session.settings), session.modelRegistry, session.settings);
 }
@@ -149,8 +167,7 @@ function subagentEffort(
 	const bound = agent && bindAgent(session, agent);
 	const chosen = call.model === null ? undefined : selected(session, call.model);
 	const model = chosen?.model ?? (bound?.kind === "resolved" ? bound.model : session.model);
-	const requested =
-		call.effort !== null && cfgTaskEnableEffort.get(session.settings) ? resolveTaskEffortLevel(model, call.effort) : undefined;
+	const requested = call.effort !== null && cfgTaskEnableEffort.get(session.settings) ? taskEffort(model, call.effort) : undefined;
 	return (
 		requested ??
 		(chosen?.explicitThinkingLevel ? effortOf(chosen.thinkingLevel) : undefined) ??
@@ -223,19 +240,19 @@ function refusal(
 	groups: readonly PreflightGroup[],
 	complexityOf: (index: number) => Complexity,
 	limit: PreflightLimit,
-	atLeast: boolean,
+	bound: "exact" | "lowest complexity" | "capped",
 ): PreflightVerdict {
 	const total = totalCost(groups, complexityOf);
-	const bound = atLeast ? "at least " : "";
+	const atLeast = bound === "exact" ? "" : "at least ";
 	const subject = surface === "eval" ? "This eval cell was not run" : "This flow was not started";
 	const score = (total / Math.max(1, limit.tokens)).toFixed(2);
 	return {
 		kind: "block",
 		reason: [
-			`${subject}: the dry-run cost preflight scored it ${bound}${score}, over the limit of 1 (${bound}${formatInt(total)} estimated tokens against ${formatInt(limit.tokens)} from \`${limit.source}\`).`,
+			`${subject}: the dry-run cost preflight scored it ${atLeast}${score}, over the limit of 1 (${atLeast}${formatInt(total)} estimated tokens against ${formatInt(limit.tokens)} from \`${limit.source}\`).`,
 			...groups.map((group, index) => {
 				const complexity = complexityOf(index);
-				return `- ${group.label} x ${atLeast ? ">=" : ""}${formatInt(group.count)}, effort ${group.effort}, complexity ${complexity}: ~${formatInt(groupCost(group, complexity))} tokens`;
+				return `- ${group.label} x ${bound === "capped" ? ">=" : ""}${formatInt(group.count)}, effort ${group.effort}, complexity ${complexity}: ~${formatInt(groupCost(group, complexity))} tokens`;
 			}),
 			`Model price is not part of the score. Make fewer calls at once: tighten the loop bounds, put several items into one call, or run a small batch and look at its results first. If the volume is intended, ask the user to raise \`${BUDGET_SETTING}\` in the ${PLUGIN} plugin settings.`,
 		].join("\n"),
@@ -250,10 +267,11 @@ export async function judgePreflight(
 	judge: ComplexityJudge,
 ): Promise<PreflightVerdict> {
 	const cheapest = (): Complexity => "C";
-	if (run.capped || totalCost(groups, cheapest) > limit.tokens) return refusal(surface, groups, cheapest, limit, true);
+	if (run.capped) return refusal(surface, groups, cheapest, limit, "capped");
+	if (totalCost(groups, cheapest) > limit.tokens) return refusal(surface, groups, cheapest, limit, "lowest complexity");
 	const allow: PreflightVerdict = { kind: "allow", unfinished: run.unfinished };
 	if (totalCost(groups, () => "A") <= limit.tokens) return allow;
 	const complexities = await judge(groups);
 	const complexityOf = (index: number): Complexity => complexities[index] ?? "A";
-	return totalCost(groups, complexityOf) > limit.tokens ? refusal(surface, groups, complexityOf, limit, false) : allow;
+	return totalCost(groups, complexityOf) > limit.tokens ? refusal(surface, groups, complexityOf, limit, "exact") : allow;
 }
