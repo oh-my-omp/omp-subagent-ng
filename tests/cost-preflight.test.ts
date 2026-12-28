@@ -443,10 +443,13 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		expect((await guard.run("py", "for n in store['n']:\n    completion(str(n))")).blocked).toContain("completion() x ");
 		expect((await guard.run("py", "for row in vectors:\n    completion(row['text'])")).blocked).toContain("completion() x 400");
 		expect((await guard.run("py", "for text in columns['text']:\n    completion(text)")).note).toContain("only part of columns");
+		expect((await guard.run("py", "list(map(completion, columns['text']))")).note).toContain("only part of columns");
+		expect((await guard.run("py", "list(map(tool.task, columns['text']))")).note).toContain("only part of columns");
 		expect((await guard.run("py", "completion(str(many[5000000]))")).note).toMatch(/IndexError.*only part of many/);
 		expect((await guard.run("py", "completion(str(max(many)))")).note).toContain("only part of many");
 		expect((await guard.run("py", "for item in items:\n    completion(item)")).note).toContain("items");
 		expect((await guard.run("py", "for item in boxed['items']:\n    completion(item)")).note).toContain("boxed");
+		expect((await guard.run("py", "list(map(completion, boxed['items']))")).note).toContain("boxed");
 		expect((await kernel("print(list(items), '__omp_probe' in globals())")).output).toContain("['0', '1', '2'] False");
 	}, 30_000);
 
@@ -481,6 +484,9 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		expect((await guard.run("js", "for (const row of rows) completion(row.id);")).blocked).toContain("completion() x 400");
 		expect((await guard.run("js", "for (const p of wide.map((row) => row.c.trim())) completion(p);")).blocked).toContain("completion() x ");
 		expect((await guard.run("js", "for (const text of columns.text) completion(text);")).note).toContain("only part of columns");
+		expect((await guard.run("js", "columns.text.map(completion);")).note).toContain("only part of columns");
+		expect((await guard.run("js", "const { task: start } = tool;\ncolumns.text.map(start);")).note).toContain("only part of columns");
+		expect((await guard.run("js", "for (const task of wide) task.a;")).note).toBeUndefined();
 		expect((await guard.run("js", "for (const q of binary.qs) completion(q);")).note).toContain("binary is not defined");
 		expect((await guard.run("js", "completion(String(wide.length));")).note).toContain("only part of wide");
 		expect((await guard.run("js", "for (const item of items) completion(item);")).note).toContain("items");

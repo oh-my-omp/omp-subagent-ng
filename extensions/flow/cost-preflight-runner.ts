@@ -41,7 +41,8 @@ const PY_MARKER = "__OMP_PREFLIGHT_JSON__";
 const CONTROLLED_EVAL_TOKEN =
 	/\b(?:completion|task|fork_task|subagent_swarm|flow|getattr|globals|eval|exec|Reflect)\b|(?:tool|functions|globalThis)\s*\[/;
 
-const CONTROLLED_CALL = /\b(?:completion|task|fork_task|subagent_swarm|flow)\s*\(|\b(?:tool|functions)\s*\[|\bgetattr\s*\(\s*tool\b/;
+const CONTROLLED_CALL =
+	/\bcompletion\b|\b(?:task|fork_task|subagent_swarm|flow)\s*\(|\b(?:tool|functions)\s*(?:\[|\.\s*(?:task|fork_task|subagent_swarm|flow)\b)|=\s*(?:tool|functions)\b(?!\s*\.)|\bgetattr\s*\(\s*tool\b/;
 
 const STANDALONE_LOAD = /^%load(?:[ \t]+([^\r\n]*))?$/;
 
