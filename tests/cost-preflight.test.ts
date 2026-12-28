@@ -476,11 +476,7 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 			"a global counter that ends the loop",
 			"done = 0\ndef ask():\n    global done\n    done += 1\n    completion('step')\nwhile done < 400:\n    ask()",
 		],
-		[
-			"py",
-			"a generator",
-			"def drafts():\n    for i in range(400):\n        d = completion(str(i))\n        yield d\nfor d in drafts(): print(d)",
-		],
+		["py", "a generator", "def rows():\n    completion('plan')\n    for i in range(400): yield i\nfor i in rows(): completion(str(i))"],
 		[
 			"py",
 			"a validation that triggers a retry",
@@ -495,6 +491,67 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 			"js",
 			"a check after the call that decides whether to retry",
 			"for (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    const r = await completion(String(i));\n    try {\n      JSON.parse(r);\n      break;\n    } catch {\n      console.log('again');\n    }\n  }\n}",
+		],
+		["py", "a generator consumed by print", "outs = (completion(str(i)).wait() for i in range(400))\nprint('\\n'.join(outs))"],
+		[
+			"js",
+			"a generator consumed by console.log",
+			"function* drafts() { for (let i = 0; i < 400; i++) yield completion(String(i)); }\nconst it = drafts();\nconsole.log([...it]);",
+		],
+		[
+			"py",
+			"a printed check that decides whether to retry",
+			"import json\nfor i in range(100):\n    for attempt in range(4):\n        try:\n            print(json.loads(completion(str(i)).wait())['title'])\n            break\n        except (ValueError, KeyError):\n            pass",
+		],
+		[
+			"js",
+			"a logged check that decides whether to retry",
+			"for (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    try {\n      const r = await completion(String(i));\n      console.log(JSON.parse(r).title);\n      break;\n    } catch {}\n  }\n}",
+		],
+		[
+			"py",
+			"a missing file that leads to a call",
+			"import os\nfor i in range(400):\n    try:\n        os.stat(f'out/{i}.txt')\n    except FileNotFoundError:\n        completion(str(i))",
+		],
+		[
+			"js",
+			"a missing file that leads to a call",
+			"for (let i = 0; i < 400; i++) {\n  try {\n    await Bun.file('out/' + i + '.txt').text();\n  } catch {\n    await completion(String(i));\n  }\n}",
+		],
+		[
+			"py",
+			"errors swallowed by suppress",
+			"import json, contextlib\nfor i in range(100):\n    for attempt in range(4):\n        with contextlib.suppress(ValueError):\n            r = completion(str(i)).wait()\n            json.loads(r)\n            break",
+		],
+		[
+			"py",
+			"errors returned by gather",
+			"import asyncio, json\nasync def ask(p):\n    r = completion(p).wait()\n    json.loads(r)\n    return r\ntodo = [str(i) for i in range(100)]\nfor attempt in range(4):\n    res = await asyncio.gather(*(ask(p) for p in todo), return_exceptions=True)\n    todo = [p for p, r in zip(todo, res) if isinstance(r, Exception)]",
+		],
+		[
+			"js",
+			"errors returned by allSettled",
+			"const ask = async (p) => {\n  const r = await completion(p);\n  JSON.parse(r);\n  return r;\n};\nlet todo = Array.from({ length: 100 }, (_, i) => String(i));\nfor (let a = 0; a < 4; a++) {\n  const res = await Promise.allSettled(todo.map(ask));\n  todo = todo.filter((_, i) => res[i].status === 'rejected');\n}",
+		],
+		[
+			"js",
+			"errors swallowed by the second argument of then()",
+			"const ask = async (p) => {\n  const r = await completion(p);\n  JSON.parse(r);\n  return r;\n};\nfor (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    const ok = await ask(String(i)).then(() => true, () => false);\n    if (ok) break;\n  }\n}",
+		],
+		[
+			"js",
+			"a validation inside a retried helper",
+			"const ask = async (p) => {\n  const r = await completion(p);\n  JSON.parse(r);\n  return r;\n};\nfor (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    try {\n      await ask(String(i));\n      break;\n    } catch {}\n  }\n}",
+		],
+		[
+			"js",
+			"errors swallowed by catch()",
+			"const ask = async (p) => {\n  const r = await completion(p);\n  JSON.parse(r);\n  return r;\n};\nfor (let i = 0; i < 100; i++) {\n  for (let a = 0; a < 4; a++) {\n    if (await ask(String(i)).catch(() => null)) break;\n  }\n}",
+		],
+		[
+			"py",
+			"a function returned by an awaited one",
+			"async def make():\n    return lambda p: completion(p)\nask = await make()\nfor i in range(400): ask(str(i))",
 		],
 		[
 			"py",
@@ -514,17 +571,17 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		[
 			"py",
 			"a list passed to a helper that also calls",
-			"rows = ['a']\ndef ask(found, x):\n    completion(x)\n    if len(found) < 400: found.append(x)\nfor r in rows: ask(rows, r)",
+			"done = []\ndef ask(found, x):\n    completion(x)\n    found.append('ok')\nwhile len(done) < 400: ask(done, 'next')",
 		],
 		[
 			"js",
 			"a field set through this",
-			"class Job {\n  async run() {\n    this.max = 400;\n    for (let i = 0; i < this.max; i++) await completion(String(i));\n  }\n}\nawait new Job().run();",
+			"class Job {\n  n = 0;\n  async step() {\n    await completion('next');\n    this.n += 1;\n  }\n}\nconst job = new Job();\nwhile (job.n < 400) await job.step();",
 		],
 		[
 			"js",
 			"a generator",
-			"async function* drafts() {\n  for (let i = 0; i < 400; i++) {\n    const d = await completion(String(i));\n    yield d;\n  }\n}\nfor await (const d of drafts()) console.log(d);",
+			"async function* rows() {\n  await completion('plan');\n  for (let i = 0; i < 400; i++) yield 'row';\n}\nfor await (const row of rows()) completion(row);",
 		],
 		[
 			"js",
@@ -578,7 +635,7 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		[
 			"py",
 			"a queue drained by a value that is only printed",
-			"import queue\nq = queue.Queue()\nfor i in range(3): q.put(i)\nwhile not q.empty():\n    job = q.get()\n    print('running', job)\n    completion('next')",
+			"import queue\nq = queue.Queue()\nfor i in range(3): q.put(i)\nwhile not q.empty():\n    job = q.get(False)\n    print('running', job)\n    completion('next')",
 		],
 		[
 			"py",
@@ -599,6 +656,14 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 		expect(await (await evalGuard(judgeSaying("1: C"))).run(language, code)).toEqual({ blocked: undefined, note: undefined });
 	});
 
+	test("an assert that limits the prompts stops the dry run as it stops the cell", async () => {
+		const guard = await evalGuard(judgeSaying("1: C"));
+		const cell = "prompts = [str(i) for i in range(400)]\nassert len(prompts) <= 20, 'too many prompts'\nfor p in prompts: completion(p)";
+		const { blocked, note } = await guard.run("py", cell);
+		expect(blocked).toBeUndefined();
+		expect(note).toContain("too many prompts");
+	});
+
 	test("statements that change where Python finds modules and files are part of the check", async () => {
 		const cwd = workspace();
 		mkdirSync(join(cwd, "lib"));
@@ -613,9 +678,13 @@ describe("eval cost preflight: a dry run that cannot finish lets the cell run an
 	});
 
 	test("imports that only annotations use stay, since Python before 3.14 evaluates them", () => {
-		const cell = "from typing import Any, List\njobs: List[str] = ['a']\ndef ask(p: Any):\n    return completion(p)\nfor j in jobs: ask(j)";
+		const cell =
+			"from typing import List\nfrom pathlib import Path\njobs: List[str] = ['a']\ndef ask(p: Path):\n    return completion(p)\nfor j in jobs: ask(j)";
+
 		const sliced = Bun.spawnSync(["python3", "-c", `${PY_SLICER}\nprint(ast.unparse(_slice_cell(ast.parse(${JSON.stringify(cell)}))))`]);
-		expect(sliced.stdout.toString()).toContain("from typing import Any, List");
+
+		expect(sliced.stdout.toString()).toContain("from typing import List");
+		expect(sliced.stdout.toString()).toContain("from pathlib import Path");
 	});
 
 	test("a generator of an earlier Python cell is left for the cell itself, a list is counted", async () => {

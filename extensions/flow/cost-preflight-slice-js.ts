@@ -17,11 +17,9 @@ type Fact = {
 	readonly binds: Names;
 	readonly touched: Names;
 	readonly tainting: Names;
-	readonly awaited: Names;
 	readonly functions: FunctionBody[];
 	calls: boolean;
 	lazy: boolean;
-	passes: boolean;
 	ambient: boolean;
 	exits: "jump" | "leave" | undefined;
 	changesArguments: boolean;
@@ -66,8 +64,7 @@ const PURE = new Set([
 	...["fetch", "process", "require", "structuredClone", "undefined"],
 	...["budget", "display", "env", "judge", "judgeBatch", "log", "output", "phase", "print", "read", "sh", "wait", "write"],
 ]);
-const EFFECTS = new Set(["display", "fetch", "log", "phase", "print", "sh", "write"]);
-const EFFECT_OBJECTS = new Set(["Bun", "console", "fs"]);
+const CATCHERS = new Set(["allSettled", "any", "catch"]);
 const OBJECT_WRITERS = new Set(["assign", "defineProperties", "defineProperty", "setPrototypeOf"]);
 const ITERATORS = new Set(["every", "filter", "find", "findIndex", "findLast", "flatMap", "forEach", "map", "reduce", "some", "toSorted"]);
 const READERS = new Set([
@@ -88,20 +85,7 @@ const READERS = new Set([
 		"matchAll",
 		"padEnd",
 	],
-	...[
-		"padStart",
-		"repeat",
-		"replace",
-		"replaceAll",
-		"slice",
-		"split",
-		"startsWith",
-		"substring",
-		"test",
-		"toFixed",
-		"toLowerCase",
-		"toString",
-	],
+	...["padStart", "repeat", "replace", "replaceAll", "slice", "split", "startsWith", "substring", "toFixed", "toLowerCase", "toString"],
 	...["toUpperCase", "trim", "trimEnd", "trimStart", "values"],
 ]);
 const SKIPPED_KEYS = new Set([
@@ -191,11 +175,9 @@ const newFact = (): Fact => ({
 	binds: new Set(),
 	touched: new Set(),
 	tainting: new Set(),
-	awaited: new Set(),
 	functions: [],
 	calls: false,
 	lazy: false,
-	passes: false,
 	ambient: false,
 	exits: undefined,
 	changesArguments: false,
@@ -227,8 +209,6 @@ function rootOf(node: Node): Node {
 	return "object" in node && isNode(node.object) ? rootOf(node.object) : node;
 }
 
-const scopeNumber = (name: string): number => Number(name.split("@")[1] ?? 0);
-
 class Slicer {
 	readonly #scopes: ReadonlyMap<string, string>[] = [];
 	readonly #parent = new Map<string, string>();
@@ -240,8 +220,7 @@ class Slicer {
 	readonly #forced: Names = new Set(["this"]);
 	readonly #started = new Map<Node, boolean>();
 	#hot: Names = new Set();
-	#used: Names = new Set();
-	#risky: ReadonlySet<Node> = new Set();
+	#catches = false;
 	readonly #bound: ReadonlySet<string>;
 	#nextScope = 0;
 
@@ -325,18 +304,6 @@ class Slicer {
 			case "YieldExpression":
 				fact.ambient = true;
 				return this.#value(node.argument, fact);
-			case "AwaitExpression": {
-				const inner = newFact();
-				const out = this.#value(node.argument, inner);
-				for (const key of ["loads", "binds", "touched", "tainting"] as const) add(fact[key], inner[key]);
-				fact.functions.push(...inner.functions);
-				fact.calls ||= inner.calls;
-				fact.ambient ||= inner.ambient;
-				fact.changesArguments ||= inner.changesArguments;
-				fact.passes ||= inner.lazy || inner.passes || inner.functions.length > 0;
-				add(fact.awaited, inner.values);
-				return out;
-			}
 			case "MemberExpression":
 			case "OptionalMemberExpression":
 				if (node.computed) this.#value(node.property, fact);
@@ -396,7 +363,7 @@ class Slicer {
 		add(fact.loads, inner.loads);
 		add(fact.values, inner.loads);
 		const all = new Set(seen.flatMap((part) => [...part.loads, ...part.binds]));
-		fact.changesArguments ||= seen.some((part) => [...part.touched].some((name) => scopeNumber(name) >= scopeNumber(id)));
+		fact.changesArguments ||= seen.some((part) => [...part.touched].some((name) => name.endsWith(id)));
 		return new Set([...all].filter((name) => !name.endsWith(id) && (name !== "this" || node.type === "ArrowFunctionExpression")));
 	}
 
@@ -588,12 +555,11 @@ class Slicer {
 		if (known !== undefined) return known;
 		const fact = this.#fact(node);
 		const starts =
-			!this.#idle(node) &&
-			(fact.calls ||
-				meets(fact.loads, this.#tainted) ||
-				[...fact.loads].some((name) => this.#hot.has(this.#find(name))) ||
-				fact.functions.some(({ body }) => body.some((part) => this.#starts(part))) ||
-				kidsOf(node).some((part) => this.#starts(part)));
+			fact.calls ||
+			meets(fact.loads, this.#tainted) ||
+			[...fact.loads].some((name) => this.#hot.has(this.#find(name))) ||
+			fact.functions.some(({ body }) => body.some((part) => this.#starts(part))) ||
+			kidsOf(node).some((part) => this.#starts(part));
 		this.#started.set(node, starts);
 		return starts;
 	}
@@ -610,61 +576,11 @@ class Slicer {
 			for (const node of nodes) {
 				const fact = this.#fact(node);
 				const inline = fact.functions.some((inner) => inner.body.some((part) => this.#starts(part)));
-				const holds = fact.lazy || meets(fact.values, this.#tainted) || inline;
-				if (holds) add(this.#tainted, fact.binds);
-				if (holds || fact.passes || meets(fact.awaited, this.#tainted)) add(this.#spread, fact.tainting);
+				if (!fact.lazy && !meets(fact.values, this.#tainted) && !inline) continue;
+				add(this.#tainted, fact.binds);
+				add(this.#spread, fact.tainting);
 			}
 		}
-	}
-
-	#retried(node: Statement): Statement[] {
-		return node.type === "TryStatement" && node.handler ? node.block.body : [];
-	}
-
-	#raising(nodes: readonly Statement[]): ReadonlySet<Node> {
-		const names: Names = new Set();
-		const collect = (body: readonly Statement[]): void => {
-			for (const node of this.#everywhere(body)) add(names, this.#fact(node).loads);
-		};
-		for (const node of nodes) if (this.#starts(node)) collect(this.#retried(node));
-		const found = new Set<Node>();
-		for (let size = -1; size !== found.size; ) {
-			size = found.size;
-			const groups = new Set([...names].map((name) => this.#find(name)));
-			for (const node of nodes) {
-				const { binds, functions } = this.#fact(node);
-				if (found.has(node) || functions.length === 0) continue;
-				const called = node.type === "ClassDeclaration" ? [...binds].some((name) => groups.has(this.#find(name))) : meets(binds, names);
-				if (!called) continue;
-				found.add(node);
-				collect([node]);
-			}
-		}
-		return found;
-	}
-
-	#effect(node: Node): boolean {
-		if (node.type === "AwaitExpression") return this.#effect(node.argument);
-		const callee =
-			node.type === "CallExpression" || node.type === "OptionalCallExpression"
-				? node.callee
-				: node.type === "TaggedTemplateExpression"
-					? node.tag
-					: undefined;
-		if (callee === undefined || this.#seed(callee)) return false;
-		if (callee.type === "Identifier") return this.#isGiven(callee) && EFFECTS.has(callee.name);
-		if (propertyOf(callee) === undefined || !("object" in callee) || !isNode(callee.object)) return false;
-		const base = callee.object;
-		if (base.type === "Identifier") return this.#bridge(base) || (this.#isGiven(base) && EFFECT_OBJECTS.has(base.name));
-		return this.#effect(base);
-	}
-
-	#idle(node: Statement): boolean {
-		const fact = this.#fact(node);
-		if (fact.calls || fact.ambient || fact.touched.size > 0 || fact.functions.length > 0) return false;
-		if (node.type === "ExpressionStatement") return fact.binds.size === 0 && this.#effect(node.expression);
-		if (node.type !== "VariableDeclaration" || meets(fact.binds, this.#used)) return false;
-		return node.declarations.every((part) => part.id.type === "Identifier" && part.init && this.#effect(part.init));
 	}
 
 	#keep(node: Statement): void {
@@ -673,7 +589,7 @@ class Slicer {
 	}
 
 	#keepWhole(body: readonly Statement[]): void {
-		for (const node of this.#everywhere(body)) if (!this.#idle(node)) this.#keep(node);
+		for (const node of this.#everywhere(body)) this.#keep(node);
 	}
 
 	#leaves(node: Statement, looping = false): boolean {
@@ -685,7 +601,6 @@ class Slicer {
 
 	#wanted(node: Statement, groups: Names): boolean {
 		for (const part of insideOf([node])) {
-			if (this.#idle(part)) continue;
 			const { ambient, binds, touched } = this.#fact(part);
 			if (ambient || meets(binds, this.#need) || [...touched].some((name) => groups.has(this.#find(name)))) return true;
 		}
@@ -694,13 +609,13 @@ class Slicer {
 
 	#choose(body: readonly Statement[], groups: Names): void {
 		for (const node of body.toReversed()) {
-			if (this.#idle(node) || (!this.#kept.has(node) && !this.#wanted(node, groups))) continue;
+			if (!this.#kept.has(node) && !this.#wanted(node, groups)) continue;
 			this.#keep(node);
 			for (const inner of this.#fact(node).functions) {
-				if (!this.#risky.has(node) && inner.body.some((part) => this.#starts(part))) this.#choose(inner.body, groups);
+				if (!this.#catches && inner.body.some((part) => this.#starts(part))) this.#choose(inner.body, groups);
 				else this.#keepWhole(inner.body);
 			}
-			this.#keepWhole(this.#retried(node));
+			if (node.type === "TryStatement" && node.handler) this.#keepWhole(node.block.body);
 			this.#choose(kidsOf(node), groups);
 		}
 	}
@@ -715,9 +630,8 @@ class Slicer {
 	run(program: readonly Statement[]): Statement[] {
 		this.#study(program);
 		const nodes = this.#everywhere(program);
-		this.#used = new Set(nodes.flatMap((node) => [...this.#fact(node).loads]));
 		this.#taint(nodes);
-		this.#risky = this.#raising(nodes);
+		this.#catches = nodes.some((node) => node.type === "TryStatement" && node.handler);
 		const last = program.findLastIndex((node) => this.#starts(node));
 		const awaits = (node: Statement): boolean => this.#tainted.size > 0 && awaitsOutsideFunctions(node);
 		const used = program.filter((node, at) => at <= last || node.type === "FunctionDeclaration" || awaits(node));
@@ -789,7 +703,8 @@ const parseCell = (code: string) =>
 function isOpaque(root: Node): boolean {
 	for (const node of nodesIn(root)) {
 		if (node.type === "Identifier" && OPAQUE.has(node.name)) return true;
-		if (node.type === "WithStatement" || node.type === "StaticBlock") return true;
+		if (node.type === "WithStatement" || node.type === "StaticBlock" || CATCHERS.has(propertyOf(node) ?? "")) return true;
+		if (node.type === "CallExpression" && propertyOf(node.callee) === "then" && node.arguments.length > 1) return true;
 		const uses = childrenOf(node).some((child) => child.type === "Identifier" && child.name === "globalThis");
 		if (uses && globalName(node) === undefined) return true;
 	}
