@@ -84,6 +84,9 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 		get instanceKey() {
 			return take("instanceKey");
 		},
+		get inheritableContext() {
+			return take("inheritableContext");
+		},
 		get agent() {
 			return take("agent");
 		},
@@ -183,7 +186,7 @@ export function stubSessionHandle<Key extends keyof AgentSessionHandle>(members:
 type SessionOptions = Partial<
 	Pick<
 		ConstructorParameters<typeof AgentSession>[0],
-		"additionalExtensionPaths" | "agentId" | "asyncJobManager" | "sessionManager" | "settings"
+		"additionalExtensionPaths" | "agentId" | "asyncJobManager" | "sessionManager" | "settings" | "toolRegistry"
 	>
 >;
 
@@ -209,6 +212,7 @@ export function hostSessions(): HostSessions {
 				agentId: options.agentId,
 				asyncJobManager: options.asyncJobManager,
 				additionalExtensionPaths: options.additionalExtensionPaths,
+				toolRegistry: options.toolRegistry,
 			});
 			sessions.push(session);
 			return session;

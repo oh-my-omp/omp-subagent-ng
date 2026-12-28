@@ -13,13 +13,17 @@ import type {
 import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, type AsyncJob } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
 import { type AgentRow, type AgentStatus, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
+import { type CostedCall, type Grader, sampleOf } from "../_shared/call-cost.ts";
+import { createGrader } from "../_shared/call-grader.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
+import { type SessionCosts, sessionCosts } from "../_shared/session-costs.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import { runPrepare, writePrepare } from "../_shared/workspace.ts";
-import { dispatchCall, type Prepared, spawnKey } from "./dispatch.ts";
+import { assignmentOf, dispatchCall, type Prepared, resolveFlowModel, spawnKey } from "./dispatch.ts";
 import { DESCRIPTION, flowTopics, registerFlowTopics } from "./docs.ts";
-import { drive } from "./drive.ts";
+import { type AgentCall, drive } from "./drive.ts";
 import { registerEvalGuard, scriptPath } from "./eval-guard.ts";
 import { Journal, jsonSchema, latestRun, newRun, type Row } from "./journal.ts";
 import { jsKernelOf, type KernelPorts } from "./js-kernel.ts";
@@ -56,6 +60,7 @@ type KernelOf = (parent: AgentSession) => KernelPorts | undefined;
 type Runtime = {
 	readonly pi: ExtensionAPI;
 	readonly kernelOf: KernelOf;
+	readonly grader: (ctx: ExtensionContext) => Grader;
 	readonly runs: Map<string, Run>;
 	readonly spawns: Map<string, Prepared>;
 };
@@ -89,13 +94,26 @@ function settleCut(run: Run): void {
 	}
 }
 
-function launch(rt: Runtime, parent: AgentSession, artifactsDir: string, run: Run, restoring: boolean): void {
+async function costedCall(costs: SessionCosts, parent: AgentSession, call: AgentCall): Promise<CostedCall> {
+	const agents = await costs.agents();
+	const resolved = resolveFlowModel(call.model, call.role, parent.settings, (name) => agents.get(name));
+	const model = resolved.kind === "ok" ? resolved.model : undefined;
+	return {
+		label: `agent(${JSON.stringify(call.role)})`,
+		effort: await costs.subagentEffort({ agent: call.role, model, effort: undefined }),
+		inputChars: assignmentOf(call).length,
+		sample: sampleOf(`${call.task}\n${JSON.stringify(call.inputs)}`),
+	};
+}
+
+function launch(rt: Runtime, ctx: ExtensionContext, parent: AgentSession, artifactsDir: string, run: Run, restoring: boolean): void {
 	const manager = parent.asyncJobManager;
 	if (!manager) throw new Error("a flow runs as a background job, and this session has no background jobs");
 	const kernel = rt.kernelOf(parent);
 	if (!kernel) throw new Error("a flow runs its code in the JavaScript kernel of the `eval` tool, and this session has no `eval` tool");
 	const { journal } = run;
 	const host = { pi: rt.pi, parent, artifactsDir, journal, spawns: rt.spawns, restoring };
+	const costs = sessionCosts(parent, ctx, "flow", rt.grader);
 	const finished = Promise.withResolvers<void>();
 	const stop = new AbortController();
 	let reason = "the flow's job was cancelled";
@@ -114,7 +132,11 @@ function launch(rt: Runtime, parent: AgentSession, artifactsDir: string, run: Ru
 			try {
 				await drive(
 					journal,
-					{ ...kernel, dispatch: (row, cutSession, childSignal) => dispatchCall(host, row, cutSession, childSignal) },
+					{
+						...kernel,
+						admit: async (calls) => costs.admit(await Promise.all(calls.map((call) => costedCall(costs, parent, call)))),
+						dispatch: (row, cutSession, childSignal) => dispatchCall(host, row, cutSession, childSignal),
+					},
 					AbortSignal.any([signal, stop.signal]),
 				);
 			} catch (error) {
@@ -209,7 +231,7 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 			checkFlow(source, goal);
 			const started: Run = { journal: Journal.begin(newRun(artifactsDir), source, goal), active: undefined };
 			rt.runs.set(artifactsDir, started);
-			launch(rt, parent, artifactsDir, started, false);
+			launch(rt, ctx, parent, artifactsDir, started, false);
 			return reply(`${STARTED}\nfiles: ${started.journal.dir}`, started);
 		}
 		case "continue": {
@@ -224,7 +246,7 @@ async function perform(rt: Runtime, params: Params, ctx: ExtensionContext): Prom
 				run.journal.replaceSource(source);
 			}
 			run.journal.add({ kind: "continued" });
-			launch(rt, parent, artifactsDir, run, false);
+			launch(rt, ctx, parent, artifactsDir, run, false);
 			return reply(STARTED, run);
 		}
 		case "stop": {
@@ -273,7 +295,7 @@ async function reopened(rt: Runtime, ctx: ExtensionContext): Promise<void> {
 	if (cut && process.argv.includes("--restore")) {
 		const parent = callerSession(ctx);
 		if (!parent) throw new Error("could not resolve the session whose flow goes on");
-		launch(rt, parent, artifactsDir, run, true);
+		launch(rt, ctx, parent, artifactsDir, run, true);
 		return;
 	}
 	settleCut(run);
@@ -319,7 +341,7 @@ async function prepareWorkspace(pi: ExtensionAPI, ctx: ExtensionContext): Promis
 }
 
 export function registerFlow(pi: ExtensionAPI, kernelOf: KernelOf): void {
-	const rt: Runtime = { pi, kernelOf, runs: new Map(), spawns: new Map() };
+	const rt: Runtime = { pi, kernelOf, grader: createGrader(extensionLogger(pi)), runs: new Map(), spawns: new Map() };
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			await reopened(rt, ctx);

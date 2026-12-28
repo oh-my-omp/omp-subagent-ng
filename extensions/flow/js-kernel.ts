@@ -1,23 +1,17 @@
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { invokeJsTool } from "@oh-my-pi/pi-coding-agent/eval/js/context-manager";
 import jsBackend, { resolveJsKernelIdentity } from "@oh-my-pi/pi-coding-agent/eval/js/index";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { evalToolSession } from "../_shared/caller-session.ts";
 import type { Ports } from "./drive.ts";
 import { passOf } from "./journal.ts";
 import { loadCode, PASS_TOOL } from "./kernel.ts";
 import { compileFlow } from "./types.ts";
 
-type EvalTool = { readonly session: ToolSession };
-
-const isEvalTool = (tool: object): tool is EvalTool =>
-	"session" in tool && typeof tool.session === "object" && tool.session !== null && "settings" in tool.session;
-
 export type KernelPorts = Pick<Ports, "load" | "pass">;
 
 export function jsKernelOf(parent: AgentSession): KernelPorts | undefined {
-	const tool = parent.getToolByName("eval");
-	if (tool === undefined || !isEvalTool(tool)) return undefined;
-	const { session } = tool;
+	const session = evalToolSession(parent);
+	if (session === undefined) return undefined;
 	return {
 		load: async (source, signal) => {
 			const compiled = compileFlow(source);

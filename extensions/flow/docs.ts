@@ -161,6 +161,10 @@ This holds for commands too: a finished \`sh\` does not run again, even when the
 
 After the flow threw because a command failed, \`continue\` runs that command again. After it threw for any other reason, such as \`throw new Error(done.error)\`, every failed call runs again, agents and commands. Failures of a flow that returned stay as they are. When running a call again would fail the same way, edit the file first.
 
+## The cost limit
+
+Before each round of \`agent()\` calls starts, the flow estimates what the calls of this run add up to: their input, plus an amount that grows with the complexity of the assignment and the reasoning effort. When a round would take the run over the limit (setting \`preflight.budget\`), none of its calls start: calls already running finish and keep their results, and the flow throws, saying how many calls it let through and what the refused ones would cost. Edit the file so that it makes fewer calls, then \`continue\`; a \`continue\` counts from zero, and finished calls are not counted again. \`sh\` is not counted.
+
 ## After OMP ended
 
 A flow survives the end of OMP and of the JavaScript kernel. When the kernel ends, the flow loads its file again and goes on. When OMP ends:

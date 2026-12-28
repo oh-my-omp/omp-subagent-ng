@@ -39,7 +39,7 @@ function dispatcher() {
 		waiting.push({ label, found: resolve });
 		return promise;
 	};
-	return { dispatch, call, labels: () => started.map(({ row }) => labelOf(row)) };
+	return { dispatch, call, started, labels: () => started.map(({ row }) => labelOf(row)) };
 }
 
 function kernelOf(write: (library: FlowLibrary) => FlowFunction): Pick<Ports, "load" | "pass"> {
@@ -53,12 +53,14 @@ function kernelOf(write: (library: FlowLibrary) => FlowFunction): Pick<Ports, "l
 
 const untilAborted = new AbortController().signal;
 
+const admit: Ports["admit"] = async () => undefined;
+
 describe("drive", () => {
 	test("each call is dispatched once, and its result leads to the next call while others run", async () => {
 		const journal = newJournal();
 		const calls = dispatcher();
 		const kernel = kernelOf((library) => () => ["a", "b"].map((name) => library.sh(`check ${library.sh(`build ${name}`)}`)));
-		const driven = drive(journal, { ...kernel, dispatch: calls.dispatch }, untilAborted);
+		const driven = drive(journal, { ...kernel, admit, dispatch: calls.dispatch }, untilAborted);
 		(await calls.call("build a")).finish(value("A"));
 		(await calls.call("check A")).finish(value("A passed"));
 		(await calls.call("build b")).finish(value("B"));
@@ -75,7 +77,7 @@ describe("drive", () => {
 			const wanted = ["a", "b", ...(results.a ? ["c"] : [])].map((key) => ({ key, call: sh(key) }));
 			return { kind: "passed", pass: results.c && results.b ? { kind: "done", value: null } : { kind: "waiting", wanted } };
 		};
-		const driven = drive(journal, { load: async () => undefined, pass, dispatch: calls.dispatch }, untilAborted);
+		const driven = drive(journal, { load: async () => undefined, pass, admit, dispatch: calls.dispatch }, untilAborted);
 		(await calls.call("a")).finish(value("A"));
 		(await calls.call("c")).finish(value("C"));
 		(await calls.call("b")).finish(value("B"));
@@ -96,6 +98,7 @@ describe("drive", () => {
 				return undefined;
 			},
 			pass: async (...args) => (alive ? kernel.pass(...args) : { kind: "lost" }),
+			admit,
 			dispatch: calls.dispatch,
 		};
 		const driven = drive(journal, ports, untilAborted);
@@ -119,6 +122,7 @@ describe("drive", () => {
 				return undefined;
 			},
 			pass: async () => ({ kind: "lost" }),
+			admit,
 			dispatch: dispatcher().dispatch,
 		};
 		await drive(journal, ports, untilAborted);
@@ -131,7 +135,7 @@ describe("drive", () => {
 		const calls = dispatcher();
 		const stop = new AbortController();
 		const kernel = kernelOf((library) => () => ["a", "b"].map((name) => library.sh(`${library.sh(name)} next`)));
-		const driven = drive(journal, { ...kernel, dispatch: calls.dispatch }, stop.signal);
+		const driven = drive(journal, { ...kernel, admit, dispatch: calls.dispatch }, stop.signal);
 		(await calls.call("a")).finish(value("A"));
 		const cut = [await calls.call("A next"), await calls.call("b")];
 		expect(cut.map(({ signal }) => signal.aborted)).toEqual([false, false]);
@@ -157,7 +161,7 @@ describe("drive", () => {
 				return library.sh(`after: ${error instanceof Error ? error.message : "no message"}`);
 			}
 		});
-		const driven = drive(journal, { ...kernel, dispatch: calls.dispatch }, untilAborted);
+		const driven = drive(journal, { ...kernel, admit, dispatch: calls.dispatch }, untilAborted);
 		(await calls.call("a")).finish(undefined);
 		(await calls.call("after: the call was cancelled")).finish(value("went on"));
 		await driven;
@@ -171,7 +175,7 @@ describe("drive", () => {
 			const build = library.agent("worker", "Build it.");
 			return () => build();
 		});
-		const driven = drive(journal, { ...kernel, dispatch: calls.dispatch }, untilAborted);
+		const driven = drive(journal, { ...kernel, admit, dispatch: calls.dispatch }, untilAborted);
 		(await calls.call("worker")).finish(undefined);
 		await driven;
 		expect([...journal.state.rows.values()].map((row) => row.known)).toEqual([{ kind: "error", error: "the call was cancelled" }]);
@@ -187,7 +191,7 @@ describe("drive", () => {
 		};
 		const before = dispatcher();
 		const stop = new AbortController();
-		const cut = drive(journal, { ...kernelOf(write), dispatch: before.dispatch }, stop.signal);
+		const cut = drive(journal, { ...kernelOf(write), admit, dispatch: before.dispatch }, stop.signal);
 		(await before.call("a")).finish(value("A"));
 		const worker = await before.call("worker");
 		expect(worker.cutSession).toBeUndefined();
@@ -198,12 +202,55 @@ describe("drive", () => {
 
 		const reopened = Journal.open(journal.dir);
 		const after = dispatcher();
-		const driven = drive(reopened, { ...kernelOf(write), dispatch: after.dispatch }, untilAborted);
+		const driven = drive(reopened, { ...kernelOf(write), admit, dispatch: after.dispatch }, untilAborted);
 		const again = await after.call("worker");
 		expect(again.cutSession).toBe("Flow2_worker");
 		again.finish(value("B"));
 		await driven;
 		expect(after.labels()).toEqual(["worker"]);
 		expect(reopened.state.phase).toEqual({ kind: "done", value: "A B" });
+	});
+
+	test("a refused round starts none of its calls, keeps the running ones' results, and continuing asks only about new calls", async () => {
+		const journal = newJournal();
+		const write = (library: FlowLibrary): FlowFunction => {
+			const plan = library.agent("planner", "Plan it.");
+			const survey = library.agent("scout", "Survey it.");
+			const build = library.agent("worker", "Build the slice.");
+			return () => ["plan", "survey"].map((step) => (step === "survey" ? survey() : [plan()].flat().map((slice) => build(slice))));
+		};
+		const asked: string[][] = [];
+		const admitting =
+			(limit: number): Ports["admit"] =>
+			async (round) => {
+				asked.push(round.map(({ role, inputs }) => [role, ...inputs].join(" ")));
+				return round.length > limit ? "over the limit" : undefined;
+			};
+		const before = dispatcher();
+		const refused = drive(journal, { ...kernelOf(write), admit: admitting(2), dispatch: before.dispatch }, untilAborted);
+		(await before.call("planner")).finish(value(["a", "b", "c"]));
+		const survey = await before.call("scout");
+		await Bun.sleep(5);
+		expect(journal.state.phase.kind).toBe("running");
+		expect(survey.signal.aborted).toBe(false);
+		survey.finish(value("surveyed"));
+		await refused;
+		expect(journal.state.phase).toEqual({ kind: "threw", error: "over the limit", keys: [] });
+		expect(before.labels()).toEqual(["planner", "scout"]);
+
+		journal.add({ kind: "continued" });
+		const after = dispatcher();
+		const again = drive(journal, { ...kernelOf(write), admit: admitting(3), dispatch: after.dispatch }, untilAborted);
+		await after.call("worker");
+		await Bun.sleep(5);
+		expect(after.labels()).toEqual(["worker", "worker", "worker"]);
+		expect(asked).toEqual([
+			["planner", "scout"],
+			["worker a", "worker b", "worker c"],
+			["worker a", "worker b", "worker c"],
+		]);
+		for (const call of after.started) call.finish(value("built"));
+		await again;
+		expect(journal.state.phase).toEqual({ kind: "done", value: [["built", "built", "built"], "surveyed"] });
 	});
 });
