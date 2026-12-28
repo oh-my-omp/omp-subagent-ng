@@ -231,6 +231,7 @@ function progressSession(
 		applyAgentModelChange: unexpected,
 		setWorkPoolYieldItems: unexpected,
 		dispose: unexpected,
+		inheritableContext: unexpected,
 		reloadContext: unexpected,
 		renderTranscript: unexpected,
 		activeToolExecutionUpdates: () => [],

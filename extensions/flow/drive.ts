@@ -1,14 +1,17 @@
 import { type Journal, type Row, resultsOf } from "./journal.ts";
-import type { Json, Known, Pass } from "./kernel.ts";
+import type { Call, Json, Known, Pass } from "./kernel.ts";
 
 export type Reply =
 	| { readonly kind: "passed"; readonly pass: Pass }
 	| { readonly kind: "lost" }
 	| { readonly kind: "broken"; readonly error: string };
 
+export type AgentCall = Extract<Call, { readonly kind: "agent" }>;
+
 export type Ports = {
 	readonly load: (source: string, signal: AbortSignal) => Promise<string | undefined>;
 	readonly pass: (goal: Json, results: Readonly<Record<string, Known>>, signal: AbortSignal) => Promise<Reply>;
+	readonly admit: (calls: readonly AgentCall[]) => Promise<string | undefined>;
 	readonly dispatch: (row: Row, cutSession: string | undefined, signal: AbortSignal) => Promise<Known | undefined>;
 };
 
@@ -62,15 +65,24 @@ export async function drive(journal: Journal, ports: Ports, signal: AbortSignal)
 					return journal.add({ kind: "done", value: pass.value });
 				case "threw":
 					return journal.add({ kind: "threw", error: pass.error, keys: pass.keys });
-				case "waiting":
-					for (const { key, call } of pass.wanted) {
-						const before = journal.state.rows.get(key);
-						if (active.has(key) || before?.known !== undefined) continue;
+				case "waiting": {
+					const round = pass.wanted.filter(({ key }) => !active.has(key) && journal.state.rows.get(key)?.known === undefined);
+					const agents = round.flatMap(({ call }) => (call.kind === "agent" ? [call] : []));
+					const refusal = agents.length === 0 ? undefined : await Promise.race([ports.admit(agents), stopped.promise]);
+					if (signal.aborted) return;
+					if (refusal !== undefined) {
+						await Promise.all(active.values());
+						if (signal.aborted) return;
+						return journal.add({ kind: "threw", error: refusal, keys: [] });
+					}
+					for (const { key, call } of round) {
+						const cutSession = journal.state.rows.get(key)?.session;
 						const row: Row = { n: journal.state.calls + 1, key, call, session: undefined, known: undefined };
 						journal.add({ kind: "called", n: row.n, key, call });
-						active.set(key, run(row, before?.session));
+						active.set(key, run(row, cutSession));
 					}
 					break;
+				}
 				default: {
 					const unreachable: never = pass;
 					return unreachable;

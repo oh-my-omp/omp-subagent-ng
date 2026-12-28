@@ -87,6 +87,19 @@ export async function resolveSourceAgent(
 	};
 }
 
+export async function sourceEffort(from: string | undefined, parent: AgentSession): Promise<Pick<AgentSession, "model" | "thinkingLevel">> {
+	const requested = from?.trim();
+	if (!requested || requested.toLowerCase() === "self") return parent;
+	const parentFile = parent.sessionManager.getSessionFile();
+	if (parentFile) await ensurePersistedRoster(AgentRegistry.global(), parentFile);
+	const ref = lookupAgentRef(requested);
+	if (ref?.session) return ref.session;
+	const kept = ref?.sessionFile ? await parkedRequest(ref.sessionFile) : undefined;
+	if (!kept) return parent;
+	const { provider, id } = kept.request.model;
+	return { model: parent.modelRegistry.find(provider, id), thinkingLevel: kept.thinkingLevel };
+}
+
 export async function resolveSource(
 	from: string | undefined,
 	parent: AgentSession,

@@ -32,7 +32,8 @@
 			"./extensions/subagent-usage/index.ts",
 			"./extensions/role-guard/index.ts",
 			"./extensions/delegation-guard/index.ts",
-			"./extensions/orchestrator-kb/index.ts"
+			"./extensions/orchestrator-kb/index.ts",
+			"./extensions/cost-guard/index.ts"
 		],
 		"settings": {
 			"delegation": {
@@ -43,6 +44,12 @@
 				],
 				"default": "swarm",
 				"description": "How the main agent delegates. swarm (default): it holds only subagent_swarm, which hands the work to one orchestrator subagent; task, fork_task and flow are active in that orchestrator. direct: it holds task, fork_task and flow itself. swarm needs task.maxRecursionDepth of 2 or more, or -1."
+			},
+			"preflight.budget": {
+				"type": "number",
+				"min": 1,
+				"default": 1000000,
+				"description": "How many estimated tokens the subagent and completion() calls of one eval cell, or the agent() calls of one flow run, may add up to. A call that would go over is refused before it starts. An estimate counts the input plus 100, 50 or 10 times (by judged complexity) a fixed amount for the reasoning effort; model prices play no part."
 			},
 			"subagent-usage.enabled": {
 				"type": "boolean",
