@@ -31,7 +31,9 @@ import { compileFlow } from "./types.ts";
 const DRY_RUN_TIMEOUT_MS = 2_500;
 const PYTHON_REPORT_GRACE_MS = 1_000;
 const NESTED_FLOWS_TIMEOUT_MS = 5_000;
-const MAX_SNAPSHOT_ITEMS = 200_000;
+const MAX_SNAPSHOT_ROWS = 200_000;
+const SNAPSHOT_COPY_MS = 1_000;
+const SNAPSHOT_TIMEOUT_MS = 3_000;
 const MAX_MISSING_GLOBAL_RETRIES = 3;
 const PY_MARKER = "__OMP_PREFLIGHT_JSON__";
 
@@ -515,13 +517,14 @@ def _run_preflight():
     ns = {"__name__": "__main__"}
     ns.update(injected)
     real_import = builtins.__import__
+    guarded_import_lines = set()
 
     def _cell_import(name, globals=None, locals=None, fromlist=(), level=0):
         before = len(denied_imports)
         try:
             return real_import(name, globals, locals, fromlist, level)
         except ImportError:
-            if globals is not ns or len(denied_imports) == before:
+            if globals is not ns or len(denied_imports) == before or sys._getframe(1).f_lineno in guarded_import_lines:
                 raise
             return unittest.mock.MagicMock()
 
@@ -573,6 +576,11 @@ def _run_preflight():
     sys.addaudithook(_audit)
     try:
         compiled = compile(code, "<eval-preflight>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        for node in ast.walk(ast.parse(code)):
+            if isinstance(node, ast.Try):
+                for child in ast.walk(ast.Module(node.body, [])):
+                    if isinstance(child, (ast.Import, ast.ImportFrom)):
+                        guarded_import_lines.add(child.lineno)
         outcome = eval(compiled, ns, ns)
         if asyncio.iscoroutine(outcome):
             loop.run_until_complete(outcome)
@@ -743,27 +751,23 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 	if (!kernel?.isAlive()) return undefined;
 	const probe = [
 		"def __omp_probe(name):",
-		"    import collections, json",
+		"    import collections, json, time",
 		"    dicts = (dict, collections.defaultdict, collections.OrderedDict, collections.Counter)",
 		"    rows = (list, tuple, set, frozenset, range, collections.deque)",
-		`    left = ${MAX_SNAPSHOT_ITEMS}`,
-		"    cut = False",
-		"    def first(items):",
-		"        nonlocal left, cut",
-		"        for item in items:",
-		"            if left == 0:",
-		"                cut = True",
-		"                return",
-		"            left -= 1",
-		"            yield item",
 		"    def snap(v, d=0):",
 		"        if v is None or type(v) in (bool, int, float, str): return v",
-		"        if d < 8 and type(v) in dicts: return {str(k): snap(val, d + 1) for k, val in first(v.items())}",
-		"        if d < 8 and type(v) in rows: return [snap(x, d + 1) for x in first(v)]",
+		"        if d < 8 and type(v) in dicts: return {str(k): snap(val, d + 1) for k, val in v.items()}",
+		"        if d < 8 and type(v) in rows: return [snap(x, d + 1) for x in v]",
 		"        raise TypeError(type(v).__name__)",
 		"    try:",
-		"        value = snap(globals()[name])",
-		'        return json.dumps({"value": value, "cut": cut})',
+		"        source = globals()[name]",
+		"        if type(source) not in rows: return json.dumps({'value': snap(source), 'cut': False})",
+		`        until = time.monotonic() + ${SNAPSHOT_COPY_MS / 1_000}`,
+		"        copied = []",
+		"        for row in source:",
+		`            if len(copied) == ${MAX_SNAPSHOT_ROWS} or time.monotonic() > until: break`,
+		"            copied.append(snap(row, 1))",
+		"        return json.dumps({'value': copied, 'cut': len(copied) < len(source)})",
 		"    except Exception:",
 		'        return "MISS"',
 		`print(${JSON.stringify(PY_MARKER)} + __omp_probe(${JSON.stringify(ident)}))`,
@@ -774,7 +778,7 @@ async function snapshotPythonGlobal(session: AgentSession | undefined, ident: st
 		await kernel.execute(probe, {
 			silent: false,
 			storeHistory: false,
-			timeoutMs: 1_000,
+			timeoutMs: SNAPSHOT_TIMEOUT_MS,
 			onChunk: (chunk) => {
 				text += chunk;
 			},
@@ -794,31 +798,33 @@ async function snapshotJsGlobal(session: AgentSession | undefined, ident: string
 	if (!hasLiveVmContext(sessionKey)) return undefined;
 	const probe = [
 		`(() => {`,
-		`  let left = ${MAX_SNAPSHOT_ITEMS};`,
-		`  let cut = false;`,
-		`  const first = (items, take) => {`,
-		`    const out = [];`,
-		`    for (const item of items) {`,
-		`      if (left === 0) { cut = true; break; }`,
-		`      left--;`,
-		`      out.push(take(item));`,
-		`    }`,
-		`    return out;`,
-		`  };`,
+		`  const isRows = (x) => [Array.prototype, Set.prototype, Map.prototype].includes(Object.getPrototypeOf(x));`,
 		`  const norm = (x, d = 0) => {`,
 		`    if (x === undefined && d > 0) return null;`,
 		`    if (x === null || typeof x === "boolean" || typeof x === "number" || typeof x === "string") return x;`,
-		`    const proto = typeof x === "object" && d < 8 ? Object.getPrototypeOf(x) : undefined;`,
-		`    if (proto === Array.prototype || proto === Set.prototype || proto === Map.prototype) return first(x, (item) => norm(item, d + 1));`,
-		`    if (proto !== Object.prototype && proto !== null) throw new TypeError("not plain data");`,
-		`    return Object.fromEntries(first(Object.keys(x), (key) => {`,
+		`    if (typeof x !== "object" || d >= 8) throw new TypeError("not plain data");`,
+		`    if (isRows(x)) return Array.from(x, (item) => norm(item, d + 1));`,
+		`    if (![Object.prototype, null].includes(Object.getPrototypeOf(x))) throw new TypeError("not plain data");`,
+		`    return Object.fromEntries(Object.keys(x).map((key) => {`,
 		`      const prop = Object.getOwnPropertyDescriptor(x, key);`,
 		`      if (!("value" in prop)) throw new TypeError("not plain data");`,
 		`      return [key, norm(prop.value, d + 1)];`,
 		`    }));`,
 		`  };`,
 		`  let found = "MISS";`,
-		`  try { const value = norm(globalThis[${JSON.stringify(ident)}]); found = JSON.stringify({ value, cut }); } catch {}`,
+		`  try {`,
+		`    const source = globalThis[${JSON.stringify(ident)}];`,
+		`    if (typeof source !== "object" || source === null || !isRows(source)) found = JSON.stringify({ value: norm(source), cut: false });`,
+		`    else {`,
+		`      const until = performance.now() + ${SNAPSHOT_COPY_MS};`,
+		`      const copied = [];`,
+		`      for (const row of source) {`,
+		`        if (copied.length === ${MAX_SNAPSHOT_ROWS} || performance.now() > until) break;`,
+		`        copied.push(norm(row, 1));`,
+		`      }`,
+		`      found = JSON.stringify({ value: copied, cut: copied.length < (source.size ?? source.length) });`,
+		`    }`,
+		`  } catch {}`,
 		`  console.log(${JSON.stringify(PY_MARKER)} + found);`,
 		`})();`,
 	].join("\n");
@@ -1002,8 +1008,9 @@ export async function preflightEvalCost(options: {
 		}
 	}
 
-	const cutNote = partial.length === 0 ? undefined : `the dry run saw only the first part of ${partial.join(", ")}`;
-	const ownGap = dry.calls.length > 0 || CONTROLLED_CALL.test(expanded) ? (unfinishedReason(dry) ?? cutNote) : undefined;
+	const cutNote = partial.length === 0 ? undefined : `the dry run saw only the first rows of ${partial.join(", ")}`;
+	const reasons = [unfinishedReason(dry), cutNote].filter((reason) => reason !== undefined);
+	const ownGap = reasons.length > 0 && (dry.calls.length > 0 || CONTROLLED_CALL.test(expanded)) ? reasons.join("; ") : undefined;
 	const sessionFile = options.ctx.sessionManager.getSessionFile();
 	const { calls, capped, unfinished } = await expandNestedFlows(dry.calls, dry.capped, options.load, hardCap, cwd, sessionFile);
 	const run = { capped, unfinished: ownGap ?? unfinished };
