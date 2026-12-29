@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-30
+
 ### Added
 
 - Added support for the `agy` agent of omp-antigravity-bridge in `fork_task`; it is refused when the `@omp-antigravity-bridge` role is not bound to an `antigravity/…` model.
