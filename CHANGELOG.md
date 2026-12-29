@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added support for the `agy` agent of omp-antigravity-bridge in `fork_task`; it is refused when the `@omp-antigravity-bridge` role is not bound to an `antigravity/…` model.
+
+### Changed
+
+- Updated the shared copy of `host-stub.ts` to oh-my-omp/shared@c96d107.
+
 ## [0.15.0] - 2026-12-29
 
 ### Added

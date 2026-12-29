@@ -30,7 +30,7 @@ import { type ForkWorkspace, resolveForkWorkspace } from "../_shared/workspace.t
 import { type ForkTaskFailure, forkTaskLabel, renderForkTaskCall, renderForkTaskResult } from "./render.ts";
 import { applyReplica, type ContextLoad, captureReplica, observeRequests } from "./replica.ts";
 import { readReplicaFile, writeReplicaFile } from "./replica-file.ts";
-import { type RoleResolver, roleResolver } from "./role.ts";
+import { ANTIGRAVITY_PROVIDER, type ModelKey, type RoleResolver, roleResolver } from "./role.ts";
 import { DESCRIPTION, paramsSchema } from "./schema.ts";
 import { type ForkSource, resolveSource, resolveSourceAgent } from "./source.ts";
 import { serveSources } from "./source-channel.ts";
@@ -191,14 +191,14 @@ const CALLS_UNDECLARED_TOOLS: Readonly<Record<string, true>> = {
 	"claude-haiku-5-5": true,
 };
 
-function assertCanYield(source: ForkSource, modelId: string | undefined): void {
+function assertCanYield(source: ForkSource, model: ModelKey | undefined): void {
 	const { request } = source.request;
 	if (request.context.tools?.some((tool) => tool.name === "yield")) return;
-	if (modelId !== undefined && CALLS_UNDECLARED_TOOLS[modelId] === true) return;
+	if (model !== undefined && (model.provider === ANTIGRAVITY_PROVIDER || CALLS_UNDECLARED_TOOLS[model.id] === true)) return;
 	const doubt =
-		modelId === undefined
+		model === undefined
 			? "the role's model could not be resolved"
-			: `\`${modelId}\` is not known to call a tool its list does not declare`;
+			: `\`${model.id}\` is not known to call a tool its list does not declare`;
 	throw new Error(
 		`a fork keeps the source's tool list, which does not declare \`yield\`, and ${doubt}, so it could not hand in its result; dispatch it with \`task\` instead and put the needed background into the assignment.`,
 	);
@@ -227,7 +227,7 @@ async function prepareItem(
 	if (source.kind === "error") throw new Error(source.message);
 	const role = await batch.resolveRole(item.agent?.trim());
 	if (role.kind === "error") throw new Error(role.message);
-	assertCanYield(source, role.kind === "role" ? role.modelId : source.request.request.model.id);
+	assertCanYield(source, role.kind === "role" ? role.resolved : source.request.request.model);
 	const outputSchema = item.outputSchema ?? (role.kind === "role" ? role.output : undefined);
 	const { response, ...capture } = captureReplica(
 		{ ...source.request, cwd: source.cwd },

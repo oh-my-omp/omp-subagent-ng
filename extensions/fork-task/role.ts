@@ -1,9 +1,19 @@
 import * as os from "node:os";
+import type { Model } from "@oh-my-pi/pi-ai";
 import type { AgentDefinition, AgentSession } from "@oh-my-pi/pi-coding-agent";
-import { resolveAgentModelPatterns, resolveModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import {
+	resolveAgentModelPatterns,
+	resolveConfiguredModelPatterns,
+	resolveModelOverride,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { cfgTaskAgentModelOverrides, cfgTaskDisabledAgents } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
+
+const ANTIGRAVITY_AGENT = "agy";
+export const ANTIGRAVITY_PROVIDER = "antigravity";
+
+export type ModelKey = Pick<Model, "provider" | "id">;
 
 type RoleResolution =
 	| { readonly kind: "none" }
@@ -11,14 +21,14 @@ type RoleResolution =
 			readonly kind: "role";
 			readonly block: string;
 			readonly model: string | string[] | undefined;
-			readonly modelId: string | undefined;
+			readonly resolved: ModelKey | undefined;
 			readonly output: AgentDefinition["output"];
 	  }
 	| { readonly kind: "error"; readonly message: string };
 
 export type RoleResolver = (agent: string | undefined) => Promise<RoleResolution>;
 
-function resolvedModelId(parent: AgentSession, model: string | string[] | undefined): string | undefined {
+function resolvedModel(parent: AgentSession, model: string | string[] | undefined): ModelKey | undefined {
 	const active = parent.model;
 	const activeModelPattern = active && `${active.provider}/${active.id}`;
 	const patterns = resolveAgentModelPatterns({
@@ -26,11 +36,16 @@ function resolvedModelId(parent: AgentSession, model: string | string[] | undefi
 		settings: parent.settings,
 		activeModelPattern,
 	});
-	const resolved = resolveModelOverride(patterns, parent.modelRegistry, parent.settings).model?.id;
+	const resolved = resolveModelOverride(patterns, parent.modelRegistry, parent.settings).model;
 	if (resolved !== undefined) return resolved;
 	return activeModelPattern === undefined
 		? undefined
-		: resolveModelOverride([activeModelPattern], parent.modelRegistry, parent.settings).model?.id;
+		: resolveModelOverride([activeModelPattern], parent.modelRegistry, parent.settings).model;
+}
+
+function runsAntigravity(parent: AgentSession, model: string | string[] | undefined): boolean {
+	const patterns = resolveConfiguredModelPatterns(model, parent.settings);
+	return resolveModelOverride(patterns, parent.modelRegistry, parent.settings).model?.provider === ANTIGRAVITY_PROVIDER;
 }
 
 export function roleResolver(parent: AgentSession): RoleResolver {
@@ -49,11 +64,18 @@ export function roleResolver(parent: AgentSession): RoleResolver {
 		const definition = getAgent(await definitions, agent);
 		if (!definition) return { kind: "error", message: `no agent definition named \`${agent}\`.` };
 		const model = cfgTaskAgentModelOverrides.get(parent.settings)[agent] ?? definition.model;
+		if (agent === ANTIGRAVITY_AGENT && !runsAntigravity(parent, model)) {
+			return {
+				kind: "error",
+				message:
+					"agent `agy` has no Antigravity model configured; the user binds the `@omp-antigravity-bridge` role to an `antigravity/…` model in `/model` first.",
+			};
+		}
 		return {
 			kind: "role",
 			block: `<role agent="${agent}">\n${definition.systemPrompt.trim()}\n</role>`,
 			model,
-			modelId: resolvedModelId(parent, model),
+			resolved: resolvedModel(parent, model),
 			output: definition.output,
 		};
 	};
