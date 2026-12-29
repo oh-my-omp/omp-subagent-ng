@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-29
+
 ### Added
 
 - Added a cost limit for calls made from code: in one `eval` cell, `tool.task`, `tool.fork_task`, `tool.subagent_swarm` and `completion()` calls that would take the estimated total over the limit throw before they run, and a `flow` does not start a round of `agent()` calls that would. The estimate counts the input plus an amount set by judged complexity and reasoning effort; model prices play no part. The cell or flow runs once, and calls let through before the limit are not affected.
