@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
-import { type AgentSession, Settings } from "@oh-my-pi/pi-coding-agent";
+import { type AgentDefinition, type AgentSession, Settings } from "@oh-my-pi/pi-coding-agent";
 import { resolveAgentModelSelection } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { discoverAgents, getAgent } from "@oh-my-pi/pi-coding-agent/task/discovery";
@@ -189,6 +189,7 @@ function sessionWithRegistry(
 	settings: Settings,
 	activeSpec: readonly [string, string],
 	availableSpecs: readonly (readonly [string, string])[],
+	sessionAgents: readonly AgentDefinition[] = [],
 ): AgentSession {
 	const base = sessions.create({ settings, sessionManager: SessionManager.inMemory(scratch) });
 	const template = base.modelRegistry.getAll()[0];
@@ -199,7 +200,7 @@ function sessionWithRegistry(
 		model: active,
 		thinkingLevel: "low",
 		modelRegistry: { getAvailable: () => available },
-		getSessionAgents: () => [],
+		getSessionAgents: () => sessionAgents,
 	};
 	return new Proxy(base, {
 		get(target, prop) {
@@ -267,13 +268,13 @@ describe("bindAgent and fork_task roleResolver with @<role> roster bindings", ()
 		expect(lowRole.kind).toBe("role");
 		if (lowRole.kind === "role") {
 			expect(lowRole.model).toEqual(["@task-low"]);
-			expect(lowRole.modelId).toBe("claude-haiku-5-5");
+			expect(lowRole.resolved?.id).toBe("claude-haiku-5-5");
 		}
 		const midRole = await resolveConfigured("task:mid");
 		expect(midRole.kind).toBe("role");
 		if (midRole.kind === "role") {
 			expect(midRole.model).toEqual(["@task-mid"]);
-			expect(midRole.modelId).toBe("claude-sonnet-5-6");
+			expect(midRole.resolved?.id).toBe("claude-sonnet-5-6");
 		}
 
 		const overrideSession = sessionWithRegistry(
@@ -288,7 +289,7 @@ describe("bindAgent and fork_task roleResolver with @<role> roster bindings", ()
 		expect(overriddenRole.kind).toBe("role");
 		if (overriddenRole.kind === "role") {
 			expect(overriddenRole.model).toBe("anthropic/claude-sonnet-5-6:low");
-			expect(overriddenRole.modelId).toBe("claude-sonnet-5-6");
+			expect(overriddenRole.resolved?.id).toBe("claude-sonnet-5-6");
 		}
 
 		const unboundSession = sessionWithRegistry(Settings.isolated({}), mainSpec, [mainSpec, lowSpec]);
@@ -297,7 +298,30 @@ describe("bindAgent and fork_task roleResolver with @<role> roster bindings", ()
 		expect(unboundRole.kind).toBe("role");
 		if (unboundRole.kind === "role") {
 			expect(unboundRole.model).toEqual(["@task-low"]);
-			expect(unboundRole.modelId).toBe("claude-opus-5-6");
+			expect(unboundRole.resolved?.id).toBe("claude-opus-5-6");
 		}
+	});
+
+	test("fork_task runs agy only on a configured Antigravity model, never on the parent's", async () => {
+		const agySpec = ["antigravity", "gemini-4-hydrogen"] as const;
+		const agy: AgentDefinition = {
+			name: "agy",
+			description: "Antigravity",
+			systemPrompt: "Work as agy.",
+			model: ["@omp-antigravity-bridge"],
+			source: "project",
+		};
+		const resolveAgy = (modelRoles: Record<string, string>) =>
+			roleResolver(sessionWithRegistry(Settings.isolated({ modelRoles }), agySpec, [agySpec, lowSpec], [agy]))("agy");
+
+		const refusedRoles: readonly Record<string, string>[] = [{}, { "omp-antigravity-bridge": "anthropic/claude-haiku-5-5" }];
+		for (const modelRoles of refusedRoles) {
+			const refused = await resolveAgy(modelRoles);
+			expect(refused.kind).toBe("error");
+			if (refused.kind === "error") expect(refused.message).toContain("no Antigravity model configured");
+		}
+		const accepted = await resolveAgy({ "omp-antigravity-bridge": "antigravity/gemini-4-hydrogen" });
+		expect(accepted.kind).toBe("role");
+		if (accepted.kind === "role") expect(accepted.resolved?.provider).toBe("antigravity");
 	});
 });
