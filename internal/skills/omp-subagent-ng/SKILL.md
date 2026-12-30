@@ -1,6 +1,7 @@
 ---
 name: omp-subagent-ng
-description: Use for orchestrating many small subagent sessions with the `flow` tool — a TypeScript function that calls subagents and shell commands like ordinary functions — for fan-out over a list, checks with rework, and chains of subagents that run without the main agent relaying between them.
+hide: true
+description: Use for orchestrating many small subagent sessions with the `flow` tool — a TypeScript function that calls subagents and shell commands like ordinary functions — for fan-out over a list, checks with rework, and chains of subagents that run without anyone relaying between them.
 ---
 
 # Flows of small subagent sessions

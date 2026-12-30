@@ -12,12 +12,12 @@ import {
 	SPLIT_CHECK_ROLE,
 } from "../extensions/_shared/dispatch-gates.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { hostSessions, MAIN_AGENT } from "./extension-harness.ts";
+import { allowlist, hostSessions, MAIN_AGENT } from "./extension-harness.ts";
 
 const HAIKU = getBundledModel("anthropic", "claude-haiku-4-5");
 const SONNET = getBundledModel("anthropic", "claude-sonnet-4-5");
 
-const settings = Settings.isolated({});
+const settings = Settings.isolated(allowlist(`${HAIKU.provider}/${HAIKU.id}`, `${SONNET.provider}/${SONNET.id}`));
 
 beforeEach(() => {
 	settings.setModelRole(SPLIT_CHECK_ROLE, `${HAIKU.provider}/${HAIKU.id}`);

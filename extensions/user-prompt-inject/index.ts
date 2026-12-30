@@ -8,8 +8,12 @@ import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-ses
 import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { getAgentDir } from "@oh-my-pi/pi-utils/dirs";
 import { createDeltaStream, type Delta, SHARED_CARRIER_TYPE } from "../../omomp-shared/context-delta.ts";
+import { resolveOnlineRoleModels } from "../../omomp-shared/model-policy.ts";
 import { attachUserIntent, renderUserIntentReference, USER_INTENT_SOURCE } from "../../omomp-shared/user-intent.ts";
+import { gated } from "../_shared/activation.ts";
+import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
+import { admitsModel } from "../_shared/model-admission.ts";
 import { discoverSpecFiles, isEnabled, parseFrontmatter, unquote } from "../_shared/spec-files.ts";
 import { type BranchNeed, createTranscriptReader, liveView, type RootView, type TranscriptReader } from "./transcript.ts";
 
@@ -284,8 +288,19 @@ type PersistedRunDelta = {
 	readonly message: CustomMessage;
 };
 
-export default function userPromptInject(pi: ExtensionAPI): void {
-	attachUserIntent(pi);
+export default gated((pi) => {
+	installUserPromptInject(pi);
+});
+
+export function installUserPromptInject(pi: ExtensionAPI): void {
+	attachUserIntent(pi, {
+		ports: {
+			resolveModels: (ctx, roles) => {
+				const session = callerSession(ctx);
+				return session === undefined ? [] : resolveOnlineRoleModels(ctx, roles).filter(({ model }) => admitsModel(session, model));
+			},
+		},
+	});
 
 	let active: InjectSpec[] = [];
 	let need: BranchNeed = { prompts: false, answers: false, intent: false };

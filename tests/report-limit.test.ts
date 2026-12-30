@@ -209,7 +209,7 @@ describe("fork_task dispatch rules", () => {
 			settings: Settings.isolated({ "task.maxRecursionDepth": 2 }),
 			asyncJobManager: new AsyncJobManager({}),
 			sessionManager,
-			additionalExtensionPaths: [resolve(import.meta.dir, "..")],
+			additionalExtensionPaths: [resolve(import.meta.dir, "../internal")],
 		});
 		session.getToolByName = (name) => (name === "task" ? TASK_TOOL : undefined);
 

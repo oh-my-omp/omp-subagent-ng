@@ -6,6 +6,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { jobFrameResult, jobResultOf } from "@oh-my-pi/pi-coding-agent/session/transcript/tool-execution";
 import { defineStatelessNoiseGuard, registerCompactHandoff } from "../../omomp-shared/compact-handoff.ts";
 import { readTodos, type TodoReadResult } from "../../omomp-shared/todo-read.ts";
+import { gated } from "../_shared/activation.ts";
 import { declaresFlag } from "../_shared/agent-definition.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { JUDGE_SHARED_ROLE } from "../_shared/dispatch-gates.ts";
@@ -341,7 +342,10 @@ const judge = async (ports: CompletionJudgePorts, ctx: ExtensionContext, prompt:
 		case "text":
 			return parseAnswer(reply.text);
 		case "no-model":
-			return { kind: "unknown", why: `no model: assign @${ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model` };
+			return {
+				kind: "unknown",
+				why: `no model: assign @${ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model to a model in task.perCallModelAllow`,
+			};
 		case "deadline":
 			return { kind: "unknown", why: "deadline" };
 		case "aborted":
@@ -419,9 +423,9 @@ const decide = (round: OpenRound, verdict: Verdict, todo: ReviewTodo, blocked: b
 	}
 };
 
-export default function taskCompletionJudge(pi: ExtensionAPI): void {
+export default gated((pi) => {
 	installTaskCompletionJudge(pi, HOST_PORTS);
-}
+});
 
 export function installTaskCompletionJudge(pi: ExtensionAPI, ports: CompletionJudgePorts): void {
 	const rounds = new Map<string, RoundState>();

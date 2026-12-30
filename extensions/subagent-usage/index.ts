@@ -14,6 +14,7 @@ import { applyActiveTools } from "../../omomp-shared/active-tools.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
 import { registerToolTopics, type ToolTopicDoc, toDocTopics } from "../../omomp-shared/internal-url.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
+import { gated } from "../_shared/activation.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
 import { availableAgents, bindAgent, rootSession } from "./agents.ts";
@@ -239,14 +240,12 @@ async function handleCommand(pi: ExtensionAPI, args: string, ctx: ExtensionComma
 	switch (action) {
 		case "on": {
 			await setConsent(true);
-			await setToolActive(pi, true);
 			calibrateInBackground(pi, ctx);
 			return;
 		}
 		case "off":
 			await setConsent(false);
 			stopCalibration();
-			await setToolActive(pi, false);
 			ctx.ui.notify(
 				tr(
 					"subagent-usage: disabled; nothing more is read. Existing calibration is kept and unused; /subagent-usage reset deletes it.",
@@ -282,7 +281,7 @@ async function handleCommand(pi: ExtensionAPI, args: string, ctx: ExtensionComma
 	}
 }
 
-export default function subagentUsage(pi: ExtensionAPI): void {
+export function registerUsageTool(pi: ExtensionAPI): void {
 	const activate = async (): Promise<void> => {
 		try {
 			await setToolActive(pi, await consented());
@@ -312,6 +311,26 @@ export default function subagentUsage(pi: ExtensionAPI): void {
 		},
 	};
 	pi.registerTool(omompTool(tool));
+}
+
+export default gated((pi, scope) => {
+	switch (scope) {
+		case "main":
+			registerUsageCommand(pi);
+			return;
+		case "swarm":
+			registerUsageTool(pi);
+			return;
+		case "outside":
+			return;
+		default: {
+			const unreachable: never = scope;
+			return unreachable;
+		}
+	}
+});
+
+export function registerUsageCommand(pi: ExtensionAPI): void {
 	pi.registerCommand(COMMAND, {
 		description: tr(
 			"Agent-side /usage for subagents: /subagent-usage [status|on|off|recalibrate|reset]. `on` consents to reading this machine's sessions and usage history.",

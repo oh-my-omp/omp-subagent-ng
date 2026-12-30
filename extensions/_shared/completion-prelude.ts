@@ -1,25 +1,26 @@
 import type { EvalPreludeDefinition } from "@oh-my-pi/pi-coding-agent/eval/preludes";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 
-const PRELUDE = "omp_subagent_cost";
-
-const PYTHON = `
-def _omp_subagent_cost_guard(real):
+const python = (name: string): string => `
+def _omp_subagent_completion_guard(real):
     import functools
     @functools.wraps(real)
     def completion(prompt, **options):
-        _bridge_call("__prelude__", {"name": "${PRELUDE}", "parameters": {"prompt": prompt, **options}})
+        _bridge_call("__prelude__", {"name": "${name}", "parameters": {"prompt": prompt, **options}})
         return real(prompt, **options)
     return completion
-completion = _omp_subagent_cost_guard(completion)
-del _omp_subagent_cost_guard
+completion = _omp_subagent_completion_guard(completion)
+del _omp_subagent_completion_guard
 `;
 
-const JAVASCRIPT = `
+const javascript = (name: string): string => `
+(globalThis.__omp_subagent_completion_checks ??= new Set()).add("${name}");
 if (Object.getOwnPropertyDescriptor(globalThis, "__omp_call_tool__")?.get === undefined) {
 	let real = globalThis.__omp_call_tool__;
 	const guarded = async (name, args, options) => {
-		if (name === "__completion__") await globalThis.__omp_prelude__("${PRELUDE}", args);
+		if (name === "__completion__") {
+			for (const check of globalThis.__omp_subagent_completion_checks) await globalThis.__omp_prelude__(check, args);
+		}
 		return real(name, args, options);
 	};
 	Object.defineProperty(globalThis, "__omp_call_tool__", {
@@ -35,18 +36,18 @@ if (Object.getOwnPropertyDescriptor(globalThis, "__omp_call_tool__")?.get === un
 
 export type CompletionCheck = (parameters: unknown, cell: string | undefined) => Promise<string | undefined>;
 
-export function completionPrelude(check: CompletionCheck, onLoad: () => void = () => {}): EvalPreludeDefinition {
+export function completionPrelude(name: string, check: CompletionCheck, onLoad: () => void = () => {}): EvalPreludeDefinition {
 	return {
-		name: PRELUDE,
+		name,
 		documentation: "",
 		summary: "",
 		get javascript() {
 			onLoad();
-			return JAVASCRIPT;
+			return javascript(name);
 		},
 		get python() {
 			onLoad();
-			return PYTHON;
+			return python(name);
 		},
 		exports: [],
 		approval: "read",

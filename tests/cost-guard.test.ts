@@ -12,10 +12,10 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { completionPrelude } from "../extensions/_shared/completion-prelude.ts";
 import type { DispatchAsk } from "../extensions/_shared/dispatch-gates.ts";
 import { parkedFilePath } from "../extensions/_shared/fork-replica.ts";
 import { installCostGuard } from "../extensions/cost-guard/index.ts";
-import { completionPrelude } from "../extensions/cost-guard/prelude.ts";
 import { registerFlow } from "../extensions/flow/index.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
@@ -308,7 +308,7 @@ describe("flow", () => {
 
 describe("completion prelude in Python", () => {
 	test("checks each completion() before the real one and hands it the same arguments", () => {
-		const { python } = completionPrelude(async () => undefined);
+		const { python } = completionPrelude("probe", async () => undefined);
 		const script = `
 import json
 seen = []
@@ -341,7 +341,7 @@ print(json.dumps([completion.__name__, result, refused, seen]))
 describe("completion prelude in the JavaScript runtime", () => {
 	test("checks each completion() before the real one, in the first cell and in later ones", async () => {
 		const bridged: string[] = [];
-		const prelude = completionPrelude(async (parameters) =>
+		const prelude = completionPrelude("probe", async (parameters) =>
 			JSON.stringify(parameters).includes("too much") ? "over the limit" : undefined,
 		);
 		const shown: string[] = [];

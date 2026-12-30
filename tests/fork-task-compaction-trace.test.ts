@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type AgentTool, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
-import userPromptInject from "../extensions/user-prompt-inject/index.ts";
+import { installUserPromptInject } from "../extensions/user-prompt-inject/index.ts";
 import { type CapturedRequest, type ForkHost, forkHost, type Reply, type WireRequest } from "./fork-task-host.ts";
 import { sideRequestViolations } from "./fork-task-oracle.ts";
 
@@ -776,7 +776,7 @@ describe("fork_task compaction and side-request alignment traces", () => {
 		await fs.writeFile(path.join(host.cwd, "PROMPT-INJECT-composed.md"), '---\ntarget: "*"\n---\ncomposed inject {{user_prompt[0]}}\n');
 
 		const parent = await host.parent({
-			extensions: [userPromptInject],
+			extensions: [installUserPromptInject],
 			tools: [parentExtraTool],
 			standbyTools: [standbyGoalTool],
 			settingsOverrides: { "providers.cacheRetention": "long" },
@@ -786,7 +786,7 @@ describe("fork_task compaction and side-request alignment traces", () => {
 		await parent.session.prompt("FORK-NOW");
 
 		const child = await host.child("Composed", {
-			extensions: [userPromptInject],
+			extensions: [installUserPromptInject],
 			tools: [childYieldTool],
 			settingsOverrides: { "providers.cacheRetention": "short" },
 			thinkingLevel: ThinkingLevel.High,

@@ -1,13 +1,14 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { gated } from "../_shared/activation.ts";
 import { createDispatchJudge, type DispatchJudgeOptions, extensionLogger, parseTaskCall } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import { strictWhenSchemaGiven } from "../_shared/schema-mode.ts";
 
 export type TaskSplitCheckPorts = Pick<DispatchJudgeOptions, "ask" | "declares" | "memory">;
 
-export default function taskSplitCheck(pi: ExtensionAPI): void {
-	installTaskSplitCheck(pi, {});
-}
+export default gated((pi, scope) => {
+	if (scope === "swarm") installTaskSplitCheck(pi, {});
+});
 
 export function installTaskSplitCheck(pi: ExtensionAPI, ports: TaskSplitCheckPorts): void {
 	const judge = createDispatchJudge({

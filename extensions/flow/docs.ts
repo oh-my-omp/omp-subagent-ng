@@ -103,7 +103,7 @@ const AGENTS = `# Agents of a flow
 
 | Option | Meaning |
 |---|---|
-| \`model\` | A configured \`@<role>\` from \`modelRoles\` (such as \`"@task-low"\` or \`"@task-mid"\`) or the name of an agent whose model setting it uses (such as \`"task:low"\`). Never pass \`"@task:low"\` (colon form): OMP parses \`:low\` as a thinking suffix on built-in \`@task\`. The \`flow:\` roles have no model of their own and need \`model\`. |
+| \`model\` | Only models listed in \`task.perCallModelAllow\` run; a call left with none is refused. A configured \`@<role>\` from \`modelRoles\` (such as \`"@task-low"\` or \`"@task-mid"\`) or the name of an agent whose model setting it uses (such as \`"task:low"\`). Never pass \`"@task:low"\` (colon form): OMP parses \`:low\` as a thinking suffix on built-in \`@task\`. The \`flow:\` roles have no model of their own and need \`model\`. |
 | \`prepare\` | A command run in the subagent's workspace before its first turn, such as \`"bun install"\`. When it fails, the call fails. |
 
 Every call is a new subagent that knows only its task and inputs. Put into them everything it needs: project rules, the request behind a slice, the output of a failed check.
@@ -169,7 +169,7 @@ Before each round of \`agent()\` calls starts, the flow estimates what the calls
 
 A flow survives the end of OMP and of the JavaScript kernel. When the kernel ends, the flow loads its file again and goes on. When OMP ends:
 
-- after \`omp --resume\` the flow is stopped and says what was cut off. Call \`continue\` only when the user asks for it;
+- when you are woken after \`omp --resume\`, the flow is stopped and says what was cut off. Call \`continue\` only when you are asked to go on;
 - after \`omp --restore\` it goes on at once.`;
 
 const FLOW_TOPICS: readonly ToolTopicDoc[] = [

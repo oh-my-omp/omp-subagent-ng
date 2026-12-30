@@ -2,9 +2,23 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- The plugin now stays inactive until omp is configured with a valid subagent model allowlist on this machine: `task.perCallModel` must be `on` and `task.perCallModelAllow` a non-empty list of exact `provider/model-id` entries that omp knows, that are available now, and that this machine's `modelRoles` or the main session's own model grants. One bad entry invalidates the whole list; without a valid list omp shows one error naming every problem, and the plugin adds nothing to the session — no tools, commands, interception or injected context — until omp is restarted with a fixed configuration.
+- Removed the `delegation` setting with its `direct` mode, and the `delegation-guard` extension. The main session always keeps omp's native `task`, and direct calls to it are not intercepted; the plugin gives the main session only `subagent_swarm` and `swarm_message`.
+- `fork_task`, `flow` and `subagent_usage` are no longer offered to the main session; they exist only inside a swarm (the `swarm:orchestrator` and its descendants). `/subagent-usage` stays in the main session as the consent switch, but `on` no longer activates the tool in an orchestrator that is already running — the next orchestrator gets it.
+- Removed the shipped `reviewer` definition. omp's own defaults (`task`, `scout`, `sonic`, `security-reviewer`, `reviewer`) are neither disabled nor replaced; use the host's `reviewer` as it is.
+
 ### Changed
 
 - Updated the shared copies of `compact-handoff.ts`, `request-head.ts`, `user-intent.ts` to oh-my-omp/shared@756efe6.
+- Inside a swarm, every subagent, the orchestrator itself and every model call the plugin makes (dispatch and completion judging, `user-intent`, knowledge-base harvests, compaction progress questions, and `completion()` from a swarm `eval` cell, fallback chain included) now run only on models in `task.perCallModelAllow`: an agent left with no listed model is refused naming the setting to change, and a swarm session switched to an unlisted model — by a retry or auth fallback or by hand — sends no request. The main session's own model and the children of its native `task` are not restricted.
+- The dispatch gates now run only inside a swarm: `task-split-check` (including its strict `schemaMode` rewrite and the `task:low` runtime-E2E refusal), the gates `fork_task` shares with it, and `isolation-nudge`. The main session's direct `task` calls are not judged, rewritten or gated.
+- While the plugin is active, two limits still apply to the main session's `eval` cells: `agent()`/`workpool()` are refused, pointing to the `task` and `subagent_swarm` tools the main session has, and `tool.task`, `tool.subagent_swarm` and `completion()` count against `preflight.budget`. While the plugin is inactive, neither limit applies.
+- `flow` exists only inside a swarm, and a flow an omp restart cut off is reopened — stopped after `omp --resume`, continued at once after `omp --restore` — only in the orchestrator's session.
+- The agent definitions and the `omp-subagent-ng` skill moved to `internal/agents/` and `internal/skills/`. They are attached to a session only while the allowlist is valid, so omp does not see them while the plugin is inactive; the skill is offered to the orchestrator and is not listed in the main session's prompt.
+- The orchestrator knowledge base runs only inside a swarm, with only the orchestrator session as its scheduler; its harvest model calls run only on listed models.
+- When `task.maxRecursionDepth` leaves no room for an orchestrator's own subagents, the main session is no longer offered the swarm tools at all: one warning names the setting, and native `task` is untouched.
 
 ### Fixed
 

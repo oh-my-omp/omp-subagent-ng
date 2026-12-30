@@ -10,7 +10,6 @@
 		"includes": [
 			"extensions/**/*.ts",
 			"omomp-shared/**/*.ts",
-			"skills/**/*.js",
 			"tests/**/*.ts",
 			"biome.json",
 			"omomp-shared.json",

@@ -14,16 +14,37 @@ import {
 	tuiColorKey,
 	tuiStyleKey,
 	tuiStylesDiffer,
+	type UiBackend,
 	type UiE2eRequest,
+	type UiE2eScenario,
+	type UiE2eStep,
+	type UiE2eTurn,
 } from "../omomp-shared/ui-e2e.ts";
 
-// The plugin loads as the package omp installs: its root, so `agents/` (fork_task's `fork:self` child) is discovered.
 const PLUGIN_ROOT = ["."];
-// `swarm` (the default) leaves the main agent only `subagent_swarm`, and at omp's default `task.maxRecursionDepth` of 1
-// it also posts a "swarm mode is off" warning; `direct` gives the main agent `flow` and `fork_task` without that notice.
-const DIRECT = { "omp-subagent-ng": { delegation: "direct" } };
+const MODEL = "scripted/main";
+const ACTIVE = { task: { perCallModel: "on", perCallModelAllow: [MODEL], maxRecursionDepth: 3 } };
+
+const BRIEF = {
+	name: "Probe",
+	goal: "Show the orchestrator's cards",
+	request: "run the probe",
+	deliverable: "one line",
+	aspects: ["cards"],
+	difficulty: "routine",
+	stakes: "explore",
+	surface: "one empty directory",
+	verify: "none",
+	changes: "none",
+};
+const START_PROBE = { name: "subagent_swarm", arguments: BRIEF };
+const SWARM_REPORT = "SWARM_REPORT";
+const HAND_BACK = { name: "yield", arguments: { data: { result: SWARM_REPORT, evidence: "none", open: "none" } } };
+const SWARM_STARTED = "SWARM_STARTED";
+const SWARM_DONE = "SWARM_DONE";
 
 const WireMessageSchema = z.object({
+	role: z.string(),
 	tool_calls: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
 });
 
@@ -37,11 +58,69 @@ function called(request: UiE2eRequest, tool: string): boolean {
 	});
 }
 
-function assertDirectDelegation(requests: readonly UiE2eRequest[]): void {
-	const main = requests.find((request) => request.toolNames.includes("flow"));
-	assert.ok(main !== undefined, `no request offered the main agent \`flow\`: ${JSON.stringify(requests.map((r) => r.toolNames))}`);
-	assert.ok(main.toolNames.includes("fork_task"), `direct delegation did not give the main agent fork_task: ${main.toolNames.join(",")}`);
-	assert.ok(!main.toolNames.includes("subagent_swarm"), "direct delegation still offered subagent_swarm");
+const isForkChild = (request: UiE2eRequest): boolean =>
+	request.messages.some((message) => {
+		const parsed = WireMessageSchema.safeParse(message);
+		return parsed.success && parsed.data.role === "user" && JSON.stringify(message).includes(FORK_CAUSE);
+	});
+
+const ofOrchestrator = (request: UiE2eRequest): boolean => request.toolNames.includes("flow");
+
+function mainTurn(request: UiE2eRequest): UiE2eTurn {
+	if (request.body.includes(SWARM_REPORT)) return { text: SWARM_DONE };
+	return called(request, "subagent_swarm") ? { text: SWARM_STARTED } : { calls: [START_PROBE] };
+}
+
+function assertToolBoundary(requests: readonly UiE2eRequest[]): void {
+	const main = requests.find((request) => request.toolNames.includes("subagent_swarm"));
+	assert.ok(main !== undefined, "the main agent was not offered subagent_swarm");
+	for (const name of ["task", "swarm_message"]) assert.ok(main.toolNames.includes(name), `the main agent was not offered ${name}`);
+	for (const name of ["flow", "fork_task"]) assert.ok(!main.toolNames.includes(name), `the main agent was offered ${name}`);
+	const orchestrator = requests.find(ofOrchestrator);
+	assert.ok(orchestrator?.toolNames.includes("fork_task"), "the orchestrator was not offered fork_task");
+}
+
+const OPEN_IN_TUI: readonly UiE2eStep[] = [
+	{ kind: "key", combo: "Ctrl+S" },
+	{ kind: "wait", ms: 800 },
+	{ kind: "key", combo: "Enter" },
+];
+
+const openInTern = (lastText: string): readonly UiE2eStep[] => [
+	{ kind: "type", text: "/hub" },
+	{ kind: "key", combo: "Enter" },
+	{ kind: "expect-text", text: lastText },
+	{ kind: "key", combo: "Enter" },
+	{ kind: "expect-text", text: "Dismiss" },
+	{ kind: "tern-click", selector: ".sf-tray-peek .sf-button" },
+	{ kind: "expect-text", text: lastText },
+	{ kind: "tern-click", selector: ".sf-work-line" },
+	{ kind: "tern-click", selector: ".sf-work-line:not(.open)" },
+];
+
+type OrchestratorScenario = Omit<UiE2eScenario, "backends" | "steps" | "extensions" | "config" | "session"> & {
+	readonly prompt: string;
+	readonly lastText: string;
+	readonly shown: readonly string[];
+};
+
+function inOrchestrator({ prompt, lastText, shown, ...scenario }: OrchestratorScenario): readonly UiE2eScenario[] {
+	const run = (backend: UiBackend, open: readonly UiE2eStep[]): UiE2eScenario => ({
+		...scenario,
+		id: `${scenario.id}-${backend}`,
+		backends: [backend],
+		extensions: PLUGIN_ROOT,
+		config: ACTIVE,
+		session: { kind: "persist" },
+		steps: [
+			{ kind: "type", text: prompt },
+			{ kind: "key", combo: "Enter" },
+			{ kind: "expect-text", text: SWARM_DONE },
+			...open,
+			...shown.map((text): UiE2eStep => ({ kind: "expect-text", text })),
+		],
+	});
+	return [run("tui", OPEN_IN_TUI), run("tern", openInTern(lastText))];
 }
 
 function only(screen: TuiScreen, text: string): TuiTextMatch {
@@ -69,6 +148,11 @@ function visible(node: TernTreeNode | undefined, what: string): TernTreeNode {
 	return node;
 }
 
+async function leaveOrchestrator(screen: TernScreen): Promise<void> {
+	await screen.click(".sf-tray-main");
+	await screen.expectSurface(SWARM_DONE);
+}
+
 async function texts(screen: TernScreen, selector: string): Promise<string[]> {
 	return (await screen.tree(selector)).map((node) => node.text);
 }
@@ -83,8 +167,7 @@ const FORK_REPORT = "FORK_REPORT";
 const FORK_SPAWNED = "FORK_SPAWNED";
 const FORK_SEEN = "FORK_RESULT_SEEN";
 const FORK_GHOST = "no agent `ghost` is registered";
-// How a fork child's request names its cause, as it appears in the request's raw JSON body.
-const FORK_CHILD = 'cause=\\"fork_task\\"';
+const FORK_CAUSE = '<system-notice cause=\\"fork_task\\"';
 
 const USAGE_TRANSCRIPTS = ["a.jsonl", "b.jsonl"];
 const USAGE_DISABLED = "subagent-usage: disabled; no calibration on this machine";
@@ -93,17 +176,17 @@ const USAGE_ENABLED = "subagent-usage: enabled; per-dispatch averages";
 
 export default defineUiE2eSuite({
 	scenarios: [
-		{
+		...inOrchestrator({
 			id: "flow-tool-card",
 			covers: [{ kind: "tool-render", file: "extensions/flow/index.ts", name: "flow" }],
-			extensions: PLUGIN_ROOT,
-			pluginSettings: DIRECT,
-			// A flow keeps its journal next to the session file.
-			session: { kind: "persist" },
+			prompt: "check the flow",
+			lastText: FLOW_DONE,
+			shown: [NO_SESSIONS, REFUSAL],
 			provider: {
 				kind: "dynamic",
 				reply(request) {
-					if (called(request, "flow")) return { text: FLOW_DONE };
+					if (!ofOrchestrator(request)) return mainTurn(request);
+					if (called(request, "flow")) return { text: FLOW_DONE, calls: [HAND_BACK] };
 					return {
 						calls: [
 							{ name: "flow", arguments: { op: "status" } },
@@ -112,19 +195,9 @@ export default defineUiE2eSuite({
 					};
 				},
 			},
-			steps: [
-				{ kind: "type", text: "check the flow" },
-				{ kind: "key", combo: "Enter" },
-				{ kind: "expect-text", text: FLOW_DONE },
-				// Tern folds finished tool calls into one-line work rows; opening them shows the cards.
-				{ kind: "tern-click", selector: ".sf-work-line" },
-				{ kind: "tern-click", selector: ".sf-work-line:not(.open)" },
-				{ kind: "expect-text", text: NO_SESSIONS },
-				{ kind: "expect-text", text: REFUSAL },
-			],
 			activationMarkers: [FLOW_DONE, NO_SESSIONS, "Refused", REFUSAL],
 			assertCommon({ requests }) {
-				assertDirectDelegation(requests);
+				assertToolBoundary(requests);
 				const answered = requests.find((request) => called(request, "flow"));
 				assert.ok(answered !== undefined, "omp never sent the flow results back");
 				assert.ok(answered.body.includes(`refused: ${REFUSAL}`), "the refused flow call's text did not reach the model");
@@ -155,7 +228,7 @@ export default defineUiE2eSuite({
 			async assertTern({ screen }) {
 				assert.deepEqual(await texts(screen, ".sf-work-text"), ["Flow", "Flow"]);
 				assert.deepEqual(await texts(screen, ".sf-work-cmd"), ['op="status"', 'op="stop"']);
-				const cards = await screen.tree(".sf-tool");
+				const cards = await screen.tree(".sf-tool.sf-work-open");
 				assert.equal(cards.length, 2, `expected two opened flow cards: ${JSON.stringify(cards)}`);
 				const empty = await screen.findByText(".sf-tool .sf-tool-body span", NO_SESSIONS);
 				const refused = await screen.findByText(".sf-tool .sf-tool-body span", "Refused");
@@ -172,47 +245,39 @@ export default defineUiE2eSuite({
 					`refusal (${ternStyleKey(refused.computed)}) and empty-flow body (${ternStyleKey(empty.computed)}) look the same`,
 				);
 				assert.equal(reason.computed.color, refused.computed.color, "the refusal reason and heading differ in tone");
+				await leaveOrchestrator(screen);
 			},
-		},
-		{
+		}),
+		...inOrchestrator({
 			id: "fork-task-tool-card",
 			covers: [{ kind: "tool-render", file: "extensions/fork-task/index.ts", name: "fork_task" }],
-			extensions: PLUGIN_ROOT,
-			pluginSettings: DIRECT,
-			// fork_task forks the persisted session file.
-			session: { kind: "persist" },
+			prompt: "fork a probe",
+			lastText: FORK_SEEN,
+			shown: [FORK_GHOST],
 			provider: {
 				kind: "dynamic",
 				reply(request) {
 					if (request.body.includes("You check one dispatch")) return { text: "report-limit: false" };
-					if (request.body.includes(FORK_CHILD)) return { calls: [{ name: "yield", arguments: { data: { report: FORK_REPORT } } }] };
-					if (request.body.includes(FORK_REPORT)) return { text: FORK_SEEN };
+					if (isForkChild(request)) return { calls: [{ name: "yield", arguments: { data: { report: FORK_REPORT } } }] };
+					if (!ofOrchestrator(request)) return mainTurn(request);
+					if (request.body.includes(FORK_REPORT)) return { text: FORK_SEEN, calls: [HAND_BACK] };
 					if (called(request, "fork_task")) return { text: FORK_SPAWNED };
 					return {
 						calls: [
-							{ name: "fork_task", arguments: { context: FORK_CONTEXT, tasks: [{ name: "probe", task: FORK_TASK }] } },
+							{ name: "fork_task", arguments: { context: FORK_CONTEXT, tasks: [{ name: "probe", from: "self", task: FORK_TASK }] } },
 							{ name: "fork_task", arguments: { context: "Fork a stranger", tasks: [{ from: "ghost", task: FORK_TASK }] } },
 						],
 					};
 				},
 			},
-			steps: [
-				{ kind: "type", text: "fork a probe" },
-				{ kind: "key", combo: "Enter" },
-				{ kind: "expect-text", text: FORK_SPAWNED },
-				{ kind: "expect-text", text: FORK_SEEN },
-				{ kind: "tern-click", selector: ".sf-work-line" },
-				{ kind: "tern-click", selector: ".sf-work-line:not(.open)" },
-				{ kind: "expect-text", text: FORK_GHOST },
-			],
 			activationMarkers: [FORK_SPAWNED, FORK_SEEN, "Not forked:", FORK_GHOST],
 			assertCommon({ requests }) {
-				assertDirectDelegation(requests);
-				const child = requests.find((request) => request.body.includes(FORK_CHILD));
+				assertToolBoundary(requests);
+				const child = requests.find((request) => isForkChild(request));
 				assert.ok(child !== undefined, "no fork child ever reached the model");
 				assert.ok(child.body.includes(FORK_TASK), "the fork child did not receive its assignment");
 				assert.ok(
-					requests.some((request) => !request.body.includes(FORK_CHILD) && request.body.includes(FORK_REPORT)),
+					requests.some((request) => !isForkChild(request) && request.body.includes(FORK_REPORT)),
 					"the fork child's yield never reached the parent",
 				);
 				assert.ok(
@@ -273,13 +338,14 @@ export default defineUiE2eSuite({
 					ternStylesDiffer(name.computed, badge.computed),
 					`agent name (${ternStyleKey(name.computed)}) and badge (${ternStyleKey(badge.computed)}) look the same`,
 				);
+				await leaveOrchestrator(screen);
 			},
-		},
+		}),
 		{
 			id: "subagent-usage-command",
 			covers: [{ kind: "command", file: "extensions/subagent-usage/index.ts", name: "subagent-usage" }],
 			extensions: PLUGIN_ROOT,
-			pluginSettings: DIRECT,
+			config: ACTIVE,
 			// Transcripts only the run's own agent directory holds: the scan must find these two and nothing else.
 			async fixture(context) {
 				const sessions = path.join(context.agentDir, "sessions", "--fixture--");

@@ -492,7 +492,6 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		const loaded = await loadExtension((pi) =>
 			installOrchestratorKb(pi, {
 				kbRoot,
-				isDirectMain: async () => true,
 				now: () => clock,
 				idleCooldownMs: 1_000,
 				milestoneSettledThreshold: 2,
@@ -518,11 +517,11 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		await loaded.emit({ type: "session_start" }, mainCtx);
 		await loaded.emit({ type: "session_start" }, orchCtx);
 
-		await loaded.emit({ type: "agent_end", messages: [] }, mainCtx);
+		await loaded.emit({ type: "agent_end", messages: [] }, orchCtx);
 		await Bun.sleep(10);
 		expect(calls).toEqual([]);
 
-		for (const id of ["Main.W1", "Main.W2"]) {
+		for (const id of ["Main.W1", "Main.W2", "Swarm.W1", "Swarm.W2"]) {
 			const file = makeChildTranscript(txDir, id, {
 				agent: "task:low",
 				requestedModel: "claude-haiku-5-5",
@@ -531,7 +530,7 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 			registerAgent({
 				id,
 				kind: "sub",
-				parentId: "Main",
+				parentId: id.split(".")[0],
 				displayName: "task:low",
 				status: "parked",
 				session: null,
@@ -541,7 +540,10 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		}
 		await loaded.emit({ type: "agent_end", messages: [] }, mainCtx);
 		await Bun.sleep(20);
-		expect(calls).toEqual(["Main"]);
+		expect(calls).toEqual([]);
+		await loaded.emit({ type: "agent_end", messages: [] }, orchCtx);
+		await Bun.sleep(20);
+		expect(calls).toEqual(["Swarm"]);
 
 		const child3 = makeChildTranscript(txDir, "Swarm.W3", {
 			agent: "task:mid",
@@ -570,7 +572,7 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		};
 		await loaded.emit(yieldResult, orchCtx);
 		await Bun.sleep(20);
-		expect(calls).toEqual(["Main", "Swarm"]);
+		expect(calls).toEqual(["Swarm", "Swarm"]);
 	});
 
 	test("background flow completion and throw are recorded in ledger and trigger agent_end harvest", async () => {
@@ -779,7 +781,7 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		await Bun.sleep(10);
 	});
 
-	test("parent direct scheduler retains compact-handoff state after an in-process child loads orchestratorKb", async () => {
+	test("an orchestrator retains compact-handoff state after an in-process child loads orchestratorKb", async () => {
 		const kbRoot = makeTempDir("kb-multi-inst-");
 		const cwd = makeTempDir("kb-multi-inst-repo-");
 		commitKbPatch(
@@ -794,8 +796,8 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		const childSession = sessions.create({ agentId: "MainParent.Leaf" });
 		registerAgent({
 			id: "MainParent",
-			kind: "main",
-			displayName: "main",
+			kind: "sub",
+			displayName: ORCHESTRATOR_AGENT,
 			status: "running",
 			session: parentSession,
 			sessionFile: null,
@@ -815,7 +817,6 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 		const parentLoaded = await loadExtension((pi) =>
 			installOrchestratorKb(pi, {
 				kbRoot,
-				isDirectMain: async () => true,
 				resolveActiveModels: async () => new Set(["claude-sonnet-5-6"]),
 			}),
 		);
@@ -823,14 +824,13 @@ describe("orchestrator-kb Turn-1 injection, post-compact handoff and harvest tim
 			cwd,
 			model: undefined,
 			sessionManager: parentSession.sessionManager,
-			agent: { kind: "main", id: "MainParent", name: "main", depth: 0 },
+			agent: { kind: "sub", id: "MainParent", name: ORCHESTRATOR_AGENT, depth: 1, parentId: "Main" },
 		});
 		await parentLoaded.emit({ type: "session_start" }, parentCtx);
 
 		const childLoaded = await loadExtension((pi) =>
 			installOrchestratorKb(pi, {
 				kbRoot: makeTempDir("kb-other-"),
-				isDirectMain: async () => false,
 				resolveActiveModels: async () => new Set(),
 			}),
 		);

@@ -1,3 +1,5 @@
+import * as os from "node:os";
+import type { EffectiveExtensionRoots } from "@oh-my-pi/pi-coding-agent/capability/types";
 import { discoverAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { getRepoRoot } from "@oh-my-pi/pi-coding-agent/task/worktree";
 import { ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
@@ -24,8 +26,8 @@ async function resolveGitRoot(cwd: string): Promise<string | undefined> {
 	}
 }
 
-export async function runSwarmPreflight(cwd: string, hasForkTask: boolean): Promise<SwarmPreflight> {
-	const [gitRoot, discovered] = await Promise.all([resolveGitRoot(cwd), discoverAgents(cwd)]);
+export async function runSwarmPreflight(cwd: string, hasForkTask: boolean, roots?: EffectiveExtensionRoots): Promise<SwarmPreflight> {
+	const [gitRoot, discovered] = await Promise.all([resolveGitRoot(cwd), discoverAgents(cwd, os.homedir(), roots)]);
 	const customAgents: DiscoveredCustomAgent[] = discovered.agents
 		.filter(
 			(agent): agent is typeof agent & { source: "project" | "user" } =>

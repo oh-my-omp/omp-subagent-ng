@@ -2,8 +2,10 @@ import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import type { AgentSession, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { type AgentRef, AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { isAgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
+import { callerSession } from "../_shared/caller-session.ts";
 import { DISPATCH_JUDGE_ROLES } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
+import { requestRefusal } from "../_shared/model-admission.ts";
 import { isOrchestratorRef } from "../_shared/orchestrator.ts";
 import { completeRoleChain } from "../_shared/role-chain.ts";
 import { type Brief, briefSummary } from "./brief.ts";
@@ -137,11 +139,14 @@ export function parseConflictReply(id: string, rawText: string): ConflictProbeVe
 	return { kind: "related", id, currentWork, reason };
 }
 
-async function defaultProbeSession(ref: AgentRef, promptText: string, signal: AbortSignal): Promise<string> {
+async function defaultProbeSession(ctx: ExtensionContext, ref: AgentRef, promptText: string, signal: AbortSignal): Promise<string> {
 	const session = ref.session;
 	if (!session || !isAgentViewSession(session)) {
 		throw new Error("orchestrator session does not expose ephemeral side-turn surface");
 	}
+	const asker = callerSession(ctx);
+	const refusal = asker === undefined ? "the asking session is not registered" : requestRefusal(asker, session.model);
+	if (refusal !== undefined) throw new Error(refusal);
 	const { replyText } = await session.runEphemeralTurn({
 		promptText,
 		minimizeEffort: true,
@@ -206,7 +211,7 @@ async function probeOneOrchestrator(
 	const { ref, priorBrief } = target;
 	const timeoutMs = deps.timeoutMs ?? PROBE_TIMEOUT_MS;
 	const now = deps.now ?? Date.now;
-	const probeSession = deps.probeSession ?? defaultProbeSession;
+	const probeSession = deps.probeSession ?? defaultProbeSession.bind(null, ctx);
 	const judgeBootingBrief = deps.judgeBootingBrief ?? defaultJudgeBootingBrief;
 	const { signal, cleanup } = combineSignals(parentSignal, timeoutMs);
 	try {

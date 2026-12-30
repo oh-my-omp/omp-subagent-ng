@@ -2,13 +2,13 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ExtensionContext, Settings } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { replicaFilePath } from "../extensions/_shared/fork-replica.ts";
 import type { Replica } from "../extensions/fork-task/replica.ts";
 import { writeReplicaFile } from "../extensions/fork-task/replica-file.ts";
-import roleGuard, { readonlyModel, strictToolRefusal } from "../extensions/role-guard/index.ts";
+import { installRoleGuard, readonlyModel, strictToolRefusal } from "../extensions/role-guard/index.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension, MAIN_AGENT } from "./extension-harness.ts";
 
@@ -63,9 +63,10 @@ describe("strict tool allowlist", () => {
 
 describe("role-guard extension", () => {
 	async function setup() {
-		const loaded = await loadExtension((api) => roleGuard(stubExtensionApi({ on: api.on, events: api.events, logger: api.logger })), {
-			cwd: root,
-		});
+		const loaded = await loadExtension(
+			(api) => installRoleGuard(stubExtensionApi({ on: api.on, events: api.events, logger: api.logger })),
+			{ cwd: root },
+		);
 		const sub = (name: string): ExtensionContext =>
 			stubExtensionContext({
 				agent: { kind: "sub", id: `Main.${name}`, name, depth: 1, parentId: "Main" },
@@ -126,19 +127,5 @@ describe("role-guard extension", () => {
 
 		const looseFork = forkCtx("Main.LooseFork", looseSessionFile);
 		expect(await call("bash", looseFork)).toBeUndefined();
-	});
-
-	test("spawning task:readonly without its own override routes it to task:low's model", async () => {
-		const { loaded } = await setup();
-		const session = sessions.create({ settings: Settings.isolated({ "task.agentModelOverrides": { "task:low": "pool/low-model" } }) });
-		AgentRegistry.global().register({ id: "Main", displayName: "Main", kind: "main", session });
-		const ctx = stubExtensionContext({ agent: MAIN_AGENT, cwd: root });
-		const [routed] = await loaded.emit(
-			{ type: "before_subagent_spawn", agent: "task:readonly", invocationKind: "task", patterns: [] },
-			ctx,
-		);
-		expect(routed).toMatchObject({ model: "pool/low-model" });
-		const [other] = await loaded.emit({ type: "before_subagent_spawn", agent: "task:low", invocationKind: "task", patterns: [] }, ctx);
-		expect(other).toBeUndefined();
 	});
 });

@@ -2,15 +2,18 @@ import { z } from "@oh-my-pi/omptype/zod";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createDeltaStream } from "../../omomp-shared/context-delta.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
+import { gated } from "../_shared/activation.ts";
 import { BUDGET_SETTING, type CostedCall, sampleOf } from "../_shared/call-cost.ts";
 import { createGrader } from "../_shared/call-grader.ts";
-import { callerSession, evalToolSession } from "../_shared/caller-session.ts";
+import { callerSession, toolSessionOf } from "../_shared/caller-session.ts";
+import { completionPrelude, preludeInstaller } from "../_shared/completion-prelude.ts";
 import { type DispatchAsk, extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import { sourceEffort } from "../_shared/fork-source.ts";
 import { ORCHESTRATOR_AGENT, SWARM_TOOL } from "../_shared/orchestrator.ts";
 import { type SessionCosts, sessionCosts } from "../_shared/session-costs.ts";
-import { completionPrelude, preludeInstaller } from "./prelude.ts";
+
+const PRELUDE = "omp_subagent_cost";
 
 const itemSchema = z.object({
 	from: z.string().nullable().optional(),
@@ -123,6 +126,7 @@ export function installCostGuard(pi: ExtensionAPI, ask?: DispatchAsk): void {
 	let fault: Fault | undefined;
 	const install = preludeInstaller(
 		completionPrelude(
+			PRELUDE,
 			async (parameters, cell) => {
 				const costs = cell === undefined ? undefined : cells.get(cell);
 				const call = costs && completionCall(costs, parameters);
@@ -143,7 +147,7 @@ export function installCostGuard(pi: ExtensionAPI, ask?: DispatchAsk): void {
 
 	const openCell = (cell: string, ctx: ExtensionContext): void => {
 		const session = callerSession(ctx);
-		const tools = session && evalToolSession(session);
+		const tools = session && toolSessionOf(session, "eval");
 		if (!session) return;
 		if (!tools) {
 			report("every call", ctx);
@@ -179,6 +183,6 @@ export function installCostGuard(pi: ExtensionAPI, ask?: DispatchAsk): void {
 	});
 }
 
-export default function costGuard(pi: ExtensionAPI): void {
+export default gated((pi) => {
 	installCostGuard(pi);
-}
+});

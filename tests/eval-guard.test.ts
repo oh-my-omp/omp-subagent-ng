@@ -186,49 +186,55 @@ function guardedSession(activeTools: readonly string[]) {
 	};
 }
 
-const SWARM_MAIN = ["read", "bash", "eval", "subagent_swarm", "swarm_message"];
-const DIRECT_MAIN = ["read", "bash", "eval", "task", "fork_task", "flow"];
+const MAIN = ["read", "bash", "eval", "task", "subagent_swarm", "swarm_message"];
+const ORCHESTRATOR = ["read", "bash", "eval", "task", "fork_task", "flow"];
 
 describe("eval guard: the refusal follows the session's delegation tools", () => {
-	test("in swarm mode JavaScript agent() and workpool() cells are refused toward subagent_swarm, never the flow tool", async () => {
-		const run = guardedSession(SWARM_MAIN);
+	test("the main session's JavaScript agent() and workpool() cells are refused toward task and subagent_swarm, never an internal tool", async () => {
+		const run = guardedSession(MAIN);
 		for (const code of ['const h = await agent("review PR 670");', 'const p = await workpool("task:low", { name: "p" });']) {
 			const verdict = await run("js", code);
 			expect(verdict?.block).toBe(true);
+			expect(verdict?.reason).toContain("`task` tool");
 			expect(verdict?.reason).toContain("`subagent_swarm` tool");
 			expect(verdict?.reason.split("\n").at(-1)).toBe("help://subagent_swarm/brief");
-			expect(verdict?.reason).not.toContain("through the flow tool");
-			expect(verdict?.reason).not.toContain("help://flow/");
+			expect(verdict?.reason).not.toMatch(/flow|fork_task|swarm mode/);
 		}
 	});
 
-	test("in swarm mode Python agent() and workpool() cells get the JavaScript refusal word for word, and a Python tool.flow() cell runs", async () => {
-		const run = guardedSession(SWARM_MAIN);
+	test("the main session's Python agent() and workpool() cells get the JavaScript refusal word for word, and a tool.task() cell runs", async () => {
+		const run = guardedSession(MAIN);
 		expect((await run("py", 'h = agent("x")'))?.reason).toBe((await run("js", 'const h = await agent("x");'))?.reason);
 		expect((await run("py", 'p = workpool("task:low")'))?.reason).toBe((await run("js", 'const p = await workpool("task:low");'))?.reason);
-		expect(await run("py", 'r = await tool.flow({"op": "status"})')).toBeUndefined();
-		expect(await run("js", 'const r = await tool.flow({ op: "status" });')).toBeUndefined();
+		expect(await run("py", 'r = await tool.task({"tasks": []})')).toBeUndefined();
+		expect(await run("js", "const r = await tool.task({ tasks: [] });")).toBeUndefined();
 	});
 
-	test("in direct mode both languages send subagent calls to the flow tool with the same reason, word for word", async () => {
-		const run = guardedSession(DIRECT_MAIN);
+	test("in the orchestrator both languages send subagent calls to the flow tool with the same reason, word for word", async () => {
+		const run = guardedSession(ORCHESTRATOR);
 		const expected =
-			"This eval cell was not run: it calls `agent()` and `workpool()` from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted; start them through the flow tool instead:\nhelp://flow/file";
+			"This eval cell was not run: it calls `agent()` and `workpool()` from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted. Start them through the flow tool instead:\nhelp://flow/file";
 		expect((await run("js", 'const h = await agent("x");\nconst p = await workpool("task:low");'))?.reason).toBe(expected);
 		expect((await run("py", 'h = agent("x")\np = workpool("task:low")'))?.reason).toBe(expected);
 	});
 
-	test("Python judge(), judge_batch(), completion() and tool.flow() cells run in either mode", async () => {
+	test("Python judge(), judge_batch(), completion() and tool.flow() cells run in every session", async () => {
 		const code = "h = completion('x')\nb = judge_batch(states, q)\nprint(await judge(s, q))\nr = await tool.flow({'op': 'status'})";
-		expect(await guardedSession(SWARM_MAIN)("py", code)).toBeUndefined();
-		expect(await guardedSession(DIRECT_MAIN)("py", code)).toBeUndefined();
+		expect(await guardedSession(MAIN)("py", code)).toBeUndefined();
+		expect(await guardedSession(ORCHESTRATOR)("py", code)).toBeUndefined();
 		expect(await guardedSession(["read", "eval"])("py", code)).toBeUndefined();
 	});
 
-	test("a session with neither flow nor subagent_swarm is refused without pointing at a tool it lacks, the same in both languages", async () => {
+	test("a session with task alone is pointed at task alone", async () => {
+		const verdict = await guardedSession(["read", "eval", "task"])("js", 'await agent("x");');
+		expect(verdict?.reason).toContain("`task` tool");
+		expect(verdict?.reason).not.toMatch(/subagent_swarm|flow/);
+	});
+
+	test("a session that cannot start subagents is refused without pointing at a tool it lacks, the same in both languages", async () => {
 		const run = guardedSession(["read", "eval"]);
 		const verdict = await run("js", 'await agent("x");');
-		expect(verdict?.reason).toContain("This session has no flow tool to start subagents through.");
+		expect(verdict?.reason).toContain("This session has no tool that starts subagents.");
 		expect(verdict?.reason).not.toContain("help://");
 		expect((await run("py", 'agent("x")'))?.reason).toBe(verdict?.reason);
 	});

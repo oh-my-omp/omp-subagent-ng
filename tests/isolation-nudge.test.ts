@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolInfo } from "@oh-my-pi/pi-coding-agent";
 import { taskSchema } from "@oh-my-pi/pi-coding-agent/task/types";
-import isolationNudge from "../extensions/isolation-nudge/index.ts";
+import { installIsolationNudge } from "../extensions/isolation-nudge/index.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { type LogRecord, loadExtension, MAIN_AGENT, recordingLogger } from "./extension-harness.ts";
 
@@ -34,7 +34,9 @@ async function setup(options: { readonly cwd?: string; readonly tools?: () => To
 	const logs: LogRecord[] = [];
 	const loaded = await loadExtension(
 		(api) =>
-			isolationNudge(stubExtensionApi({ on: api.on, events: api.events, getAllTools: api.getAllTools, logger: recordingLogger(logs) })),
+			installIsolationNudge(
+				stubExtensionApi({ on: api.on, events: api.events, getAllTools: api.getAllTools, logger: recordingLogger(logs) }),
+			),
 		{ cwd },
 	);
 	loaded.runtime.getAllTools = options.tools ?? (() => [TASK_TOOL]);

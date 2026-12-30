@@ -1,8 +1,11 @@
 SUBAGENT 陷阱
 =============
 
-这里的 *.md 是本插件随包发布的 agent 定义。下面每一条都是在本机实际观察到的，不是从文档推断的。
-下文提到的宿主设置（`task.disabledAgents`、`task.maxRecursionDepth`、`task.structured`）
+这里的 *.md 是本插件随包发布的 agent 定义，位于 `internal/agents/`。宿主只扫描包根下的
+`agents/`，本身看不到这个目录：插件的模型 allowlist 有效后，插件把 `internal/` 接到会话的
+发现范围上，这些定义才变得可发现。`reviewer` 不在其中，它是宿主内置的定义，原样使用。
+下面每一条都是在本机实际观察到的，不是从文档推断的。下文提到的宿主设置
+（`task.disabledAgents`、`task.maxRecursionDepth`、`task.structured`）
 写在 omp-config 的 `agent/config.yml` 里。
 harness 参考：omp://task-agent-discovery.md、omp://task.md、omp://wait.md
 
@@ -29,31 +32,34 @@ prompt 的措辞无法绕过这一点。
     spawns: "*"        -> 省略的 `agent` 解析为内置的 `task`
     spawns: a, b, c    -> 省略的 `agent` 解析为列出的第一个名字
 
-内置的 `task` 在 `task.disabledAgents` 里（连同 `scout`、`sonic`、
-`security-reviewer`），所以 "*" 加上省略字段就是硬性的 preflight 失败。显式列表顺手堵上
-这个坑——但要慎重选第一项，因为它是不声不响的默认值。`task-high.md` 第一项是
-`task:low`（默认叶子档）；`swarm-orchestrator.md` 保留 `spawns: "*"`，让项目与用户
-agent 仍可派发，它的提示词要求每次调用都写明 `agent`；`task-low.md` 和 `task-mid.md`
-只列 `mentor:default`；`task-free.md` 与 `task-readonly.md` 既不声明 `spawns` 也没有
-`task` 工具。
+在 "*" 下，这个不声不响的默认值就是内置的 `task`，与用户如何配置它无关：如果 `task` 在
+`task.disabledAgents` 里，调用会在 preflight 被拒（第 3 条）；如果不在，调用会悄悄派出
+内置的 `task`，而不是本插件发布的角色。显式列表顺手堵上这个坑——但要慎重选第一项，
+因为它是不声不响的默认值。`task-high.md` 第一项是 `task:low`（默认叶子档）；
+`swarm-orchestrator.md` 保留 `spawns: "*"`，让项目与用户 agent 仍可派发，它的提示词
+要求每次调用都写明 `agent`；`task-low.md` 和 `task-mid.md` 只列 `mentor:default`；
+`task-free.md` 与 `task-readonly.md` 既不声明 `spawns` 也没有 `task` 工具。
 
 
 3. `task.disabledAgents` 里的名字即使列进 allowlist 也会失败
 -------------------------------------------------------------
-目前禁用：task、scout、sonic、security-reviewer。把其中一个写进 `spawns` 不会让它复活：
-任何派生禁用 agent 的尝试（例如带 `spawns: scout` 的内置定义）都会在 preflight 被拒；
-本仓库的 `reviewer.md` 已去掉 `spawns` 与 `task` 工具。普通 `task` 必须显式写 `agent`，否则
+本插件不会禁用宿主的任何默认 agent（`task`、`scout`、`sonic`、`security-reviewer`、
+`reviewer`）；某个名字是否在 `task.disabledAgents` 里，取决于用户自己的配置。但机制
+本身是无条件的：只要名字在列，即使 allowlist 写了它，也会在 preflight 被拒——把名字
+写进 `spawns` 不会让它复活，所以任何派生已禁用 agent 的尝试（例如 `scout` 被禁用时
+派发带 `spawns: scout` 的定义）都会被拒。普通 `task` 调用必须显式写 `agent`，否则
 会掉进第 2 条。
 
 
 4. 递归深度 5：深度 5 的会话是叶子
 ---------------------------------
 `task.maxRecursionDepth` 是 5（OMP 19.4.0 起默认值为 1，会让深度 1 的 worker 没有 `task`
-工具）。深度 5 的会话 `task` 工具被*移除*，派发策略被清空。swarm 模式下主 agent 在深度 0，
-编排者在深度 1，编排者派出的 worker 在深度 2，所以这些 worker 仍能在深度 3 派出自己的
-`mentor:default`；`task:high` worker 可以再展开到深度 3 的 worker，它们的 mentor 在深度 4。
+工具）。深度 5 的会话 `task` 工具被*移除*，派发策略被清空。主会话在深度 0，原生 `task`
+工具保留，同时还有插件的 `subagent_swarm`；`subagent_swarm` 启动的编排者在深度 1，它
+派出的 worker 在深度 2，所以这些 worker 仍能在深度 3 派出自己的 `mentor:default`；
+`task:high` worker 可以再展开到深度 3 的 worker，它们的 mentor 在深度 4。
 
-后果：交给深度 5 会话的东西必须能直接执行，绝不能是“再继续拆分”；深度 5 的 worker 够不到
+后果：交给深度 5 会话的东西必须能原样执行，绝不能是“再继续拆分”；深度 5 的 worker 够不到
 自己的 `mentor:default`。
 
 观察到：处于上限深度的 `task:free` 子代工具列表里没有 `task` 工具。
@@ -63,11 +69,10 @@ agent 仍可派发，它的提示词要求每次调用都写明 `agent`；`task-
 ------------------------------------------------------------
 `task.structured` 为 `true`，所以每个 task 子代都有 `yield` 工具，并且必须用它
 结束：`yield` 的载荷就是父会话收到的结果。这里的定义声明 `output` schema
-`{ report: string }`，例外有三个：`reviewer.md` 保留内置的裁决 schema，
-`swarm-orchestrator.md` 声明 `result`、`evidence`、`open`，`flow-*` 定义不声明，因为 flow
-文件里的每次调用都会传入自己结果的 schema。没有 schema 时结构化运行接受任意对象，每个子代
-自己决定形状。非结构化运行的子代根本没有 `yield` 工具，所以在这些定义仍要求 `yield` 时，不要
-关掉这个设置。
+`{ report: string }`，例外有两个：`swarm-orchestrator.md` 声明 `result`、`evidence`、
+`open`，`flow-*` 定义不声明，因为 flow 文件里的每次调用都会传入自己结果的 schema。
+没有 schema 时结构化运行接受任意对象，每个子代自己决定形状。非结构化运行的子代根本
+没有 `yield` 工具，所以在这些定义仍要求 `yield` 时，不要关掉这个设置。
 
 `mentor-default.md` 声明 `tools: []`，所以 `yield` 是它唯一的工具。它改用纯文本回答时观察到的
 失败链：
@@ -112,8 +117,9 @@ prewalk 清空。调试派发问题时，先确认自己不在 plan mode，否�
 
 10. 改 agent 文件不用重启
 -------------------------
-每次派发前都会重新加载设置、重新发现 agent，所以这里的改动在下一次派发时生效。已经在跑的
-子代保留它启动时的 prompt；活着的 agent 没有热重载。
+每次派发前都会重新加载设置、重新发现 agent，发现范围包括插件生效期间挂上的 `internal/`
+发现根，所以这里的改动在下一次派发时生效。已经在跑的子代保留它启动时的 prompt；
+活着的 agent 没有热重载。
 
 
 11. 名字区分大小写，先到先得
@@ -131,7 +137,8 @@ prewalk 清空。调试派发问题时，先确认自己不在 plan mode，否�
 
 13. 不要在这个目录里留非 agent 的 .md
 ------------------------------------
-这里的每个 .md 都会被当成 agent 定义候选解析。一份普通笔记会在每次发现时产生：
+`internal/` 挂上发现范围时（见引言），这里的每个 .md 都会被当成 agent 定义候选解析。
+一份普通笔记会在每次发现时产生：
 
     warn "Failed to read agent file"
     AgentParsingError: Failed to parse agent: Invalid agent field: .../<file>.md
@@ -168,7 +175,9 @@ frontmatter 键，所以加这个键是安全的。与第 14 条相同，只有 
 `capabilities` 之外的）。与第 14 条相同，只有 YAML 布尔 `true` 算数。仓库自带的
 `task-readonly`、`mentor-default`、`discuss-steady`、`discuss-divergent` 声明了它。
 隔离闸门拒绝把读者以外的 agent 派到共享工作区。以下角色算作读者：工具全是只读工具的、
-声明 `readOnly: true` 的（`reviewer.md`、`task-readonly.md`，以及 `flow-worker` 以外的 `flow-*` 角色，它们
-保留 `bash`），以及声明 `strictTools: true` 且只有只读工具与 `lsp` 的。`fork_task` 会在
+声明 `readOnly: true` 的（`task-readonly.md`，以及 `flow-worker` 以外的 `flow-*` 角色，
+它们保留 `bash`），以及声明 `strictTools: true` 且只有只读工具与 `lsp` 的。宿主内置的
+`reviewer` 按这个标准不算读者：它保留 `bash`，隔离闸门把它当作能写入，派发它必须
+用 `isolated: true`。`fork_task` 会在
 副本上记录来源 agent 名称（`sourceAgent`），因此 `fork:self` 子代继承来源 agent 的
 `strictTools: true` 约束，闸门也按来源 agent 的角色判定分叉。

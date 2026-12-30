@@ -18,12 +18,14 @@ import { generateTaskName, sanitizeAgentId } from "@oh-my-pi/pi-coding-agent/tas
 import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { attachRequestHead } from "../../omomp-shared/request-head.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
+import { gated } from "../_shared/activation.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { createDispatchJudge, type DispatchAsk, type DispatchJudge, extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
 import type { ForkItem } from "../_shared/fork-item.ts";
 import { replicaFilePath } from "../_shared/fork-replica.ts";
 import { type IsolationCandidate, isolationAvailable, refuseSharedWriters } from "../_shared/isolation-gate.ts";
+import { routeSpawn } from "../_shared/model-admission.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import { type ForkWorkspace, resolveForkWorkspace } from "../_shared/workspace.ts";
@@ -53,9 +55,7 @@ const progressSchema = z.object({ progress: z.array(z.object({ index: z.number()
 
 type ForkTaskRuntime = {
 	readonly pi: ExtensionAPI;
-	readonly warn: (message: string, error: unknown) => void;
 	readonly pending: PendingFork[];
-	readonly cloned: WeakSet<AgentSession>;
 	readonly dispatchJudge: DispatchJudge;
 };
 
@@ -75,6 +75,13 @@ async function beforeSubagentSpawn(
 	if (!entry) return;
 	const target = path.join(artifactsDir, `${spawnKey}.jsonl`);
 	try {
+		const caller = callerSession(ctx);
+		if (!caller) throw new Error(`agent \`${ctx.agent.id}\` has no session in the agent registry`);
+		const spawn = entry.model === undefined ? undefined : routeSpawn(caller, event, entry.model);
+		if (spawn?.block) {
+			await discardPending(rt.pending, entry);
+			return spawn;
+		}
 		const occupied = await fs.access(target).then(
 			() => true,
 			() => false,
@@ -87,7 +94,7 @@ async function beforeSubagentSpawn(
 		await moveFile(entry.staging, target);
 		await discardPending(rt.pending, entry);
 		await writeReplicaFile(replicaFilePath(target), entry.replica);
-		return entry.model === undefined ? undefined : { model: entry.model };
+		return spawn;
 	} catch (error) {
 		rt.pi.logger.warn("fork_task: preparing the child conversation failed", { error: errorText(error) });
 		return { block: true, reason: `fork_task: preparing the child conversation failed: ${errorText(error)}` };
@@ -100,7 +107,13 @@ function refuseModelCalls(session: AgentSession, reason: string): void {
 	});
 }
 
-async function beforeAgentStart(rt: ForkTaskRuntime, _event: BeforeAgentStartEvent, ctx: ExtensionContext): Promise<void> {
+type ForkSourceRuntime = {
+	readonly pi: ExtensionAPI;
+	readonly warn: (message: string, error: unknown) => void;
+	readonly cloned: WeakSet<AgentSession>;
+};
+
+async function beforeAgentStart(rt: ForkSourceRuntime, _event: BeforeAgentStartEvent, ctx: ExtensionContext): Promise<void> {
 	const session = callerSession(ctx);
 	if (!session || rt.cloned.has(session)) return;
 	const file = ctx.sessionManager.getSessionFile();
@@ -443,14 +456,19 @@ async function executeForkTask(
 	}
 }
 
-export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): void {
+export function registerForkSource(pi: ExtensionAPI): void {
 	const warn = (message: string, error: unknown) => pi.logger.warn(message, { error: errorText(error) });
 	serveSources(warn);
+	attachRequestHead(pi);
+	pi.on("before_agent_start", beforeAgentStart.bind(null, { pi, warn, cloned: new WeakSet() }));
+	registerSubagentProgress(pi, warn);
+}
+
+export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): void {
+	registerForkSource(pi);
 	const rt: ForkTaskRuntime = {
 		pi,
-		warn,
 		pending: [],
-		cloned: new WeakSet(),
 		dispatchJudge: createDispatchJudge({
 			log: extensionLogger(pi),
 			logPrefix: "omp-subagent-ng fork_task",
@@ -459,10 +477,7 @@ export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): v
 	};
 
 	pi.on("before_subagent_spawn", beforeSubagentSpawn.bind(null, rt));
-	attachRequestHead(pi);
-	pi.on("before_agent_start", beforeAgentStart.bind(null, rt));
 	pi.on("session_shutdown", sessionShutdown.bind(null, rt));
-	registerSubagentProgress(pi, warn);
 
 	registerForkTaskTopics();
 	const tool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
@@ -479,6 +494,7 @@ export function registerForkTask(pi: ExtensionAPI, dispatchAsk?: DispatchAsk): v
 	pi.registerTool(omompTool(tool));
 }
 
-export default function forkTask(pi: ExtensionAPI): void {
-	registerForkTask(pi);
-}
+export default gated((pi, scope) => {
+	if (scope === "swarm") registerForkTask(pi);
+	else registerForkSource(pi);
+});

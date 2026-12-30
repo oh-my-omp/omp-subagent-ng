@@ -12,12 +12,15 @@ import type {
 } from "@oh-my-pi/pi-coding-agent";
 import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, type AsyncJob } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
+import { gated } from "../_shared/activation.ts";
 import { type AgentRow, type AgentStatus, rowsOf, taskSnapshotSchema } from "../_shared/agent-nodes.ts";
 import { type CostedCall, type Grader, sampleOf } from "../_shared/call-cost.ts";
 import { createGrader } from "../_shared/call-grader.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { extensionLogger } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
+import { routeSpawn } from "../_shared/model-admission.ts";
+import { ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
 import { type SessionCosts, sessionCosts } from "../_shared/session-costs.ts";
 import { sessionArtifactsDir } from "../_shared/session-files.ts";
 import { runPrepare, writePrepare } from "../_shared/workspace.ts";
@@ -285,21 +288,25 @@ async function executeFlow(
 	}
 }
 
+const runsFlow = (parent: AgentSession, ownerId: string): boolean =>
+	parent.asyncJobManager
+		?.getAllJobs()
+		.some((job) => job.type === "task" && job.label === "flow" && job.ownerId === ownerId && job.status === "running") === true;
+
 async function reopened(rt: Runtime, ctx: ExtensionContext): Promise<void> {
 	const file = ctx.sessionManager.getSessionFile();
-	if (ctx.agent.kind !== "main" || !file) return;
+	if (ctx.agent.name !== ORCHESTRATOR_AGENT || !file) return;
 	const artifactsDir = sessionArtifactsDir(file);
 	const run = currentRun(rt, artifactsDir);
-	if (!run || run.active) return;
-	const cut = run.journal.state.phase.kind === "running";
-	if (cut && process.argv.includes("--restore")) {
-		const parent = callerSession(ctx);
-		if (!parent) throw new Error("could not resolve the session whose flow goes on");
+	if (run?.journal.state.phase.kind !== "running" || run.active) return;
+	const parent = callerSession(ctx);
+	if (!parent) throw new Error("could not resolve the session whose flow was cut off");
+	if (runsFlow(parent, ctx.agent.id)) return;
+	if (process.argv.includes("--restore")) {
 		launch(rt, ctx, parent, artifactsDir, run, true);
 		return;
 	}
 	settleCut(run);
-	if (run.journal.state.phase.kind !== "stopped") return;
 	rt.pi.sendMessage({ customType: FLOW_MESSAGE, content: report(run.journal), display: true }, { triggerTurn: false });
 }
 
@@ -322,7 +329,10 @@ async function beforeSubagentSpawn(
 			return { block: true, reason: `flow: handing the new session its \`prepare\` command failed: ${errorText(error)}` };
 		}
 	}
-	return prepared.model === undefined ? undefined : { model: prepared.model };
+	if (prepared.model === undefined) return undefined;
+	const parent = callerSession(ctx);
+	if (!parent) return { block: true, reason: "flow: could not resolve the session that starts this agent" };
+	return routeSpawn(parent, event, prepared.model);
 }
 
 async function prepareWorkspace(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
@@ -369,6 +379,7 @@ export function registerFlow(pi: ExtensionAPI, kernelOf: KernelOf): void {
 	pi.registerTool(omompTool(tool));
 }
 
-export default function flow(pi: ExtensionAPI): void {
-	registerFlow(pi, jsKernelOf);
-}
+export default gated((pi, scope) => {
+	if (scope === "swarm") registerFlow(pi, jsKernelOf);
+	else registerEvalGuard(pi);
+});
