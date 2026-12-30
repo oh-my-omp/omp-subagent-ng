@@ -227,12 +227,12 @@ export function checkMainSwarmWrite(
 		case "grandchild":
 			return {
 				kind: "block",
-				reason: `In swarm mode, the main agent cannot message or steer an orchestrator's child directly (\`agent://${target.target}\`). Send a typed \`${SWARM_MESSAGE_TOOL}\` to \`${target.rootId}\` instead.`,
+				reason: `The main agent cannot message or steer an orchestrator's child directly (\`agent://${target.target}\`). Send a typed \`${SWARM_MESSAGE_TOOL}\` to \`${target.rootId}\` instead.`,
 			};
 		case "message":
 			return {
 				kind: "block",
-				reason: `In swarm mode, do not send free-form IRC messages to orchestrator \`${target.rootId}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, \`check_in\`, \`wrap_up\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.rootId}\` has already finished.`,
+				reason: `Do not send free-form IRC messages to orchestrator \`${target.rootId}\` via \`write agent://\`. Use \`${SWARM_MESSAGE_TOOL}\` with an explicit \`kind\` (\`answer\`, \`scope_change\`, \`fact\`, \`check_in\`, \`wrap_up\`, or \`stop\`), or start a new \`${SWARM_TOOL}\` call if \`${target.rootId}\` has already finished.`,
 			};
 		default: {
 			const unreachable: never = target;
@@ -259,7 +259,7 @@ export function evaluateToolCallBoundary(
 	toolName: string,
 	input: unknown,
 	ctx: Pick<ExtensionContext, "agent">,
-	isMainSwarmMode: boolean,
+	swarmOffered: boolean,
 	registry: AgentRegistryApi = AgentRegistry.global(),
 ): BoundaryVerdict {
 	if (ctx.agent.name === ORCHESTRATOR_AGENT) {
@@ -268,7 +268,7 @@ export function evaluateToolCallBoundary(
 	if (ctx.agent.name === FORK_AGENT) {
 		return checkOrchestratorForkToolCall(toolName, ctx.agent.parentId, registry);
 	}
-	if (ctx.agent.kind === "main" && isMainSwarmMode) {
+	if (ctx.agent.kind === "main" && swarmOffered) {
 		return checkMainSwarmWrite(toolName, input, ctx.agent.id, registry);
 	}
 	return { kind: "allow" };

@@ -3,7 +3,7 @@ import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent";
 import { ExtensionRuntime } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import todoOvertime from "../extensions/todo-overtime/index.ts";
+import { installTodoOvertime } from "../extensions/todo-overtime/index.ts";
 import { overtimeNotice, spanQuery } from "../extensions/todo-overtime/notice.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { reportTodoOvertime, type TodoOvertime } from "../omomp-shared/todo-overtime.ts";
@@ -42,7 +42,7 @@ async function agentSession(
 	};
 	const agent: ExtensionAgentIdentity =
 		parentId === undefined ? { kind: "main", id, name: "main", depth: 0 } : { kind: "sub", id, name: "task:low", depth: 1, parentId };
-	const loaded = await loadExtension(todoOvertime, { runtime });
+	const loaded = await loadExtension(installTodoOvertime, { runtime });
 	const ctx = stubExtensionContext({ agent, sessionManager: SessionManager.inMemory("/tmp") });
 	await loaded.emit({ type: "session_start" }, ctx);
 	opened.push(() => loaded.emit({ type: "session_shutdown" }, ctx));

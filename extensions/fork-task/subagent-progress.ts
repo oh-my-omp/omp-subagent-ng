@@ -1,6 +1,6 @@
 import { z } from "@oh-my-pi/omptype/zod";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { ExtensionAPI, ReadonlySessionManager } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ReadonlySessionManager } from "@oh-my-pi/pi-coding-agent";
 import { type AgentRef, AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { sessionFileBelongsToRoot } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import { isAgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
@@ -10,6 +10,7 @@ import {
 	registerCompactHandoff,
 } from "../../omomp-shared/compact-handoff.ts";
 import { callerSession } from "../_shared/caller-session.ts";
+import { admitsModel } from "../_shared/model-admission.ts";
 
 export const PROGRESS_TYPE = "omp-subagent-more.subagent-progress";
 export const GRACE_MS = 10_000;
@@ -90,28 +91,53 @@ function descendsFrom(registry: AgentRegistryApi, ref: AgentRef, rootId: string)
 	return false;
 }
 
-function inFlightSubagents(rootId: string, rootFile: string | undefined): Subagent[] {
+type InFlight = { readonly asked: readonly Subagent[]; readonly unlisted: readonly string[] };
+
+function inFlightSubagents(ctx: Pick<ExtensionContext, "agent" | "sessionManager">): InFlight {
+	const asker = callerSession(ctx);
+	const rootId = ctx.agent.id;
+	const rootFile = ctx.sessionManager.getSessionFile();
 	const registry = AgentRegistry.global();
-	return registry.list().flatMap((ref) => {
+	const asked: Subagent[] = [];
+	const unlisted: string[] = [];
+	for (const ref of registry.list()) {
 		const session = ref.session;
-		if (ref.kind !== "sub" || !registry.isRunning(ref)) return [];
-		if (session === null || !isAgentViewSession(session) || !descendsFrom(registry, ref, rootId)) return [];
-		if (rootFile !== undefined && (ref.sessionFile === null || !sessionFileBelongsToRoot(ref.sessionFile, rootFile))) return [];
-		return [
-			{
-				id: ref.id,
-				ask: async (signal: AbortSignal) =>
-					(
-						await session.runEphemeralTurn({
-							promptText: QUESTION,
-							minimizeEffort: true,
-							purpose: "subagent-progress",
-							signal,
-						})
-					).replyText,
-			},
-		];
-	});
+		if (ref.kind !== "sub" || !registry.isRunning(ref)) continue;
+		if (session === null || !isAgentViewSession(session) || !descendsFrom(registry, ref, rootId)) continue;
+		if (rootFile !== undefined && (ref.sessionFile === null || !sessionFileBelongsToRoot(ref.sessionFile, rootFile))) continue;
+		if (asker === undefined || session.model === undefined || !admitsModel(asker, session.model)) {
+			unlisted.push(ref.id);
+			continue;
+		}
+		asked.push({
+			id: ref.id,
+			ask: async (signal: AbortSignal) =>
+				(
+					await session.runEphemeralTurn({
+						promptText: QUESTION,
+						minimizeEffort: true,
+						purpose: "subagent-progress",
+						signal,
+					})
+				).replyText,
+		});
+	}
+	return { asked, unlisted };
+}
+
+function progressClaim({ asked, unlisted }: { readonly asked: readonly string[]; readonly unlisted: readonly string[] }): string {
+	const claims: string[] = [];
+	if (asked.length > 0) {
+		claims.push(
+			`\`omp-subagent-ng\` (\`<subagent-progress>\`) is querying live subagents (${asked.join(", ")}) out-of-band during compaction and will splice their live progress block and \`agent://\`/\`history://\` handles right after the compaction boundary — NEVER write prose subagent inventories or status tables.`,
+		);
+	}
+	if (unlisted.length > 0) {
+		claims.push(
+			`These subagents are still running and get no progress block, because their models are not in \`task.perCallModelAllow\`: ${unlisted.join(", ")}. Name them as running; \`history://<id>\` shows their progress.`,
+		);
+	}
+	return claims.join(" ");
 }
 
 function recordedProgress(manager: ReadonlySessionManager, compactedAt: number): string | undefined {
@@ -162,22 +188,19 @@ export function registerSubagentProgress(pi: ExtensionAPI, warn: (message: strin
 
 	registerCompactHandoff(
 		pi,
-		defineStatefulHarnessHandoff<{ readonly subagentIds: readonly string[] }>({
+		defineStatefulHarnessHandoff<{ readonly asked: readonly string[]; readonly unlisted: readonly string[] }>({
 			pluginId: "omp-subagent-ng",
 			inactiveClaim:
 				"`omp-subagent-ng` (`<subagent-progress>`) confirms zero in-flight subagents at compaction — NEVER report historical prefix subagents as still running or write subagent status rosters/tables.",
 			captureState(compactCtx) {
 				const extCtx = compactCtx.extensionCtx;
-				const subagents = extCtx ? inFlightSubagents(extCtx.agent.id, extCtx.sessionManager.getSessionFile()) : [];
-				const running = extCtx ? stateOf(extCtx.sessionManager).running : undefined;
-				if (subagents.length === 0 && running === undefined) return null;
-				return {
-					subagentIds: subagents.length > 0 ? subagents.map((s) => s.id) : [...(running?.inquiry.order ?? [])],
-				};
+				if (extCtx === undefined) return null;
+				const live = inFlightSubagents(extCtx);
+				const asked =
+					live.asked.length > 0 ? live.asked.map(({ id }) => id) : (stateOf(extCtx.sessionManager).running?.inquiry.order ?? []);
+				return asked.length === 0 && live.unlisted.length === 0 ? null : { asked, unlisted: live.unlisted };
 			},
-			renderCompactPromptClaim(s) {
-				return `\`omp-subagent-ng\` (\`<subagent-progress>\`) is querying live subagents (${s.subagentIds.join(", ")}) out-of-band during compaction and will splice their live progress block and \`agent://\`/\`history://\` handles right after the compaction boundary — NEVER write prose subagent inventories or status tables.`;
-			},
+			renderCompactPromptClaim: progressClaim,
 			renderPostCompactInjection() {
 				return { source: PROGRESS_TYPE, delivery: "plugin-managed" };
 			},
@@ -187,7 +210,7 @@ export function registerSubagentProgress(pi: ExtensionAPI, warn: (message: strin
 	pi.on("session.compacting", (_event, ctx) => {
 		const state = stateOf(ctx.sessionManager);
 		state.running?.stop();
-		const subagents = inFlightSubagents(ctx.agent.id, ctx.sessionManager.getSessionFile());
+		const subagents = inFlightSubagents(ctx).asked;
 		if (subagents.length === 0) return undefined;
 		const inquiry = startInquiry(
 			subagents.map((subagent) => ({

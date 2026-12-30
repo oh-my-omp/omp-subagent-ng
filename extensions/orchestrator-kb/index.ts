@@ -2,9 +2,10 @@ import type { AgentSession, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-
 import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { defineStatefulHarnessHandoff, getSharedCompactCoordinator, registerCompactHandoff } from "../../omomp-shared/compact-handoff.ts";
 import { createDeltaStream, hasEffectiveBlock } from "../../omomp-shared/context-delta.ts";
+import { gated } from "../_shared/activation.ts";
 import { callerSession } from "../_shared/caller-session.ts";
-import { mainMode } from "../_shared/delegation-mode.ts";
 import { errorText } from "../_shared/errors.ts";
+import { requestRefusal } from "../_shared/model-admission.ts";
 import { DELEGATION_TOOLS, ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
 import {
 	type EphemeralTurnRunner,
@@ -35,7 +36,6 @@ export interface OrchestratorKbOptions {
 	readonly kbRoot?: string;
 	readonly registry?: AgentRegistryApi;
 	readonly resolveActiveModels?: (session: AgentSession, cwd: string) => Promise<ReadonlySet<string>>;
-	readonly isDirectMain?: (ctx: ExtensionContext) => Promise<boolean>;
 	readonly runSideTurnForSession?: (session: AgentSession) => EphemeralTurnRunner | undefined;
 	readonly now?: () => number;
 	readonly idleCooldownMs?: number;
@@ -112,13 +112,12 @@ function observeSettledFlowJobs(session: AgentSession, schedulerId: string, stat
 	}
 }
 
-async function defaultIsDirectMain(ctx: ExtensionContext): Promise<boolean> {
-	const mode = await mainMode(ctx);
-	return mode !== undefined && mode.kind !== "swarm";
-}
-
 function defaultRunSideTurn(session: AgentSession): EphemeralTurnRunner {
-	return (options) => session.runEphemeralTurn(options);
+	return async (options) => {
+		const refusal = requestRefusal(session, session.model);
+		if (refusal !== undefined) throw new Error(refusal);
+		return session.runEphemeralTurn(options);
+	};
 }
 
 export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbOptions = {}): void {
@@ -126,7 +125,6 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 	const kbRoot = resolveKbRoot({ kbRoot: options.kbRoot });
 	const registry = options.registry ?? AgentRegistry.global();
 	const resolveActive = options.resolveActiveModels ?? resolveActiveBoundModels;
-	const isDirectMain = options.isDirectMain ?? defaultIsDirectMain;
 	const sideTurnOf = options.runSideTurnForSession ?? defaultRunSideTurn;
 	const now = options.now ?? Date.now;
 	const idleCooldownMs = options.idleCooldownMs ?? MIN_IDLE_HARVEST_COOLDOWN_MS;
@@ -170,19 +168,10 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 		});
 	};
 
-	const detectScheduler = async (ctx: ExtensionContext): Promise<boolean> => {
+	const detectScheduler = (ctx: ExtensionContext): boolean => {
 		const state = stateOf(ctx.sessionManager);
-		if (ctx.agent.name === ORCHESTRATOR_AGENT) {
-			state.isScheduler = true;
-			return true;
-		}
-		if (ctx.agent.kind === "main") {
-			const direct = await isDirectMain(ctx);
-			state.isScheduler = direct;
-			return direct;
-		}
-		state.isScheduler = false;
-		return false;
+		state.isScheduler = ctx.agent.name === ORCHESTRATOR_AGENT;
+		return state.isScheduler;
 	};
 
 	const renderSnapshot = (
@@ -201,14 +190,13 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 		});
 	};
 
-	const bindTopics = async (ctx: ExtensionContext): Promise<void> => {
+	const bindTopics = (ctx: ExtensionContext): void => {
 		try {
 			const session = callerSession(ctx);
 			if (session === undefined) return;
 			const cwd = ctx.cwd ?? session.sessionManager.getCwd();
 			const state = stateOf(ctx.sessionManager);
-			const isScheduler = await detectScheduler(ctx);
-			if (isScheduler) subscribeFlowJobs(session, ctx.agent.id, state);
+			if (detectScheduler(ctx)) subscribeFlowJobs(session, ctx.agent.id, state);
 			attachOrchestratorKbTopics(session, {
 				kbRoot,
 				cwd,
@@ -287,10 +275,8 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 				"Orchestrator model impressions and orchestration tips (`omp-subagent-ng/orch-kb`) are managed out-of-band; NEVER summarize or echo prior orchestrator knowledge reminders.",
 			captureState(compactCtx) {
 				const extCtx = compactCtx.extensionCtx;
-				if (extCtx === undefined) return null;
+				if (extCtx?.agent.name !== ORCHESTRATOR_AGENT) return null;
 				const state = states.get(extCtx.sessionManager);
-				const isScheduler = extCtx.agent.name === ORCHESTRATOR_AGENT || (extCtx.agent.kind === "main" && state?.isScheduler === true);
-				if (!isScheduler) return null;
 				const rendered = renderSnapshot(
 					compactCtx.cwd,
 					state?.activeModels,
@@ -308,13 +294,13 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 		}),
 	);
 
-	pi.on("session_start", async (_event, ctx) => {
-		await bindTopics(ctx);
+	pi.on("session_start", (_event, ctx) => {
+		bindTopics(ctx);
 	});
 
-	pi.on("session_switch", async (_event, ctx) => {
+	pi.on("session_switch", (_event, ctx) => {
 		abortInFlight(ctx.sessionManager);
-		await bindTopics(ctx);
+		bindTopics(ctx);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
@@ -324,8 +310,7 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 	pi.on("before_agent_start", async (event, ctx) => {
 		try {
 			if (event.reason === "revive") return undefined;
-			const isScheduler = await detectScheduler(ctx);
-			if (!isScheduler) return undefined;
+			if (!detectScheduler(ctx)) return undefined;
 			const branch = ctx.sessionManager.getBranch();
 			if (branch.some((entry) => entry.type === "compaction")) return undefined;
 			if (hasEffectiveBlock(ctx, ORCHESTRATOR_KB_SOURCE)) return undefined;
@@ -391,8 +376,7 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		try {
-			const isScheduler = await detectScheduler(ctx);
-			if (!isScheduler) return undefined;
+			if (!detectScheduler(ctx)) return undefined;
 			const outcome = await triggerHarvest(ctx, preCompactTimeoutMs, event.signal);
 			if (outcome.kind === "committed") {
 				getSharedCompactCoordinator().invalidatePrepared(ctx.sessionManager);
@@ -404,6 +388,6 @@ export function installOrchestratorKb(pi: ExtensionAPI, options: OrchestratorKbO
 	});
 }
 
-export default function orchestratorKb(pi: ExtensionAPI): void {
-	installOrchestratorKb(pi);
-}
+export default gated((pi, scope) => {
+	if (scope === "swarm") installOrchestratorKb(pi);
+});

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { AgentRegistry, type RegisterInput } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { orchestrationRoom } from "../extensions/_shared/delegation-mode.ts";
+import { orchestrationRoom } from "../extensions/_shared/orchestration-room.ts";
 import {
 	checkMainSwarmWrite,
 	checkOrchestratorEval,
@@ -20,7 +20,7 @@ import {
 	formatKilledNotice,
 	parseConflictReply,
 } from "../extensions/swarm/conflict.ts";
-import swarm from "../extensions/swarm/index.ts";
+import { installSwarm } from "../extensions/swarm/index.ts";
 import { executeSwarmMessage, formatTypedMessageEnvelope, parseSwarmMessage } from "../extensions/swarm/messages.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "../extensions/swarm/preflight.ts";
 import { mainToolSet, orchestratorToolSet } from "../extensions/swarm/tools.ts";
@@ -31,42 +31,15 @@ const sessions = hostSessions();
 afterEach(() => sessions.disposeAll());
 afterAll(() => sessions.close());
 
-const REGISTERED = new Set(["read", "bash", "task", "fork_task", "flow", "subagent_swarm", "swarm_message"]);
-
 describe("main tool set", () => {
-	test("swarm hides task, fork_task and flow and activates subagent_swarm and swarm_message", () => {
-		expect(mainToolSet(["read", "task", "bash", "fork_task", "flow"], REGISTERED, "swarm")).toEqual([
-			"read",
-			"bash",
-			"subagent_swarm",
-			"swarm_message",
-		]);
+	test("the swarm tools join the active set and every other tool, task included, stays", () => {
+		expect(mainToolSet(["read", "task", "bash"], true)).toEqual(["read", "task", "bash", "subagent_swarm", "swarm_message"]);
+		expect(mainToolSet(["read", "task", "subagent_swarm", "swarm_message"], true)).toBeUndefined();
 	});
 
-	test("swarm leaves an already swapped set alone", () => {
-		expect(mainToolSet(["read", "bash", "subagent_swarm", "swarm_message"], REGISTERED, "swarm")).toBeUndefined();
-	});
-
-	test("swarm hides a delegation tool that came back after the swap", () => {
-		expect(mainToolSet(["read", "subagent_swarm", "swarm_message", "task"], REGISTERED, "swarm")).toEqual([
-			"read",
-			"subagent_swarm",
-			"swarm_message",
-		]);
-	});
-
-	test("direct restores the registered delegation tools when swarm tools were active", () => {
-		expect(
-			mainToolSet(
-				["read", "subagent_swarm", "swarm_message"],
-				new Set(["read", "task", "flow", "subagent_swarm", "swarm_message"]),
-				"direct",
-			),
-		).toEqual(["read", "task", "flow"]);
-	});
-
-	test("direct changes nothing when swarm tools were never active", () => {
-		expect(mainToolSet(["read", "task", "fork_task", "flow"], REGISTERED, "direct")).toBeUndefined();
+	test("without room for an orchestrator only the swarm tools leave", () => {
+		expect(mainToolSet(["read", "task", "subagent_swarm", "swarm_message"], false)).toEqual(["read", "task"]);
+		expect(mainToolSet(["read", "task"], false)).toBeUndefined();
 	});
 
 	test("orchestratorToolSet strips only wait, keeping edit, ast_edit and delete in the prefix its forks share", () => {
@@ -844,7 +817,7 @@ describe("hard boundaries", () => {
 	});
 
 	test("swarm tool_call hook enforces completion() model gate only in swarm:orchestrator sessions", async () => {
-		const loaded = await loadExtension(swarm);
+		const loaded = await loadExtension((pi) => installSwarm(pi, "swarm"));
 		const orchestratorCtx = stubExtensionContext({
 			agent: { kind: "sub", id: "Orch", name: "swarm:orchestrator", depth: 1, parentId: "Main" },
 		});
@@ -935,7 +908,7 @@ describe("hard boundaries", () => {
 	});
 
 	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as observed-result probing into a flow", () => {
-		const prompt = readFileSync(join(import.meta.dir, "..", "agents", "swarm-orchestrator.md"), "utf8");
+		const prompt = readFileSync(join(import.meta.dir, "..", "internal", "agents", "swarm-orchestrator.md"), "utf8");
 		expect(prompt).not.toContain("subagent_usage");
 		expect(prompt).not.toContain("estimate cost");
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
@@ -971,7 +944,7 @@ describe("hard boundaries", () => {
 		expect(checkOrchestratorToolCall("yield", { type: "result", data: { result: "done" } }, "Orch", regAllIdle).kind).toBe("allow");
 	});
 
-	test("main in swarm mode cannot message grandchildren or send free-form IRC to orchestrators, but control subpaths pass", () => {
+	test("main cannot message grandchildren or send free-form IRC to orchestrators, but control subpaths pass", () => {
 		const reg = registryWith([
 			orchestrator({ id: "NativePort", parentId: "Main", name: "swarm:orchestrator", status: "running" }),
 			orchestrator({ id: "NativePort.Layout", parentId: "NativePort", name: "astra", status: "running" }),
@@ -997,7 +970,7 @@ describe("hard boundaries", () => {
 		expect(
 			evaluateToolCallBoundary(
 				"write",
-				{ path: "agent://NativePort", content: "direct mode" },
+				{ path: "agent://NativePort", content: "no swarm tools here" },
 				{ agent: { id: "Main", kind: "main", depth: 0, name: "Main" } },
 				false,
 				reg,

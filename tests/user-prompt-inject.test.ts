@@ -7,7 +7,7 @@ import type { ToolResultMessage, UserMessage } from "@oh-my-pi/pi-ai";
 import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import userPromptInject from "../extensions/user-prompt-inject/index.ts";
+import { installUserPromptInject } from "../extensions/user-prompt-inject/index.ts";
 import { COMPACT_REGISTRY_SYMBOL } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { USER_INTENT_ENTRY, USER_INTENT_SOURCE, USER_INTENT_SYMBOL, type UserIntentSnapshot } from "../omomp-shared/user-intent.ts";
@@ -76,7 +76,7 @@ async function start(cwd: string, agent: ExtensionAgentIdentity = WORKER, sessio
 	const events = {};
 	const loaded = await loadExtension(
 		(api) =>
-			userPromptInject(
+			installUserPromptInject(
 				stubExtensionApi({
 					on: api.on,
 					appendEntry: () => {},
@@ -235,7 +235,7 @@ describe("user-prompt-inject", () => {
 		expect(await worker.context()).toBeUndefined();
 	});
 
-	test("userPromptInject idempotently attaches the shared user-intent coordinator on the main session", async () => {
+	test("installUserPromptInject idempotently attaches the shared user-intent coordinator on the main session", async () => {
 		Reflect.deleteProperty(globalThis, USER_INTENT_SYMBOL);
 		Reflect.deleteProperty(globalThis, COMPACT_REGISTRY_SYMBOL);
 		const events = {};
@@ -249,8 +249,8 @@ describe("user-prompt-inject", () => {
 				events: events as unknown as Parameters<typeof stubExtensionApi>[0]["events"],
 				logger: recordingLogger([]),
 			});
-		userPromptInject(makeApi());
-		userPromptInject(makeApi());
+		installUserPromptInject(makeApi());
+		installUserPromptInject(makeApi());
 		expect(compactingHandlers.length).toBe(1);
 		const sm = SessionManager.inMemory(root);
 		sm.appendMessage(userPrompt("main goal"));

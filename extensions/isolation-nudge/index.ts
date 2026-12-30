@@ -1,4 +1,5 @@
 import { type ExtensionAPI, type TaskItem, type TaskParams, z, type zod } from "@oh-my-pi/pi-coding-agent";
+import { gated } from "../_shared/activation.ts";
 import { errorText } from "../_shared/errors.ts";
 import { type IsolationCandidate, refuseSharedWriters } from "../_shared/isolation-gate.ts";
 import { FORK_AGENT, ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
@@ -41,7 +42,11 @@ const toCandidates = (items: readonly TaskItem[]): readonly IsolationCandidate[]
 		return [{ label: item.name ?? `${agent || "task"} #${index + 1}`, agent, isolated: item.isolated === true }];
 	});
 
-export default function isolationNudge(pi: ExtensionAPI): void {
+export default gated((pi, scope) => {
+	if (scope === "swarm") installIsolationNudge(pi);
+});
+
+export function installIsolationNudge(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "task") return undefined;
 		try {

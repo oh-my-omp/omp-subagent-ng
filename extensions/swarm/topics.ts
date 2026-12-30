@@ -12,7 +12,7 @@ Topics — read the one a call needs before making it:
 
 const BRIEF = `# Briefing an orchestrator
 
-You talk with the user; the orchestrator does the orchestrating. It plans the goal, runs and checks subagents itself, and returns the deliverable. It decides how many subagents to run, which models, what each reads, what is forked and what is checked. Brief it with what it needs to balance cost against correctness, not with a plan: never name a number of subagents, never split the work for it, and never tell it to take over implementation edits itself.
+Your own \`task\` tool and this one work side by side: start a few subagents yourself with \`task\` when you want to read their results directly, and hand over a goal here when it needs planning, several rounds or checking. You talk with the user; the orchestrator does the orchestrating. It plans the goal, runs and checks subagents itself, and returns the deliverable. It decides how many subagents to run, which models, what each reads, what is forked and what is checked. Brief it with what it needs to balance cost against correctness, not with a plan: never name a number of subagents, never split the work for it, and never tell it to take over implementation edits itself.
 
 ## Fields
 
@@ -45,7 +45,7 @@ You talk with the user; the orchestrator does the orchestrating. It plans the go
 
 ## Model
 
-The orchestrator runs on the model set for \`swarm:orchestrator\` in \`task.agentModelOverrides\`, else on your model.`;
+The orchestrator runs on the model set for \`swarm:orchestrator\` in \`task.agentModelOverrides\`, else on your model. It and every subagent below it use only models listed in \`task.perCallModelAllow\`: when the orchestrator's model is not listed, the call is refused with the setting to change.`;
 
 const RULES = `# Messaging a running orchestrator
 

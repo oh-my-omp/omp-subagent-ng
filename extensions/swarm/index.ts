@@ -7,23 +7,29 @@ import type {
 	TaskItem,
 	ToolDefinition,
 } from "@oh-my-pi/pi-coding-agent";
-import { cfgTaskMaxRecursionDepth } from "@oh-my-pi/pi-coding-agent/task/settings";
+import { cfgDisabledExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
 import { applyActiveTools } from "../../omomp-shared/active-tools.ts";
 import { tr } from "../../omomp-shared/i18n.ts";
 import { omompTool } from "../../omomp-shared/tool-entry.ts";
+import { gated } from "../_shared/activation.ts";
 import { callerSession } from "../_shared/caller-session.ts";
-import { type Delegation, depthProblem, mainMode, orchestrationRoom } from "../_shared/delegation-mode.ts";
 import { errorText } from "../_shared/errors.ts";
+import { offerInternalSkills, publishRoster } from "../_shared/internal-root.ts";
+import { depthProblem } from "../_shared/orchestration-room.ts";
 import { ORCHESTRATOR_AGENT, SWARM_MESSAGE_TOOL, SWARM_TOOL } from "../_shared/orchestrator.ts";
+import type { SessionScope } from "../_shared/session-scope.ts";
 import { type BoundaryVerdict, checkOrchestratorEval, evaluateToolCallBoundary, isTerminalYieldInput } from "./boundary.ts";
 import { assignmentOf, type Brief, paramsSchema, solutionSpaceOf } from "./brief.ts";
 import { evaluateOrchestratorConflicts, formatConflictReport, formatKilledNotice } from "./conflict.ts";
 import { handBackVerdict } from "./hand-back.ts";
 import { executeSwarmMessage, swarmMessageParamsSchema } from "./messages.ts";
+import { installModelGuard } from "./model-guard.ts";
 import { orchestratorContext, runSwarmPreflight, runtimeEnvironmentLines } from "./preflight.ts";
 import { mainToolSet, orchestratorToolSet } from "./tools.ts";
 import { DESCRIPTION, docTopics, MESSAGE_DESCRIPTION, messageDocTopics, registerSwarmTopics } from "./topics.ts";
+
+const FORK_TASK_EXTENSION = "extension-module:fork-task";
 
 type SwarmState = {
 	readonly briefs: WeakMap<AgentSession, Map<string, Brief>>;
@@ -69,40 +75,24 @@ const startedText = (id: string, killedNotice: string): string => {
 
 type Report = "notify" | "quiet";
 
-async function mainDelegation(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
-	const mode = await mainMode(ctx);
-	if (mode === undefined) return undefined;
-	switch (mode.kind) {
-		case "direct":
-		case "swarm":
-			return mode.kind;
-		case "no-room": {
-			if (report === "notify") {
-				const problem = `omp-subagent-ng: swarm mode is off for this session: ${mode.problem}`;
-				pi.logger.warn(problem);
-				if (ctx.hasUI) ctx.ui.notify(problem, "warning");
-			}
-			return "direct";
-		}
-		default: {
-			const unreachable: never = mode;
-			return unreachable;
-		}
+async function alignMain(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<void> {
+	const session = callerSession(ctx);
+	if (session !== undefined) await publishRoster(session);
+	const problem = depthProblem(ctx);
+	if (problem !== undefined && report === "notify") {
+		const notice = `omp-subagent-ng: \`${SWARM_TOOL}\` is off in this session: ${problem}`;
+		pi.logger.warn(notice);
+		if (ctx.hasUI) ctx.ui.notify(notice, "warning");
 	}
+	const next = mainToolSet(pi.getActiveTools(), problem === undefined);
+	if (next !== undefined) await applyActiveTools(pi, next);
 }
 
-async function alignSessionTools(pi: ExtensionAPI, ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> {
-	if (ctx.agent.name === ORCHESTRATOR_AGENT) {
-		const next = orchestratorToolSet(pi.getActiveTools());
-		if (next !== undefined) await applyActiveTools(pi, next);
-		return undefined;
-	}
-	const delegation = await mainDelegation(pi, ctx, report);
-	if (delegation === undefined) return undefined;
-	const registered = new Set(pi.getAllTools().map((tool) => tool.name));
-	const next = mainToolSet(pi.getActiveTools(), registered, delegation);
+async function alignOrchestrator(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+	const session = callerSession(ctx);
+	if (session !== undefined) await offerInternalSkills(session);
+	const next = orchestratorToolSet(pi.getActiveTools());
 	if (next !== undefined) await applyActiveTools(pi, next);
-	return delegation;
 }
 
 async function executeSwarm(
@@ -119,8 +109,8 @@ async function executeSwarm(
 		const brief = paramsSchema.parse(rawParams);
 		const parent = callerSession(ctx);
 		if (!parent) return fail(`agent \`${ctx.agent.id}\` has no session in the agent registry.`);
-		const maxRecursionDepth = cfgTaskMaxRecursionDepth.get(parent.settings);
-		if (!orchestrationRoom(maxRecursionDepth, ctx.agent.depth)) return fail(`${depthProblem(maxRecursionDepth, ctx.agent.depth)}.`);
+		const noRoom = depthProblem(ctx);
+		if (noRoom !== undefined) return fail(`${noRoom}.`);
 		if (!parent.asyncJobManager) {
 			return fail("the orchestrator runs as a background job; this session has no background job manager.");
 		}
@@ -136,8 +126,8 @@ async function executeSwarm(
 			}
 
 			const cwd = ctx.cwd ?? parent.sessionManager.getCwd();
-			const hasForkTask = parent.getToolByName("fork_task") !== undefined;
-			const preflight = await runSwarmPreflight(cwd, hasForkTask);
+			const hasForkTask = !cfgDisabledExtensions.get(parent.settings).includes(FORK_TASK_EXTENSION);
+			const preflight = await runSwarmPreflight(cwd, hasForkTask, parent.effectiveExtensionRoots);
 			const item: TaskItem = {
 				name: brief.name ?? "Swarm",
 				agent: ORCHESTRATOR_AGENT,
@@ -171,9 +161,12 @@ async function orchestratorVerdict(toolName: string, input: unknown, ctx: Extens
 	return { kind: "allow" };
 }
 
-export default function swarm(pi: ExtensionAPI): void {
+export default gated((pi, scope) => {
+	installSwarm(pi, scope);
+});
+
+function registerSwarmTools(pi: ExtensionAPI, state: SwarmState): void {
 	registerSwarmTopics();
-	const state = createSwarmState();
 	const swarmTool: ToolDefinition<typeof paramsSchema> & { docTopics(): Readonly<Record<string, string>> } = {
 		name: SWARM_TOOL,
 		label: tr("Swarm", "编排"),
@@ -197,19 +190,28 @@ export default function swarm(pi: ExtensionAPI): void {
 	};
 	pi.registerTool(omompTool(swarmTool));
 	pi.registerTool(omompTool(messageTool));
+}
 
-	const align = (ctx: ExtensionContext, report: Report): Promise<Delegation | undefined> =>
-		alignSessionTools(pi, ctx, report).catch((error: unknown) => {
-			const problem = `omp-subagent-ng: applying the delegation setting failed: ${errorText(error)}`;
+export function installSwarm(pi: ExtensionAPI, scope: SessionScope): void {
+	const state = createSwarmState();
+	if (scope === "main") registerSwarmTools(pi, state);
+	installModelGuard(pi, scope);
+
+	const align = async (ctx: ExtensionContext, report: Report): Promise<void> => {
+		try {
+			if (scope === "main") await alignMain(pi, ctx, report);
+			else if (ctx.agent.name === ORCHESTRATOR_AGENT) await alignOrchestrator(pi, ctx);
+		} catch (error) {
+			const problem = `omp-subagent-ng: setting up this session's tools failed: ${errorText(error)}`;
 			pi.logger.warn(problem);
 			if (ctx.hasUI) ctx.ui.notify(problem, "error");
-			return undefined;
-		});
+		}
+	};
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "write" && state.inFlightDeliveries.has(event.toolCallId)) return undefined;
-		const isMainSwarm = ctx.agent.kind === "main" && (await mainDelegation(pi, ctx, "quiet")) === "swarm";
-		const boundary = evaluateToolCallBoundary(event.toolName, event.input, ctx, isMainSwarm);
+		const swarmOffered = scope === "main" && depthProblem(ctx) === undefined;
+		const boundary = evaluateToolCallBoundary(event.toolName, event.input, ctx, swarmOffered);
 		const verdict = boundary.kind === "allow" ? await orchestratorVerdict(event.toolName, event.input, ctx) : boundary;
 		return verdict.kind === "block" ? { block: true, reason: verdict.reason } : undefined;
 	});

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Tool, ToolSession } from "@oh-my-pi/pi-coding-agent";
 import { InternalUrlRouter } from "@oh-my-pi/pi-coding-agent/internal-urls/router";
 import { canonicalizeModelId, classifyTipScope, modelSlug } from "../extensions/orchestrator-kb/admission.ts";
-import orchestratorKb from "../extensions/orchestrator-kb/index.ts";
+import { installOrchestratorKb } from "../extensions/orchestrator-kb/index.ts";
 import { renderInjectionContent } from "../extensions/orchestrator-kb/render.ts";
 import {
 	commitKbPatch,
@@ -292,7 +292,7 @@ describe("help://task dynamic topic binding and budgeted rendering", () => {
 	});
 
 	test("orchestratorKb extension registers no slash commands and no new tools", async () => {
-		const loaded = await loadExtension(orchestratorKb);
+		const loaded = await loadExtension((pi) => installOrchestratorKb(pi));
 		expect(loaded.extension.commands.size).toBe(0);
 		expect(loaded.extension.tools.size).toBe(0);
 	});

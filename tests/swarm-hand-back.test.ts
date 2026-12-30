@@ -9,7 +9,7 @@ import { checkoutOf, recordPassingCheck } from "../extensions/_shared/checkout-c
 import { ORCHESTRATOR_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { registerFlow } from "../extensions/flow/index.ts";
 import { assignmentOf, type Brief, paramsSchema } from "../extensions/swarm/brief.ts";
-import swarm from "../extensions/swarm/index.ts";
+import { installSwarm } from "../extensions/swarm/index.ts";
 import { executeSwarmMessage } from "../extensions/swarm/messages.ts";
 import { stubExtensionContext } from "../omomp-shared/host-stub.ts";
 import { hostSessions, loadExtension } from "./extension-harness.ts";
@@ -63,7 +63,7 @@ const orchestratorContext = (manager: SessionManager) =>
 	});
 
 async function finalYield(manager: SessionManager, input: Record<string, unknown> = { data: { result: "done" } }) {
-	const loaded = await loadExtension(swarm, { cwd: manager.getCwd() });
+	const loaded = await loadExtension((pi) => installSwarm(pi, "swarm"), { cwd: manager.getCwd() });
 	return loaded.toolCall({ type: "tool_call", toolName: "yield", toolCallId: "y-1", input }, orchestratorContext(manager));
 }
 

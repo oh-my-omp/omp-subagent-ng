@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { Agent } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
+import type { Api, AssistantMessage, Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import {
 	AgentSession,
 	type Extension,
@@ -24,6 +24,8 @@ import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { logger } from "@oh-my-pi/pi-utils";
 
 export const MAIN_AGENT: ExtensionAgentIdentity = { kind: "main", id: "Main", name: "main", depth: 0 };
+
+export const allowlist = (...models: readonly string[]) => ({ "task.perCallModel": "on", "task.perCallModelAllow": [...models] }) as const;
 
 export function assistantToolCall(id: string, name: string, args: Record<string, unknown>, timestamp = 0): AssistantMessage {
 	return {
@@ -187,7 +189,7 @@ type SessionOptions = Partial<
 	Pick<
 		ConstructorParameters<typeof AgentSession>[0],
 		"additionalExtensionPaths" | "agentId" | "asyncJobManager" | "sessionManager" | "settings" | "toolRegistry"
-	>
+	> & { readonly model: Model<Api> }
 >;
 
 export type HostSessions = {
@@ -205,7 +207,7 @@ export function hostSessions(): HostSessions {
 		modelRegistry,
 		create: (options = {}) => {
 			const session = new AgentSession({
-				agent: new Agent(),
+				agent: new Agent(options.model === undefined ? {} : { initialState: { model: options.model } }),
 				settings: options.settings ?? Settings.isolated(),
 				sessionManager: options.sessionManager ?? SessionManager.inMemory(process.cwd()),
 				modelRegistry,

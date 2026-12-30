@@ -15,7 +15,7 @@ import { bindAgent } from "../extensions/subagent-usage/agents.ts";
 import { hostSessions } from "./extension-harness.ts";
 
 const REPO_ROOT = join(import.meta.dir, "..");
-const AGENTS_DIR = join(REPO_ROOT, "agents");
+const AGENTS_DIR = join(REPO_ROOT, "internal", "agents");
 const scratch = mkdtempSync(join(tmpdir(), "osm-roster-roles-"));
 mkdirSync(join(scratch, ".omp"), { recursive: true });
 symlinkSync(AGENTS_DIR, join(scratch, ".omp", "agents"));
@@ -37,7 +37,6 @@ const EXPECTED_ROSTER_ROLES: Readonly<Record<string, string>> = {
 	"discuss:divergent": "@discuss-divergent",
 	"discuss:steady": "@discuss-steady",
 	"mentor:default": "@mentor-default",
-	reviewer: "@reviewer",
 };
 
 const MODEL_LESS_AGENTS: readonly string[] = [
@@ -56,7 +55,7 @@ async function discoverShippedAgents() {
 }
 
 describe("roster frontmatter modelRoles bindings", () => {
-	test("the 9 fixed roster definitions bind to colon-free @<role> aliases and expand through modelRoles", async () => {
+	test("the fixed roster definitions bind to colon-free @<role> aliases and expand through modelRoles", async () => {
 		const agents = await discoverShippedAgents();
 		const settings = Settings.isolated({
 			modelRoles: {
@@ -67,7 +66,6 @@ describe("roster frontmatter modelRoles bindings", () => {
 				"discuss-divergent": "anthropic/claude-opus-5-6:medium",
 				"discuss-steady": "anthropic/claude-sonnet-5-6:high",
 				"mentor-default": "anthropic/claude-opus-5-6:medium",
-				reviewer: "anthropic/claude-sonnet-5-6:high",
 			},
 		});
 

@@ -23,24 +23,26 @@ type Language = z.infer<typeof cellSchema>["language"];
 
 const REFUSED: readonly Refused[] = ["agent", "workpool"];
 
-type Topic = "help://flow/file" | "help://subagent_swarm/brief";
+export type Delegator = "flow" | "task and swarm" | "task" | "swarm" | "none";
 
-export type Delegator = "flow" | typeof SWARM_TOOL | "none";
+const SWARM_WAY = `hand a goal that needs subagents to an orchestrator with the \`${SWARM_TOOL}\` tool`;
 
-type FlowlessDelegator = Exclude<Delegator, "flow">;
-
-const FLOWLESS: Readonly<Record<FlowlessDelegator, { readonly sentence: string; readonly topics: readonly Topic[] }>> = {
-	[SWARM_TOOL]: {
-		sentence: `This session delegates in swarm mode, where the flow tool is not available: hand subagent work to an orchestrator with the \`${SWARM_TOOL}\` tool.`,
+const GUIDANCE: Readonly<Record<Delegator, { readonly sentence: string; readonly topics: readonly string[] }>> = {
+	flow: { sentence: "Start them through the flow tool instead:", topics: ["help://flow/file"] },
+	"task and swarm": {
+		sentence: `Start them with the \`task\` tool instead, or ${SWARM_WAY}:`,
 		topics: ["help://subagent_swarm/brief"],
 	},
-	none: { sentence: "This session has no flow tool to start subagents through.", topics: [] },
+	task: { sentence: "Start them with the `task` tool instead.", topics: [] },
+	swarm: { sentence: `Instead, ${SWARM_WAY}:`, topics: ["help://subagent_swarm/brief"] },
+	none: { sentence: "This session has no tool that starts subagents.", topics: [] },
 };
 
 export function delegatorOf(activeTools: readonly string[]): Delegator {
 	if (activeTools.includes("flow")) return "flow";
-	if (activeTools.includes(SWARM_TOOL)) return SWARM_TOOL;
-	return "none";
+	const swarm = activeTools.includes(SWARM_TOOL);
+	if (activeTools.includes("task")) return swarm ? "task and swarm" : "task";
+	return swarm ? "swarm" : "none";
 }
 
 export type Script = { readonly path: string; readonly code: string };
@@ -132,10 +134,9 @@ const listed = (names: readonly Refused[]): string => {
 };
 
 export function refusal(names: readonly Refused[], delegator: Delegator): string {
-	const lead = `This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted`;
-	if (delegator === "flow") return [`${lead}; start them through the flow tool instead:`, "help://flow/file"].join("\n");
-	const { sentence, topics } = FLOWLESS[delegator];
-	return [`${lead}. ${sentence}`, ...topics].join("\n");
+	const { sentence, topics } = GUIDANCE[delegator];
+	const lead = `This eval cell was not run: it calls ${listed(names)} from the eval prelude. Subagents started from an eval cell are cancelled when the cell is interrupted. ${sentence}`;
+	return [lead, ...topics].join("\n");
 }
 
 export async function inspectEval(toolName: string, input: unknown, load: Load, delegator: Delegator): Promise<string | null> {

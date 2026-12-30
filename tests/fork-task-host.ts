@@ -32,7 +32,7 @@ import { FORK_AGENT } from "../extensions/_shared/orchestrator.ts";
 import { sessionArtifactsDir } from "../extensions/_shared/session-files.ts";
 import { registerForkTask } from "../extensions/fork-task/index.ts";
 import { stubExtensionApi } from "../omomp-shared/host-stub.ts";
-import { type LogRecord, recordingLogger } from "./extension-harness.ts";
+import { allowlist, type LogRecord, recordingLogger } from "./extension-harness.ts";
 
 export type ForkHostApi = "openai-completions" | "anthropic-messages" | "openai-responses";
 
@@ -427,7 +427,7 @@ export type ForkHost = {
 	close(): Promise<void>;
 };
 
-const SETTINGS = { "task.maxRecursionDepth": 2 } as const;
+const SETTINGS = { "task.maxRecursionDepth": 2, ...allowlist(`${PROVIDER}/${MODEL_ID}`) } as const;
 
 const ask: DispatchAsk = () => async () => ({ kind: "text", text: "split: false\nreport-limit: false" });
 

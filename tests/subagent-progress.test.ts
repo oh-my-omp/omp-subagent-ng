@@ -1,6 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { CompactionSummaryMessage } from "@oh-my-pi/pi-agent-core/compaction/messages";
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { getBundledModel } from "@oh-my-pi/pi-catalog";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { AgentSessionHandle, AgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -16,7 +19,26 @@ import {
 } from "../extensions/fork-task/subagent-progress.ts";
 import { type FileOpsPruneReport, getSharedCompactCoordinator } from "../omomp-shared/compact-handoff.ts";
 import { stubExtensionApi, stubExtensionContext } from "../omomp-shared/host-stub.ts";
-import { assistantToolCall, loadExtension, MAIN_AGENT, toolResult } from "./extension-harness.ts";
+import { allowlist, assistantToolCall, hostSessions, loadExtension, MAIN_AGENT, toolResult } from "./extension-harness.ts";
+
+const LISTED = getBundledModel("anthropic", "claude-haiku-4-5");
+const UNLISTED = getBundledModel("anthropic", "claude-sonnet-4-5");
+const sessions = hostSessions();
+afterAll(async () => {
+	await sessions.disposeAll();
+	sessions.close();
+});
+
+function registerRoot(): void {
+	AgentRegistry.global().register({
+		id: "root-agent",
+		displayName: "Main",
+		kind: "main",
+		status: "running",
+		session: sessions.create({ settings: Settings.isolated(allowlist(`${LISTED.provider}/${LISTED.id}`)) }),
+		sessionFile: null,
+	});
+}
 
 type Probe = {
 	readonly subagent: Subagent;
@@ -195,6 +217,7 @@ function rootContext() {
 function progressSession(
 	runStartedAt: number | undefined,
 	reply: () => string,
+	model: Model<Api> = LISTED,
 ): AgentSessionHandle & Pick<AgentViewSession, "activeToolExecutionUpdates" | "runEphemeralTurn"> {
 	const sessionManager = SessionManager.inMemory("/repo");
 	const unexpected = (): never => {
@@ -210,7 +233,7 @@ function progressSession(
 		hasPendingWake: false,
 		messages: [],
 		sessionFile: undefined,
-		model: undefined,
+		model,
 		thinkingLevel: undefined,
 		servingModel: undefined,
 		effectiveExtensionRoots: { explicit: [], configured: [], configuredLevel: "project", mode: "explicit-only" },
@@ -263,6 +286,7 @@ function progressSession(
 }
 
 describe("registerSubagentProgress compact handoff", () => {
+	beforeEach(registerRoot);
 	afterEach(() => {
 		AgentRegistry.resetGlobalForTests();
 	});
@@ -322,9 +346,43 @@ describe("registerSubagentProgress compact handoff", () => {
 		expect(handoff?.claim).toContain("<subagent-progress>");
 		expect(handoff?.injection).toEqual({ source: PROGRESS_TYPE, delivery: "plugin-managed" });
 	});
+
+	test("a running subagent on an unlisted model is reported as running and never sent a question", async () => {
+		const asked: string[] = [];
+		const loaded = await loadExtension((pi) => registerSubagentProgress(pi, () => {}));
+		AgentRegistry.global().register({
+			id: "Native-1",
+			displayName: "task",
+			kind: "sub",
+			parentId: "root-agent",
+			status: "running",
+			session: progressSession(
+				Date.now(),
+				() => {
+					asked.push("Native-1");
+					return "working";
+				},
+				UNLISTED,
+			),
+			sessionFile: null,
+		});
+		const ctx = rootContext();
+		await loaded.emit({ type: "session.compacting", sessionId: ctx.sessionManager.getSessionId(), messages: [] }, ctx);
+		const snapshot = getSharedCompactCoordinator().prepareSnapshot(
+			{ cwd: "/repo", branchEntries: [], messagesToSummarize: [], extensionCtx: ctx },
+			EMPTY_PRUNE_REPORT,
+		);
+
+		expect(asked).toEqual([]);
+		expect(snapshot.inactiveStatefulPluginIds).not.toContain("omp-subagent-ng");
+		const claim = snapshot.activeHandoffs.find((entry) => entry.pluginId === "omp-subagent-ng")?.claim;
+		expect(claim).toContain("still running");
+		expect(claim).toContain("Native-1");
+	});
 });
 
 describe("registerSubagentProgress asks only in-flight subagents", () => {
+	beforeEach(registerRoot);
 	afterEach(() => {
 		AgentRegistry.resetGlobalForTests();
 	});

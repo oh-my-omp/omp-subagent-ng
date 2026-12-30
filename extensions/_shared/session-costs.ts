@@ -6,7 +6,7 @@ import { cfgTaskEnableEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
 import manifest from "../../package.json";
 import { availableAgents, bindAgent } from "./agent-bindings.ts";
 import { BUDGET_SETTING, type CostedCall, type CostLimit, CostMeter, type CostScope, type Effort, type Grader } from "./call-cost.ts";
-import { evalToolSession } from "./caller-session.ts";
+import { toolSessionOf } from "./caller-session.ts";
 
 const PLUGIN = "omp-subagent-ng";
 
@@ -51,7 +51,7 @@ async function readBudget(cwd: string): Promise<number> {
 }
 
 function hostBudgetLeft(session: AgentSession): CostLimit | undefined {
-	const tools = evalToolSession(session);
+	const tools = toolSessionOf(session, "eval");
 	const turn = tools?.getTurnBudget?.();
 	if (turn !== undefined && turn.total !== null) {
 		return turn.hard ? { tokens: Math.max(0, turn.total - turn.spent), source: "turn" } : undefined;

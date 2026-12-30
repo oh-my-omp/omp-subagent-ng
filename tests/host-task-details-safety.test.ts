@@ -10,7 +10,7 @@ import { resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
 import { parseFrontmatter } from "@oh-my-pi/pi-utils/frontmatter";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const AGENTS_DIR = join(REPO_ROOT, "agents");
+const AGENTS_DIR = join(REPO_ROOT, "internal", "agents");
 
 function taskResult(id: string, details: unknown): ToolResultMessage {
 	return {

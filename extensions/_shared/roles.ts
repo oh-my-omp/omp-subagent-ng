@@ -4,6 +4,7 @@ import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { resolveRoleChain } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { MODEL_ROLE_IDS, roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { kindOf } from "@oh-my-pi/pi-coding-agent/judgment";
+import { admitsModel } from "./model-admission.ts";
 import { sessionSettings } from "./settings.ts";
 
 type RoleLevel = "off" | (typeof THINKING_EFFORTS)[number];
@@ -32,6 +33,7 @@ export function roleModels(ctx: ExtensionContext, roles: readonly string[]): Rol
 			const label = modelLabel(candidate.model);
 			if (seen.has(label)) continue;
 			seen.add(label);
+			if (!admitsModel({ settings, modelRegistry: ctx.modelRegistry }, candidate.model)) continue;
 			const level = candidate.thinkingLevel;
 			out.push({
 				role,

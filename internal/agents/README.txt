@@ -1,10 +1,15 @@
 SUBAGENT PITFALLS
 =================
 
-The *.md files here are the agent definitions this plugin ships. Every item below was
-observed on this machine, not inferred from docs. The host settings named below
-(`task.disabledAgents`, `task.maxRecursionDepth`, `task.structured`) live in omp-config's
-`agent/config.yml`. Harness references: omp://task-agent-discovery.md, omp://task.md, omp://wait.md
+The *.md files here are the agent definitions this plugin ships, under `internal/agents/`.
+The host only scans the package's top-level `agents/`, so it does not see these definitions
+by itself: once the plugin's model allowlist is valid, the plugin attaches `internal/` to
+a session's discovery roots, and only then do these definitions become discoverable.
+`reviewer` is not one of them; it is the host's bundled definition, used as-is. Every
+item below was observed on this machine, not inferred from docs. The host settings named
+below (`task.disabledAgents`, `task.maxRecursionDepth`, `task.structured`) live in
+omp-config's `agent/config.yml`. Harness references: omp://task-agent-discovery.md,
+omp://task.md, omp://wait.md
 
 This file is .txt on purpose. See item 13.
 Simplified Chinese version: README.zh-CN.txt (same items, kept in step with this file).
@@ -30,35 +35,40 @@ The two forms differ in what an omitted `agent` field resolves to:
     spawns: "*"        -> omitted `agent` resolves to the bundled `task`
     spawns: a, b, c    -> omitted `agent` resolves to the first listed name
 
-The bundled `task` sits in `task.disabledAgents` (along with `scout`,
-`sonic`, `security-reviewer`), so "*" plus an omitted field is a hard
-preflight failure. An explicit list closes that trap for free — but choose the first
-entry deliberately, because it is the silent default. `task-high.md` lists `task:low`
-(the default leaf tier) first; `swarm-orchestrator.md` keeps `spawns: "*"` so project and
-user agents stay reachable, and its prompt makes it name `agent` on every call;
-`task-low.md` and `task-mid.md` list only `mentor:default`; `task-free.md` and
-`task-readonly.md` omit `spawns` and the `task` tool altogether.
+Under "*" that silent default is the bundled `task`, whatever the user has configured
+for it: if `task` is in `task.disabledAgents` the call fails preflight (item 3), and if
+it is not, the call quietly spawns the bundled `task` instead of a shipped role. An
+explicit list closes that trap — but choose the first entry deliberately, because it is
+the silent default. `task-high.md` lists `task:low` (the default leaf tier) first;
+`swarm-orchestrator.md` keeps `spawns: "*"` so project and user agents stay reachable,
+and its prompt makes it name `agent` on every call; `task-low.md` and `task-mid.md`
+list only `mentor:default`; `task-free.md` and `task-readonly.md` omit `spawns` and the
+`task` tool altogether.
 
 
 3. Names in `task.disabledAgents` fail even when allowlisted
 -------------------------------------------------------------
-Currently disabled: task, scout, sonic, security-reviewer. Listing one in `spawns`
-does not revive it — any attempt to spawn a disabled agent (such as bundled
-definitions with `spawns: scout`) fails preflight; this repo's `reviewer.md` omits
-`spawns` and `task` altogether. Ordinary `task` calls must name `agent` explicitly;
-relying on the default walks into item 2.
+This plugin does not disable any of the host's default agents (`task`, `scout`,
+`sonic`, `security-reviewer`, `reviewer`); whether a name sits in
+`task.disabledAgents` is the user's own configuration. The mechanism itself is
+unconditional, though: a name that *is* listed there fails preflight even when an
+allowlist names it — listing one in `spawns` does not revive it, so any attempt to
+spawn a disabled agent (such as a definition with `spawns: scout` while `scout` is
+disabled) is refused. Ordinary `task` calls must name `agent` explicitly; relying on
+the default walks into item 2.
 
 
 4. Recursion depth 5: depth-5 sessions are leaves
 -------------------------------------------------
 `task.maxRecursionDepth` is 5 (OMP's default is 1 since 19.4.0, which would leave
 depth-1 workers without `task`). A session at depth 5 has its `task` tool *stripped* and
-its spawn policy cleared. In swarm mode the main agent sits at depth 0, the orchestrator
-at depth 1 and the workers it dispatches at depth 2, so every such worker still reaches
-its own `mentor:default` at depth 3; a `task:high` worker can fan out to depth-3 workers,
-which reach their mentors at depth 4.
+its spawn policy cleared. The main session sits at depth 0 and keeps its native `task`
+tool alongside the plugin's `subagent_swarm`; the orchestrator that `subagent_swarm`
+starts sits at depth 1 and the workers it dispatches at depth 2, so every such worker
+still reaches its own `mentor:default` at depth 3; a `task:high` worker can fan out to
+depth-3 workers, which reach their mentors at depth 4.
 
-Consequence: whatever is handed to a session at depth 5 must be directly executable,
+Consequence: whatever is handed to a session at depth 5 must be executable as-is,
 never "decompose this further", and a worker at depth 5 cannot reach its own
 `mentor:default`.
 
@@ -69,11 +79,11 @@ Observed: a `task:free` child at the cap had no `task` tool in its tool list.
 ------------------------------------------------------------------------------
 `task.structured` is `true`, so every task child has the `yield` tool and
 must finish through it: the `yield` payload is the result its parent receives. The
-definitions here declare the `output` schema `{ report: string }`, with three exceptions:
-`reviewer.md` keeps the bundled verdict schema, `swarm-orchestrator.md` declares `result`,
-`evidence` and `open`, and the `flow-*` definitions declare none, since each call in a flow
-file passes the schema of its own result. Without a schema a structured run accepts any
-object and each child picks its own shape. Without structured mode a child gets no `yield`
+definitions here declare the `output` schema `{ report: string }`, with two exceptions:
+`swarm-orchestrator.md` declares `result`, `evidence` and `open`, and the `flow-*`
+definitions declare none, since each call in a flow file passes the schema of its own
+result. Without a schema a structured run accepts any object and each child picks its
+own shape. Without structured mode a child gets no `yield`
 tool at all, so do not turn the setting off while these definitions require `yield`.
 
 `mentor-default.md` declares `tools: []`, so `yield` is its only tool. Observed failure
@@ -123,7 +133,8 @@ rather than the agent definition.
 
 10. Editing an agent file needs no restart
 -------------------------------------------
-Settings are reloaded and agents rediscovered before each dispatch, so an edit here
+Settings are reloaded and agents rediscovered before each dispatch, over discovery
+roots that include the attached `internal/` while the plugin is active, so an edit here
 takes effect on the next spawn. Already-running children keep the prompt they started
 with; there is no hot reload for a live agent.
 
@@ -145,8 +156,8 @@ warning instead of expecting a failure at the call site.
 
 13. Do not leave a non-agent .md in this directory
 ---------------------------------------------------
-Every .md here is parsed as an agent-definition candidate. A plain note produces, on
-every discovery pass:
+With `internal/` attached (see the introduction), every .md here is parsed as an
+agent-definition candidate. A plain note produces, on every discovery pass:
 
     warn "Failed to read agent file"
     AgentParsingError: Failed to parse agent: Invalid agent field: .../<file>.md
@@ -189,8 +200,10 @@ tool outside `tools` and `yield`, and every `lsp` action that is not a read
 `true` counts. The shipped `task-readonly`, `mentor-default`, `discuss-steady` and
 `discuss-divergent` declare it. The isolation gate refuses to dispatch an agent into
 the shared checkout unless its role is a reader: its tools are all read-only, it
-declares `readOnly: true` (`reviewer.md`, `task-readonly.md` and the `flow-*` roles
-other than `flow-worker`, which keep `bash`), or it declares `strictTools: true` with only
-read-only tools and `lsp`. `fork_task` records the source agent's name
+declares `readOnly: true` (`task-readonly.md` and the `flow-*` roles other than
+`flow-worker`, which keep `bash`), or it declares `strictTools: true` with only
+read-only tools and `lsp`. The host's bundled `reviewer` is not a reader under this
+test: it keeps `bash`, so the gate treats it as able to write, and dispatching it
+requires `isolated: true`. `fork_task` records the source agent's name
 (`sourceAgent`) on the fork replica so `fork:self` children inherit `strictTools: true`
 enforcement, and the gate judges a fork by its source agent's role.

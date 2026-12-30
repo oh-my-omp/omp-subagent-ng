@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { parseTodoOvertimeReport, TODO_OVERTIME_EVENT } from "../../omomp-shared/todo-overtime.ts";
+import { gated } from "../_shared/activation.ts";
 import { errorText } from "../_shared/errors.ts";
 import { overtimeNotice } from "./notice.ts";
 import { openOvertimeRelay } from "./relay.ts";
@@ -10,7 +11,11 @@ export const OVERTIME_NOTICE_TYPE = "omp-subagent-ng.todo-overtime";
 const addressOf = (agentId: string | undefined): string | undefined =>
 	agentId === undefined ? undefined : AgentRegistry.global().get(agentId)?.session?.instanceKey;
 
-export default function todoOvertime(pi: ExtensionAPI): void {
+export default gated((pi) => {
+	installTodoOvertime(pi);
+});
+
+export function installTodoOvertime(pi: ExtensionAPI): void {
 	let context: ExtensionContext | undefined;
 	const bind = (_event: unknown, ctx: ExtensionContext): void => {
 		context = ctx;

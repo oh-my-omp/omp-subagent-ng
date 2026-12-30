@@ -1,17 +1,11 @@
 import { z } from "@oh-my-pi/omptype/zod";
-import type {
-	AgentSession,
-	BeforeSubagentSpawnEvent,
-	BeforeSubagentSpawnEventResult,
-	ExtensionAPI,
-	ExtensionContext,
-	ToolCallEventResult,
-} from "@oh-my-pi/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@oh-my-pi/pi-coding-agent";
 import { cfgTaskAgentModelOverrides } from "@oh-my-pi/pi-coding-agent/task/settings";
+import { gated } from "../_shared/activation.ts";
 import { strictToolsOf } from "../_shared/agent-definition.ts";
 import { callerSession } from "../_shared/caller-session.ts";
-import { errorText } from "../_shared/errors.ts";
 import { readReplicaSourceAgent, replicaFilePath } from "../_shared/fork-replica.ts";
+import { provideSpawnModel } from "../_shared/model-admission.ts";
 import { FORK_AGENT } from "../_shared/orchestrator.ts";
 
 export const READONLY_AGENT = "task:readonly";
@@ -71,7 +65,11 @@ async function resolveStrictPolicy(
 	return declared === undefined ? undefined : { agentName, declared };
 }
 
-export default function roleGuard(pi: ExtensionAPI): void {
+export default gated((pi) => {
+	installRoleGuard(pi);
+});
+
+export function installRoleGuard(pi: ExtensionAPI): void {
 	const strictBySession = new WeakMap<AgentSession, Promise<StrictPolicy | undefined>>();
 
 	const strictPolicy = (ctx: ExtensionContext): Promise<StrictPolicy | undefined> => {
@@ -93,16 +91,12 @@ export default function roleGuard(pi: ExtensionAPI): void {
 		return reason === undefined ? undefined : { block: true, reason };
 	});
 
-	pi.on("before_subagent_spawn", (event: BeforeSubagentSpawnEvent, ctx): BeforeSubagentSpawnEventResult | undefined => {
-		if (event.agent !== READONLY_AGENT) return undefined;
-		try {
-			const settings = callerSession(ctx)?.settings;
-			if (settings === undefined) return undefined;
-			const model = readonlyModel(cfgTaskAgentModelOverrides.get(settings));
+	pi.on("session_start", (_event, ctx) => {
+		const session = callerSession(ctx);
+		if (session === undefined) return;
+		provideSpawnModel(session, ({ agent }) => {
+			const model = agent === READONLY_AGENT ? readonlyModel(cfgTaskAgentModelOverrides.get(session.settings)) : undefined;
 			return model === undefined ? undefined : { model, note: `${READONLY_AGENT} runs on the model set for ${READONLY_MODEL_SOURCE}` };
-		} catch (error) {
-			pi.logger.warn("omp-subagent-ng role guard: resolving the task:readonly model failed", { error: errorText(error) });
-			return undefined;
-		}
+		});
 	});
 }
