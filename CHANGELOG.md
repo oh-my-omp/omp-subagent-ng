@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
 ### Breaking Changes
 
 - The plugin now stays inactive until omp is configured with a valid subagent model allowlist on this machine: `task.perCallModel` must be `on` and `task.perCallModelAllow` a non-empty list of exact `provider/model-id` entries that omp knows, that are available now, and that this machine's `modelRoles` or the main session's own model grants. One bad entry invalidates the whole list; without a valid list omp shows one error naming every problem, and the plugin adds nothing to the session — no tools, commands, interception or injected context — until omp is restarted with a fixed configuration.
