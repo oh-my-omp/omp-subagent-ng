@@ -6,6 +6,10 @@
 
 - Updated the shared copies of `compact-handoff.ts`, `request-head.ts`, `user-intent.ts` to oh-my-omp/shared@756efe6.
 
+### Fixed
+
+- On omp 19.8.15 and later, a session that also runs omp-config is again told about a changed system prompt or tool list in one reminder instead of several that contradict each other ([oh-my-omp/omp-config#719](https://github.com/oh-my-omp/omp-config/issues/719)).
+
 ## [0.16.0] - 2026-12-30
 
 ### Added
