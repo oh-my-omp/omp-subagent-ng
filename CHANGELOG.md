@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the shared copies of `compact-handoff.ts`, `request-head.ts`, `user-intent.ts` to oh-my-omp/shared@756efe6.
+
 ## [0.16.0] - 2026-12-30
 
 ### Added
