@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2027-01-02
+
 ### Added
 
 - Added a report when a project allowlist shares no admitted model with the machine's allowlist
