@@ -65,7 +65,7 @@ export function installModelGuard(pi: ExtensionAPI, scope: SessionScope): void {
 		const session = callerSession(ctx);
 		if (session === undefined || unhook !== undefined) return;
 		unhook = session.agent.addBeforeModelCallHook(() => {
-			const refusal = requestRefusal(session, session.model);
+			const refusal = requestRefusal(session, session.model, session.thinkingLevel);
 			if (refusal !== undefined) throw new Error(refusal);
 		});
 		guardCompletions(pi, session);

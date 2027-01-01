@@ -344,7 +344,7 @@ const judge = async (ports: CompletionJudgePorts, ctx: ExtensionContext, prompt:
 		case "no-model":
 			return {
 				kind: "unknown",
-				why: `no model: assign @${ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model to a model in task.perCallModelAllow`,
+				why: `no model: assign @${ROLE}, @${JUDGE_SHARED_ROLE} or the default role in /model to a model and effort in task.perCallModelAllow`,
 			};
 		case "deadline":
 			return { kind: "unknown", why: "deadline" };

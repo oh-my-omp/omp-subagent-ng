@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { BeforeSubagentSpawnEvent } from "@oh-my-pi/pi-coding-agent";
 import { loadBundledAgents } from "@oh-my-pi/pi-coding-agent/task/agents";
 import { discoverAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
@@ -14,6 +15,7 @@ import {
 	LISTED,
 	openWorld,
 	SPARE,
+	THINKER,
 	UNLISTED,
 	type World,
 	type WorldOptions,
@@ -148,6 +150,52 @@ describe("every request of a swarm session goes to a listed model", () => {
 		expect(completionRefusal(session, "@task-low")).toBeUndefined();
 		expect(completionRefusal(session, "@task-mid")).toContain(SPARE);
 		expect(completionRefusal(session, undefined)).toContain(UNLISTED);
+	});
+});
+
+describe("an entry with an effort admits its model only at that effort", () => {
+	async function limited(effort: ThinkingLevel) {
+		const world = await openWorld(configured([LISTED, `${THINKER}:low`]));
+		worlds.push(world);
+		const main = await world.main();
+		const orchestrator = await world.child(main, {
+			id: "Swarm",
+			name: "swarm:orchestrator",
+			parentId: "Main",
+			depth: 1,
+			model: "thinker",
+			effort,
+		});
+		return { world, orchestrator };
+	}
+
+	test("a spawn keeps the listed effort, drops another one, and is refused when nothing is left", async () => {
+		const { runner } = (await limited(ThinkingLevel.Low)).orchestrator;
+		expect(await runner.emitBeforeSubagentSpawn(spawn("task:mid", [`${THINKER}:low`]))).toBeUndefined();
+		expect(await runner.emitBeforeSubagentSpawn(spawn("task:mid", [THINKER]))).toBeUndefined();
+		expect(await runner.emitBeforeSubagentSpawn(spawn("task:mid", [`${THINKER}:high`, LISTED]))).toMatchObject({ model: [LISTED] });
+		const refused = await runner.emitBeforeSubagentSpawn(spawn("task:mid", [`${THINKER}:high`]));
+		expect(refused?.block).toBe(true);
+		expect(refused?.reason).toContain(`${THINKER} at high effort (listed only at low)`);
+	});
+
+	test("a request is sent at the listed effort and refused at another one", async () => {
+		const low = await limited(ThinkingLevel.Low);
+		await low.orchestrator.session.prompt("LOW-TURN");
+		expect(JSON.stringify(low.world.requests)).toContain("LOW-TURN");
+
+		const high = await limited(ThinkingLevel.High);
+		await high.orchestrator.session.prompt("HIGH-TURN");
+		expect(JSON.stringify(high.world.requests)).not.toContain("HIGH-TURN");
+		const last = high.orchestrator.session.messages.findLast((message) => message.role === "assistant");
+		expect(last?.role === "assistant" ? last.errorMessage : undefined).toContain(`${THINKER} at high effort (listed only at low)`);
+	});
+
+	test("completion() is held to the effort its role asks for", async () => {
+		const { session } = (await limited(ThinkingLevel.Low)).orchestrator;
+		expect(completionRefusal(session, "@task-high")).toBeUndefined();
+		expect(completionRefusal(session, "@task-high:high")).toContain(`${THINKER} at high effort`);
+		expect(completionRefusal(session, "default")).toContain(`${THINKER} at its default effort`);
 	});
 });
 

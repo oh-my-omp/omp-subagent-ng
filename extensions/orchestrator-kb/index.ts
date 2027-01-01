@@ -5,7 +5,7 @@ import { createDeltaStream, hasEffectiveBlock } from "../../omomp-shared/context
 import { gated } from "../_shared/activation.ts";
 import { callerSession } from "../_shared/caller-session.ts";
 import { errorText } from "../_shared/errors.ts";
-import { requestRefusal } from "../_shared/model-admission.ts";
+import { requestRefusal, sideTurnEffort } from "../_shared/model-admission.ts";
 import { DELEGATION_TOOLS, ORCHESTRATOR_AGENT } from "../_shared/orchestrator.ts";
 import {
 	type EphemeralTurnRunner,
@@ -114,7 +114,7 @@ function observeSettledFlowJobs(session: AgentSession, schedulerId: string, stat
 
 function defaultRunSideTurn(session: AgentSession): EphemeralTurnRunner {
 	return async (options) => {
-		const refusal = requestRefusal(session, session.model);
+		const refusal = requestRefusal(session, session.model, sideTurnEffort(session));
 		if (refusal !== undefined) throw new Error(refusal);
 		return session.runEphemeralTurn(options);
 	};

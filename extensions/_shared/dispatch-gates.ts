@@ -289,7 +289,7 @@ export function createRoleAsk(log: DispatchLogger, logPrefix: string, roles: rea
 	return (ctx) => {
 		let resolved: ResolvedRoles | undefined;
 		return async (systemPrompt, prompt, signal, budget) => {
-			resolved ??= resolveRoles(ctx, roles);
+			resolved ??= resolveRoles(ctx, roles, MEDIUM_EFFORT);
 			const reply = await completeResolvedRoles(
 				ctx,
 				resolved,

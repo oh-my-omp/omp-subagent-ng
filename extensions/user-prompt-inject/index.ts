@@ -297,7 +297,9 @@ export function installUserPromptInject(pi: ExtensionAPI): void {
 		ports: {
 			resolveModels: (ctx, roles) => {
 				const session = callerSession(ctx);
-				return session === undefined ? [] : resolveOnlineRoleModels(ctx, roles).filter(({ model }) => admitsModel(session, model));
+				return session === undefined
+					? []
+					: resolveOnlineRoleModels(ctx, roles).filter(({ model, level }) => admitsModel(session, model, level));
 			},
 		},
 	});

@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import {
 	type AgentSession,
 	type CreateAgentSessionOptions,
@@ -25,11 +26,12 @@ export const SPARE = "pool/spare";
 export const UNLISTED = "pool/unlisted";
 export const UNGRANTED = "pool/ungranted";
 export const SIGNED_OUT = "dark/signed-out";
+export const THINKER = "pool/thinker";
 
 export type Config = Readonly<Record<string, unknown>>;
 
 export const configured = (allow: readonly string[], task: Config = {}): Config => ({
-	modelRoles: { default: UNLISTED, "task-low": LISTED, "task-mid": SPARE, "task-free": SIGNED_OUT },
+	modelRoles: { default: UNLISTED, "task-low": LISTED, "task-mid": SPARE, "task-free": SIGNED_OUT, "task-high": `${THINKER}:low` },
 	retry: { enabled: false },
 	task: { perCallModel: "on", perCallModelAllow: allow, maxRecursionDepth: 3, ...task },
 });
@@ -64,6 +66,7 @@ export type Role = {
 	readonly parentId: string;
 	readonly depth: number;
 	readonly model?: string;
+	readonly effort?: CreateAgentSessionOptions["thinkingLevel"];
 };
 
 export type Notice = { readonly text: string; readonly level: string | undefined };
@@ -109,6 +112,12 @@ const model = (id: string) => ({
 	maxTokens: 4096,
 });
 
+const thinker = {
+	...model("thinker"),
+	reasoning: true,
+	thinking: { mode: "effort" as const, efforts: THINKING_EFFORTS.filter((effort) => ["low", "medium", "high"].includes(effort)) },
+};
+
 function recordingUi(notices: Notice[]): ExtensionUIContext {
 	return new Proxy({} as ExtensionUIContext, {
 		get: (_target, member) => {
@@ -134,7 +143,7 @@ export async function openWorld(
 	const host = hostSessions();
 	const { modelRegistry } = host;
 	const endpoint = { baseUrl: provider.baseUrl, apiKey: "key", api: "openai-completions" as const };
-	modelRegistry.registerProvider("pool", { ...endpoint, models: ["listed", "spare", "unlisted", "ungranted"].map(model) });
+	modelRegistry.registerProvider("pool", { ...endpoint, models: [...["listed", "spare", "unlisted", "ungranted"].map(model), thinker] });
 	modelRegistry.registerProvider("dark", { ...endpoint, models: [model("signed-out")] });
 	const available = modelRegistry.getAvailable.bind(modelRegistry);
 	const signedOut = new Set(["dark"]);
@@ -195,6 +204,7 @@ export async function openWorld(
 				{
 					settings: settings.overlay({}, { derived: true }),
 					model: modelRegistry.find("pool", role.model ?? "unlisted"),
+					...(role.effort === undefined ? {} : { thinkingLevel: role.effort }),
 					asyncJobManager: parent.session.asyncJobManager,
 					requireYieldTool: true,
 					agentId: role.id,

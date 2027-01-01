@@ -5,7 +5,7 @@ import { isAgentViewSession } from "@oh-my-pi/pi-coding-agent/session/agent-sess
 import { callerSession } from "../_shared/caller-session.ts";
 import { DISPATCH_JUDGE_ROLES } from "../_shared/dispatch-gates.ts";
 import { errorText } from "../_shared/errors.ts";
-import { requestRefusal } from "../_shared/model-admission.ts";
+import { requestRefusal, sideTurnEffort } from "../_shared/model-admission.ts";
 import { isOrchestratorRef } from "../_shared/orchestrator.ts";
 import { completeRoleChain } from "../_shared/role-chain.ts";
 import { type Brief, briefSummary } from "./brief.ts";
@@ -145,7 +145,8 @@ async function defaultProbeSession(ctx: ExtensionContext, ref: AgentRef, promptT
 		throw new Error("orchestrator session does not expose ephemeral side-turn surface");
 	}
 	const asker = callerSession(ctx);
-	const refusal = asker === undefined ? "the asking session is not registered" : requestRefusal(asker, session.model);
+	const refusal =
+		asker === undefined ? "the asking session is not registered" : requestRefusal(asker, session.model, sideTurnEffort(session));
 	if (refusal !== undefined) throw new Error(refusal);
 	const { replyText } = await session.runEphemeralTurn({
 		promptText,

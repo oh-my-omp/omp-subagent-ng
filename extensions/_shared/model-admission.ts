@@ -1,6 +1,12 @@
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { clampThinkingLevelForModel, getSupportedStandardEfforts, minimumSupportedEffort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog";
 import type { AgentSession, BeforeSubagentSpawnEvent, BeforeSubagentSpawnEventResult } from "@oh-my-pi/pi-coding-agent";
-import { resolveConfiguredModelPatterns, resolveModelOverride } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import {
+	formatModelStringWithRouting,
+	resolveConfiguredModelPatterns,
+	resolveModelOverride,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import {
 	findRetryFallbackCandidates,
 	getRetryFallbackChains,
@@ -8,11 +14,14 @@ import {
 	resolveRetryFallbackChainKey,
 } from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
 import { cfgRetry } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { assertPerCallModelApproved, PerCallModelError, parentModelGrantPattern } from "@oh-my-pi/pi-coding-agent/task/model-approval";
 import { cfgTaskPerCallModelAllow, perCallModelEnabled } from "@oh-my-pi/pi-coding-agent/task/settings";
 import { processWeakMap } from "./process-state.ts";
 
-export type AdmissionScope = Pick<AgentSession, "settings" | "modelRegistry">;
+export type AdmissionScope = Pick<AgentSession, "settings">;
+
+export type EffortLimit = ThinkingLevel | "any";
+
+export type CallEffort = ThinkingLevel | "undecided" | undefined;
 
 const PLUGIN = "omp-subagent-ng";
 
@@ -20,25 +29,58 @@ const RULE = "`task.perCallModelAllow`, the only models omp-subagent-ng's subage
 
 const labelOf = (model: Model<Api>): string => `${model.provider}/${model.id}`;
 
-export function admitsModel({ settings, modelRegistry }: AdmissionScope, model: Model<Api>): boolean {
-	if (!perCallModelEnabled(settings, "task") || cfgTaskPerCallModelAllow.get(settings.grantAuthority()).length === 0) return false;
-	try {
-		assertPerCallModelApproved(
-			model,
-			{ settings, agentName: PLUGIN, parentModelPattern: parentModelGrantPattern(model) },
-			{ getAll: () => modelRegistry.getAll(), getAvailable: () => [model] },
-		);
-		return true;
-	} catch (error) {
-		if (error instanceof PerCallModelError) return false;
-		throw error;
-	}
+const LIMITS: readonly ThinkingLevel[] = [ThinkingLevel.Off, ...THINKING_EFFORTS];
+
+export function entryLimit(entry: string, identity: string): EffortLimit | undefined {
+	const text = entry.trim();
+	if (text === identity) return "any";
+	if (!text.startsWith(`${identity}:`)) return undefined;
+	const suffix = text.slice(identity.length + 1);
+	return LIMITS.find((level) => level === suffix);
 }
 
-export function requestRefusal(scope: AdmissionScope, model: Model<Api> | undefined): string | undefined {
-	return model === undefined || admitsModel(scope, model)
+function effortOn(model: Model<Api>, level: ThinkingLevel | undefined): ThinkingLevel | undefined {
+	if (level === undefined || level === ThinkingLevel.Inherit) return undefined;
+	if (level !== ThinkingLevel.Off) return clampThinkingLevelForModel(model, level);
+	const { thinking } = model;
+	return thinking?.requiresEffort && thinking.suppressWhenOff !== true ? (minimumSupportedEffort(model) ?? level) : level;
+}
+
+export function admitsModel({ settings }: AdmissionScope, model: Model<Api>, effort: CallEffort): boolean {
+	const machine = cfgTaskPerCallModelAllow.get(settings.grantAuthority());
+	if (!perCallModelEnabled(settings, "task") || machine.length === 0) return false;
+	const live = cfgTaskPerCallModelAllow.get(settings);
+	const identity = formatModelStringWithRouting(model);
+	return [machine, live.length === 0 ? machine : live].every((list) =>
+		list.some((entry) => {
+			const limit = entryLimit(entry, identity);
+			if (limit === undefined) return false;
+			if (limit === "any" || effort === "undecided") return true;
+			return effortOn(model, limit) === effortOn(model, effort);
+		}),
+	);
+}
+
+function describeCall({ settings }: AdmissionScope, model: Model<Api>, effort: CallEffort): string {
+	const identity = formatModelStringWithRouting(model);
+	const limits = cfgTaskPerCallModelAllow.get(settings.grantAuthority()).flatMap((entry) => entryLimit(entry, identity) ?? []);
+	if (limits.length === 0 || limits.includes("any") || effort === "undecided") return labelOf(model);
+	return `${labelOf(model)} at ${effort ?? "its default"} effort (listed only at ${limits.join(", ")})`;
+}
+
+export function sideTurnEffort({ model, thinkingLevel }: Pick<AgentSession, "model" | "thinkingLevel">): ThinkingLevel | undefined {
+	const compat = model?.compat;
+	if (model === undefined || compat === undefined) return thinkingLevel;
+	const lowers =
+		("supportsPerMessageEffort" in compat && compat.supportsPerMessageEffort === true) ||
+		("supportsConfigurationUpdate" in compat && compat.supportsConfigurationUpdate === true && model.reasoningMode !== "pro");
+	return lowers ? minimumSupportedEffort(model) : thinkingLevel;
+}
+
+export function requestRefusal(scope: AdmissionScope, model: Model<Api> | undefined, effort: CallEffort): string | undefined {
+	return model === undefined || admitsModel(scope, model, effort)
 		? undefined
-		: `${PLUGIN}: this request was not sent: ${labelOf(model)} is not in ${RULE}. The user can add it to the list, or switch this agent to a listed model.`;
+		: `${PLUGIN}: this request was not sent: ${describeCall(scope, model, effort)} is not in ${RULE}. The user can add it to the list, or switch this agent to a listed model and effort.`;
 }
 
 type SpawnModels =
@@ -50,16 +92,20 @@ function admittedPatterns(session: AgentSession, patterns: readonly string[]): S
 	const { settings, modelRegistry } = session;
 	if (patterns.length === 0) {
 		const inherited = session.model;
-		return inherited === undefined || admitsModel(session, inherited)
+		return inherited === undefined || admitsModel(session, inherited, "undecided")
 			? { kind: "unchanged" }
 			: { kind: "refused", models: [labelOf(inherited)] };
 	}
 	const kept: string[] = [];
 	const refused: string[] = [];
 	for (const pattern of patterns) {
-		const { model } = resolveModelOverride([pattern], modelRegistry, settings);
-		if (model === undefined || admitsModel(session, model)) kept.push(pattern);
-		else refused.push(labelOf(model));
+		const { model, explicitThinkingLevel, thinkingLevel } = resolveModelOverride([pattern], modelRegistry, settings);
+		const effort =
+			!explicitThinkingLevel || thinkingLevel === undefined || thinkingLevel === "auto" || thinkingLevel === ThinkingLevel.Inherit
+				? "undecided"
+				: thinkingLevel;
+		if (model === undefined || admitsModel(session, model, effort)) kept.push(pattern);
+		else refused.push(describeCall(session, model, effort));
 	}
 	if (refused.length === 0) return { kind: "unchanged" };
 	return kept.length === 0 ? { kind: "refused", models: refused } : { kind: "narrowed", patterns: kept };
@@ -131,48 +177,69 @@ function completionSelector(session: AgentSession, requested: string): { readonl
 	return tagged?.model === undefined ? { selector: requested, role } : { selector: tagged.model };
 }
 
-function completionModels(session: AgentSession, requested: string): readonly Model<Api>[] {
+type CompletionCall = { readonly model: Model<Api>; readonly effort: ThinkingLevel | undefined };
+
+function completionEffort(
+	role: string | undefined,
+	model: Model<Api>,
+	configured: ThinkingLevel | "auto" | undefined,
+	inherited: ThinkingLevel | undefined,
+): ThinkingLevel | undefined {
+	if (configured !== undefined && configured !== "auto" && configured !== ThinkingLevel.Inherit) return configured;
+	if (inherited !== undefined) return inherited;
+	if (role !== "slow") return undefined;
+	const efforts = getSupportedStandardEfforts(model);
+	return efforts.find((effort) => effort === ThinkingLevel.High) ?? efforts.at(-1);
+}
+
+function completionCalls(session: AgentSession, requested: string): readonly CompletionCall[] {
 	const { settings, modelRegistry } = session;
 	const { selector, role } = completionSelector(session, requested);
 	const patterns = resolveConfiguredModelPatterns(selector, settings);
+	const tagged = session.getSessionAgents().find((agent) => agent.name === requested);
 	const primary = patterns.flatMap((raw) => {
-		const { model } = resolveModelOverride([raw], modelRegistry, settings);
-		return model === undefined ? [] : [{ raw, model }];
+		const { model, thinkingLevel } = resolveModelOverride([raw], modelRegistry, settings);
+		if (model === undefined) return [];
+		const configured = role === "smol" || role === "default" ? undefined : (thinkingLevel ?? tagged?.thinkingLevel);
+		return [{ raw, model, effort: completionEffort(role, model, configured, undefined), inherits: configured !== undefined }];
 	})[0];
 	if (primary === undefined) return [];
 	const retry = cfgRetry.get(settings);
-	if (!retry.enabled || !retry.modelFallback) return [primary.model];
+	if (!retry.enabled || !retry.modelFallback) return [primary];
 	const context: RetryFallbackResolutionContext = {
 		chains: getRetryFallbackChains(settings),
 		getModelRole: (name) => settings.getModelRole(name),
 		modelLookup: modelRegistry,
 	};
-	const models: Model<Api>[] = [];
+	const calls: CompletionCall[] = [];
 	const visited = new Set<string>();
-	const pending: { readonly raw: string; readonly model: Model<Api>; readonly role?: string }[] = [
-		role === undefined ? primary : { ...primary, role },
+	const pending: (CompletionCall & { readonly raw: string; readonly inherits: boolean; readonly chainRole?: string })[] = [
+		role === undefined ? primary : { ...primary, chainRole: role },
 	];
 	for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-		if (visited.has(next.raw)) continue;
-		visited.add(next.raw);
-		models.push(next.model);
-		const chain = resolveRetryFallbackChainKey(context, next.raw, next.model, next.role);
+		const visit = `${next.raw}|${next.effort ?? ""}`;
+		if (visited.has(visit)) continue;
+		visited.add(visit);
+		calls.push(next);
+		const chain = resolveRetryFallbackChainKey(context, next.raw, next.model, next.chainRole);
 		if (chain === undefined) continue;
-		for (const { raw } of findRetryFallbackCandidates(context, chain, next.raw, next.model, { allowMissingPrimary: true })) {
+		const inherited = next.inherits ? next.effort : undefined;
+		for (const { raw, thinkingLevel } of findRetryFallbackCandidates(context, chain, next.raw, next.model, { allowMissingPrimary: true })) {
 			const { model } = resolveModelOverride([raw], modelRegistry, settings);
-			if (model !== undefined) pending.push({ raw, model });
+			if (model !== undefined)
+				pending.push({ raw, model, effort: completionEffort(role, model, thinkingLevel, inherited), inherits: true });
 		}
 	}
-	return models;
+	return calls;
 }
 
 export function completionRefusal(session: AgentSession, model: string | undefined): string | undefined {
 	const requested = model?.trim() || "default";
 	const refused = new Set(
-		completionModels(session, requested)
-			.filter((candidate) => !admitsModel(session, candidate))
-			.map(labelOf),
+		completionCalls(session, requested)
+			.filter(({ model: candidate, effort }) => !admitsModel(session, candidate, effort))
+			.map(({ model: candidate, effort }) => describeCall(session, candidate, effort)),
 	);
 	if (refused.size === 0) return undefined;
-	return `This call was not run: completion() at \`${requested}\` may use ${[...refused].join(", ")}, which is not in ${RULE}. Use a model role whose model and fallback chain are all listed.`;
+	return `This call was not run: completion() at \`${requested}\` may use ${[...refused].join(", ")}, which is not in ${RULE}. Use a model role whose model, effort and fallback chain are all listed.`;
 }
