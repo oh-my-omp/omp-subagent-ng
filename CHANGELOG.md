@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a report when a project allowlist shares no admitted model with the machine's allowlist
+- A `task.perCallModelAllow` entry may end in an effort, such as `anthropic/claude-haiku-5-5:high`: inside a swarm the model then runs only at that effort. A spawn, request, `completion()` or plugin model call at any other effort is refused, naming the effort and the setting; nothing is switched to the listed effort. Entries without an effort still allow every effort.
+
+### Changed
+
+- Changed side turns to use a lower effort on models that support effort configuration
+- Changed role model resolution to use medium effort when resolving roles for asks
+
+### Fixed
+
+- An entry of `task.perCallModelAllow` whose provider is signed out or disabled no longer keeps the whole plugin inactive. It is ignored while another entry is available, and becomes usable once its provider is signed in.
+
 ## [0.17.0] - 2026-12-31
 
 ### Breaking Changes

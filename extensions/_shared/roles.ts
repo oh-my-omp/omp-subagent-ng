@@ -19,7 +19,7 @@ export function modelLabel(model: Model): string {
 	return `${model.provider}/${model.id}`;
 }
 
-export function roleModels(ctx: ExtensionContext, roles: readonly string[]): RoleModel[] {
+export function roleModels(ctx: ExtensionContext, roles: readonly string[], effort: (typeof THINKING_EFFORTS)[number]): RoleModel[] {
 	const settings = sessionSettings(ctx);
 	if (settings === undefined) throw new Error("model roles: current OMP session is not registered");
 	const out: RoleModel[] = [];
@@ -32,14 +32,10 @@ export function roleModels(ctx: ExtensionContext, roles: readonly string[]): Rol
 			if (kindOf(candidate) !== "online") continue;
 			const label = modelLabel(candidate.model);
 			if (seen.has(label)) continue;
+			const level = candidate.thinkingLevel === "off" ? "off" : THINKING_EFFORTS.find((known) => known === candidate.thinkingLevel);
+			if (!admitsModel({ settings }, candidate.model, level ?? effort)) continue;
 			seen.add(label);
-			if (!admitsModel({ settings, modelRegistry: ctx.modelRegistry }, candidate.model)) continue;
-			const level = candidate.thinkingLevel;
-			out.push({
-				role,
-				model: candidate.model,
-				level: level === "off" ? "off" : THINKING_EFFORTS.find((effort) => effort === level),
-			});
+			out.push({ role, model: candidate.model, level });
 		}
 	}
 	return out;

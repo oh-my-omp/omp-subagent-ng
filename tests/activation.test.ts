@@ -18,6 +18,7 @@ import {
 	openWorld,
 	SIGNED_OUT,
 	SPARE,
+	THINKER,
 	UNGRANTED,
 	type World,
 } from "./boundary-host.ts";
@@ -106,14 +107,14 @@ const CLOSED: readonly Closed[] = [
 		says: ["- `task.perCallModelAllow` entry `pool/nope` names no chat model omp knows;"],
 	},
 	{
-		name: "an entry carries a thinking level",
-		config: configured([`${LISTED}:high`]),
-		says: [`- \`task.perCallModelAllow\` entry \`${LISTED}:high\` is not the model's own name; write it as \`${LISTED}\``],
+		name: "an entry carries a suffix that is no effort",
+		config: configured([`${THINKER}:auto`]),
+		says: [`- \`task.perCallModelAllow\` entry \`${THINKER}:auto\` `],
 	},
 	{
 		name: "an entry is a role alias",
 		config: configured([LISTED, "@task-low"]),
-		says: ["- `task.perCallModelAllow` entry `@task-low` is not one exact `provider/model-id`;"],
+		says: ["- `task.perCallModelAllow` entry `@task-low` is not one exact `provider/model-id` or `provider/model-id:effort`;"],
 	},
 	{
 		name: "no role grants an entry",
@@ -121,7 +122,7 @@ const CLOSED: readonly Closed[] = [
 		says: [`- \`task.perCallModelAllow\` entry \`${UNGRANTED}\` is granted by nothing:`],
 	},
 	{
-		name: "an entry's model is unavailable",
+		name: "no entry's model is available",
 		config: configured([SIGNED_OUT]),
 		says: [`- \`task.perCallModelAllow\` entry \`${SIGNED_OUT}\` is not available now:`],
 	},
@@ -132,9 +133,15 @@ const CLOSED: readonly Closed[] = [
 		says: ["- this project's `task.perCallModelAllow` shares no entry with this machine's list"],
 	},
 	{
-		name: "several entries are bad for different reasons",
+		name: "the project list allows a model only at another effort",
+		config: configured([`${THINKER}:low`]),
+		project: { task: { perCallModelAllow: [`${THINKER}:high`] } },
+		says: ["- this project's `task.perCallModelAllow` shares no entry with this machine's list"],
+	},
+	{
+		name: "several entries are bad for different reasons, beside an unavailable one that is not",
 		config: configured([LISTED, "pool/nope", UNGRANTED, SIGNED_OUT]),
-		says: ["`pool/nope` names no chat model", `\`${UNGRANTED}\` is granted by nothing`, `\`${SIGNED_OUT}\` is not available now`],
+		says: ["`pool/nope` names no chat model", `\`${UNGRANTED}\` is granted by nothing`],
 	},
 ];
 
@@ -180,6 +187,15 @@ const INTERNAL_TOOLS = ["flow", "fork_task", "subagent_usage"];
 const pluginTools = ({ plugin }: Booted): string[] => plugin.flatMap((extension) => [...extension.tools.keys()]).sort();
 
 describe("with a valid allowlist each session gets its own part of the plugin", () => {
+	test.each([
+		["an unavailable entry beside an available one is ignored", [SIGNED_OUT, LISTED]],
+		["an entry limited to one effort is valid", [`${THINKER}:low`]],
+	])("%s", async (_name, allow) => {
+		const main = await (await world(configured(allow))).main();
+		expect(main.errors).toEqual([]);
+		expect(pluginTools(main)).toEqual(["subagent_swarm", "swarm_message"]);
+	});
+
 	test("main gains the two swarm tools and keeps every tool it had, task included", async () => {
 		const main = await (await world(OPEN)).main();
 		expect(main.errors).toEqual([]);

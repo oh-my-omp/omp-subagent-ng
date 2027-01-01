@@ -10,7 +10,7 @@ import {
 	registerCompactHandoff,
 } from "../../omomp-shared/compact-handoff.ts";
 import { callerSession } from "../_shared/caller-session.ts";
-import { admitsModel } from "../_shared/model-admission.ts";
+import { admitsModel, sideTurnEffort } from "../_shared/model-admission.ts";
 
 export const PROGRESS_TYPE = "omp-subagent-more.subagent-progress";
 export const GRACE_MS = 10_000;
@@ -105,7 +105,7 @@ function inFlightSubagents(ctx: Pick<ExtensionContext, "agent" | "sessionManager
 		if (ref.kind !== "sub" || !registry.isRunning(ref)) continue;
 		if (session === null || !isAgentViewSession(session) || !descendsFrom(registry, ref, rootId)) continue;
 		if (rootFile !== undefined && (ref.sessionFile === null || !sessionFileBelongsToRoot(ref.sessionFile, rootFile))) continue;
-		if (asker === undefined || session.model === undefined || !admitsModel(asker, session.model)) {
+		if (asker === undefined || session.model === undefined || !admitsModel(asker, session.model, sideTurnEffort(session))) {
 			unlisted.push(ref.id);
 			continue;
 		}
@@ -134,7 +134,7 @@ function progressClaim({ asked, unlisted }: { readonly asked: readonly string[];
 	}
 	if (unlisted.length > 0) {
 		claims.push(
-			`These subagents are still running and get no progress block, because their models are not in \`task.perCallModelAllow\`: ${unlisted.join(", ")}. Name them as running; \`history://<id>\` shows their progress.`,
+			`These subagents are still running and get no progress block, because \`task.perCallModelAllow\` does not list their models at the effort this question runs at: ${unlisted.join(", ")}. Name them as running; \`history://<id>\` shows their progress.`,
 		);
 	}
 	return claims.join(" ");

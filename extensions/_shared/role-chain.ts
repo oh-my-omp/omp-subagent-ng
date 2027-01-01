@@ -34,9 +34,9 @@ export type ResolvedRoles =
 	| { readonly kind: "resolved"; readonly purpose: string; readonly models: readonly RoleModel[] }
 	| { readonly kind: "unresolved"; readonly error: unknown };
 
-export function resolveRoles(ctx: ExtensionContext, roles: readonly string[]): ResolvedRoles {
+export function resolveRoles(ctx: ExtensionContext, roles: readonly string[], effort: (typeof THINKING_EFFORTS)[number]): ResolvedRoles {
 	try {
-		return { kind: "resolved", purpose: roleName(roles[0] ?? ""), models: roleModels(ctx, roles) };
+		return { kind: "resolved", purpose: roleName(roles[0] ?? ""), models: roleModels(ctx, roles, effort) };
 	} catch (error) {
 		return { kind: "unresolved", error };
 	}
@@ -52,7 +52,7 @@ export async function completeRoleChain(
 	budget: AttemptBudget,
 	accepts: (stopReason: AnswerStopReason) => boolean,
 ): Promise<RoleChainReply> {
-	return completeResolvedRoles(ctx, resolveRoles(ctx, roles), systemPrompt, prompt, effort, signal, budget, accepts);
+	return completeResolvedRoles(ctx, resolveRoles(ctx, roles, effort), systemPrompt, prompt, effort, signal, budget, accepts);
 }
 
 export async function completeResolvedRoles(
