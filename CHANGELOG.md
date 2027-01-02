@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.18.1] - 2027-01-02
+
 ### Changed
 
 - Changed the `swarm:orchestrator` prompt so that its main job is to treat agents as programs: understand the task, split deterministic code from agent work, and compose both in a `flow`; `fork_task`, interactive `task` and live messaging are used where one typed program cannot express the work
