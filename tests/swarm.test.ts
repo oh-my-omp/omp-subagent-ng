@@ -907,12 +907,14 @@ describe("hard boundaries", () => {
 		expect(explicit.kind).toBe("allow");
 	});
 
-	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as observed-result probing into a flow", () => {
+	test("swarm:orchestrator prompt omits subagent_usage, avoids copying auto-injected tool rosters, and frames orchestration as treating agents as programs collaborating with code", () => {
 		const prompt = readFileSync(join(import.meta.dir, "..", "internal", "agents", "swarm-orchestrator.md"), "utf8");
 		expect(prompt).not.toContain("subagent_usage");
 		expect(prompt).not.toContain("estimate cost");
 		expect(prompt).not.toContain("Cheap scout-fork pattern");
 		for (const expected of [
+			"treat agents as programs",
+			"programs and agents collaborate",
 			'from: "self"',
 			"check_in",
 			"observed results",
